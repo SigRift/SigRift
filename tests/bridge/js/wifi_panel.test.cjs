@@ -667,6 +667,8 @@ test('the Wi-Fi investigation checklist grades score, dimensions, deauths, signa
         assert.equal(f.el('wifi-inv-recommendation').querySelector('.inv-rec-action').textContent, action, 'case ' + id);
         assert.deepEqual(steps(), statuses, 'case ' + id);
     }
+    queue(f).querySelector('[data-wifi-investigate="1"]').click();
+    assert.equal(detail('Deauth Activity'), 'No deauthentication or disassociation frames counted');
     queue(f).querySelector('[data-wifi-investigate="2"]').click();
     assert.equal(detail('Detection Dimensions'), '2 dimension(s) triggered: New Network, Client Surge');
     assert.equal(detail('Deauth Activity'), '3 deauth frames — could be normal roaming');

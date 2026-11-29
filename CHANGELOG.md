@@ -10,6 +10,41 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **A warning for Wi-Fi deauthentication floods.** A network (BSSID) with
+  at least `wifi_deauth_flood_threshold` deauthentication and
+  disassociation frames in one upload is flooded, whatever its anomaly
+  score, in the default summary mode and with raw upload
+  (`MLRF_SUMMARIZE=0`). The flooded networks of one upload share one
+  `wifi_deauth_flood` warning alert, which goes to the alert list, webhooks
+  and syslog like the other alerts. Its message names the three networks
+  with the most frames and counts the others; `bssids` lists up to 20 and
+  `networks` counts them all. A node raises at most one per
+  `wifi_anomaly_cooldown_seconds` (300 s by default), however many BSSIDs a
+  flood spoofs, and a network one node alerted for is not alerted again by
+  another node within that time. These cooldowns are the flood alert's
+  own, so it never holds back a score alert for a network, nor the
+  reverse. `wifi_deauth_flood_threshold` is a detection-config setting
+  (`PUT /api/admin/detection-config`), a whole number from 0 to
+  1000000000; 0 turns the alert off. The threshold and the cooldown apply
+  to every network: there is no per-network exception, and the Wi-Fi
+  whitelist does not silence the alert (a spoofed flood uses the real
+  access point's BSSID).
+  The default, 50, is meant to stay quiet for ordinary traffic. A roam, a
+  client leaving or a band-steering attempt is one such frame; sent to one
+  station and not acknowledged, it is retransmitted a few times (802.11's
+  default short retry limit is 7 transmission attempts; drivers vary), so
+  one event is typically under 10 frames and 50 is several of them for
+  one network in one upload. An access point that restarts typically
+  sends one broadcast frame or one per associated client, so 50 needs
+  about 50 clients or more. One upload is one summary (30 s by default)
+  or one raw batch (at most 200 frames by default). A scanner that hops
+  over both bands listens on each channel for 0.5 s about every 18 s, so
+  a slow flood can stay below 50: lower the setting, or scan one band, for
+  more sensitivity. Summary mode needs the new edge: an edge older than
+  v0.2.0 sends only a count for the whole window, which the bridge does
+  not spread over the networks, so that edge raises no flood alert until
+  it is upgraded. The new edge works with a v0.1.x bridge, which ignores
+  the new per-network field.
 - **One-command host preparation for the scanners.** `scripts/scanner_setup.py
   prepare` does in one root step what a new host needed five steps for: it
   releases the RTL-SDR receiver's TV driver (as `prepare-rtl`), installs that
@@ -151,6 +186,53 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cookie is still relayed from `/api/oidc` and the paths below it (the
   path as sent, case-sensitive, not percent-decoded). `bridge_token` is
   never relayed. See the upgrade note for SSO deployments.
+
+### Fixed
+- **Wi-Fi deauthentication and disassociation frames now count.** The
+  scanner labels them `deauth` and `disassoc`, but the Wi-Fi scorer counted
+  only `deauth` and `disassociation`, so with raw upload disassociation
+  frames were never counted. In the default summary mode the deauth
+  dimension was always 0: the edge sent one count for the whole window,
+  the bridge turned it into a flag on every network that nothing read, and
+  the scorer counted frame types the summary does not have. The edge's
+  summary now carries a `deauth_count` for each network
+  (`WifiSummaryNetwork.deauth_count`, 0 when an older edge leaves it out),
+  the scorer reads it, and it accepts the scanner's short management-frame
+  names (`deauth`, `disassoc`, `auth`, `assoc_req`, `assoc_resp`,
+  `probe_req`, `probe_resp`) as well as the long ones. The bridge no longer
+  sets the unread `_deauth_indicator`, `_frame_count`, `_client_count` and
+  `_signal_max_dbm` hints. Summary-mode Wi-Fi scores stay below the default
+  insert threshold (0.4), so floods are reported by the new flood alert
+  (see Added).
+- The edge's `probe_request_count` compared against `probe_request`, not the
+  scanner's `probe_req` label, so it was always 0. The bridge does not use it.
+- The edge's Wi-Fi summary took a network's SSID and security from the
+  first frame it heard from it in the window. Deauthentication and data
+  frames carry neither, so a window that began with one sent the network
+  with no SSID even when a beacon followed. They now come from the first
+  frame that has them.
+- A detection config applied from a bundle (`POST
+  /api/admin/baselines/import?dry_run=false`, or a preset) did not reach
+  the alert checks until the bridge restarted: the RF and Wi-Fi alert
+  thresholds, `rf_min_confidence_floor`, `wifi_anomaly_cooldown_seconds`
+  and the RF auto-snooze settings kept their old values. It now applies at
+  once, as `PUT /api/admin/detection-config` does.
+- The Wi-Fi investigation checklist's "Deauth Activity" step said "No
+  deauthentication frames observed" whenever its count was 0, which was
+  always the case in summary mode. It now says "No deauthentication or
+  disassociation frames counted".
+- **Rollback progress lines are numbered 1 to the total.** A manual
+  `--rollback` printed `[2/16]`, `[4/16]` … `[16/16]`, skipping 1 and 3, and
+  an automatic rollback started at `[5/16]`: the lines were numbered by the
+  step's place in the journal, including steps that print none (the
+  files-only restore point taken before the journal, the stop that the next
+  line reports) and, for an automatic rollback, the steps the failed
+  upgrade had already done. They are now numbered among the steps that
+  print a line (a manual rollback `[1/14]` to `[14/14]`, an automatic one
+  `[1/12]` to `[12/12]`), the same across `--resume`. `--snapshot` (which
+  printed `[3/9]` to `[9/9]` without `[7/9]`) and the undo of a rollback
+  (`--abort`) are numbered the same way. The journal records the steps done
+  before its own run (`done_at_start`); its step names are unchanged.
 
 ### Public-preview review follow-up
 - Browser MFA uses the gateway/bridge challenge contract and accepts complete

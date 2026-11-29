@@ -43,6 +43,10 @@ from sigrift.bridge.dependencies import (
     require_role,
     require_ws_auth,
 )
+from sigrift.bridge.anomaly.wifi_scorer import (
+    DEFAULT_WIFI_DEAUTH_FLOOD_THRESHOLD,
+    deauth_counts_by_bssid,
+)
 from sigrift.bridge.detection_store import DetectionStore
 from sigrift.bridge.models import WifiMetadataBatch, WifiSummaryBatch
 from sigrift.bridge.oui_lookup import lookup_vendor
@@ -248,6 +252,161 @@ async def _maybe_create_wifi_alert(
         node_id,
     )
     return True
+
+
+#: A flood alert names the WIFI_FLOOD_ALERT_NAMED networks with the most
+#: frames in its message and lists at most WIFI_FLOOD_ALERT_LISTED BSSIDs
+#: in ``bssids``; ``networks`` counts them all.
+WIFI_FLOOD_ALERT_NAMED = 3
+WIFI_FLOOD_ALERT_LISTED = 20
+
+
+def _cooling(app_state: Any, key: tuple[str, str], now: float, seconds: float) -> bool:
+    """Whether *key* alerted less than *seconds* ago (never alerted: no)."""
+    last = app_state.anomaly_alert_cooldowns.get(key)
+    return last is not None and now - last < seconds
+
+
+async def _maybe_create_wifi_deauth_flood_alert(
+    app_state: Any,
+    persistence: Any,
+    records: list[dict[str, Any]],
+    node_id: str,
+    notifier: Any = None,
+) -> bool:
+    """One warning for the networks of one upload with a deauthentication flood.
+
+    Independent of the anomaly score: a network (BSSID) with at least
+    ``wifi_deauth_flood_threshold`` deauthentication/disassociation frames
+    in *records* (one upload: raw frames, or the edge's per-network summary
+    counts) is flooded.  The flooded networks of an upload share one
+    ``wifi_deauth_flood`` warning, stored, sent to webhooks and to syslog
+    like the score alerts.  Its message names the networks with the most
+    frames; ``bssid`` and ``deauth_count`` are the first one's, ``bssids``
+    lists up to ``WIFI_FLOOD_ALERT_LISTED`` and ``networks`` counts them all.
+
+    Two cooldowns of ``wifi_anomaly_cooldown_seconds`` hold back the next
+    one.  The node's: a flood that spoofs a new BSSID in every frame still
+    raises at most one alert, one webhook and one syslog message per node
+    per cooldown.  Each listed network's: another node that hears the same
+    network does not alert for it again.  Both are the flood alert's own,
+    so it never hides a score alert for the same network, nor the reverse.
+    Returns True when an alert was made.
+    """
+    det_cfg = getattr(app_state, "_detection_config", None) or {}
+    threshold = det_cfg.get(
+        "wifi_deauth_flood_threshold", DEFAULT_WIFI_DEAUTH_FLOOD_THRESHOLD
+    )
+    if not isinstance(threshold, int) or threshold <= 0:
+        return False  # 0 turns the flood alert off
+    cooldown_seconds = det_cfg.get(
+        "wifi_anomaly_cooldown_seconds",
+        _WIFI_ANOMALY_COOLDOWN_SECONDS,
+    )
+    now = time.monotonic()
+    node_key = ("wifi_deauth_flood_node", node_id)
+    if _cooling(app_state, node_key, now, cooldown_seconds):
+        return False
+    # Most frames first (then by BSSID, so the order is stable).
+    flooded = sorted(
+        (
+            (bssid, count)
+            for bssid, count in deauth_counts_by_bssid(records).items()
+            if count >= threshold
+            and not _cooling(
+                app_state, ("wifi_deauth_flood", bssid), now, cooldown_seconds
+            )
+        ),
+        key=lambda item: (-item[1], item[0]),
+    )
+    if not flooded:
+        return False
+    ssids: dict[str, str] = {}
+    for rec in records:
+        if rec.get("ssid"):
+            ssids.setdefault(rec.get("bssid", ""), rec["ssid"])
+    listed = flooded[:WIFI_FLOOD_ALERT_LISTED]
+    top_bssid, top_count = flooded[0]
+    if len(flooded) == 1:
+        text = (
+            f"WiFi deauthentication flood: {top_count} deauthentication/"
+            f"disassociation frames for {ssids.get(top_bssid) or top_bssid} "
+            f"on {node_id}"
+        )
+    else:
+        described = ", ".join(
+            f"{ssids.get(bssid) or bssid} ({count})"
+            for bssid, count in flooded[:WIFI_FLOOD_ALERT_NAMED]
+        )
+        if len(flooded) > WIFI_FLOOD_ALERT_NAMED:
+            described += f" and {len(flooded) - WIFI_FLOOD_ALERT_NAMED} more"
+        text = (
+            f"WiFi deauthentication flood: {len(flooded)} networks with "
+            f"{threshold} or more deauthentication/disassociation frames "
+            f"each on {node_id}: {described}"
+        )
+
+    from sigrift.bridge.detection_store import DetectionStore
+    from sigrift.bridge.routers.detections import _dispatch_alert
+
+    attack_type = DetectionStore._wifi_attack_type({"deauth_indicator": 1.0})
+    alert = {
+        "alert_id": app_state.next_alert_id(),
+        "name": "wifi_deauth_flood",
+        "severity": "warning",
+        "message": html.escape(text),
+        "node_id": node_id,
+        "triggered_at": datetime.now(timezone.utc).isoformat(),
+        "acknowledged": False,
+        "acknowledged_at": None,
+        "bssid": top_bssid,
+        "deauth_count": top_count,
+        "bssids": [bssid for bssid, _ in listed],
+        "networks": len(flooded),
+        "deauth_flood_threshold": threshold,
+        "attack_type": attack_type,
+    }
+    persistence.add_alert(alert)
+    app_state.anomaly_alert_cooldowns[node_key] = now
+    for bssid, _ in listed:
+        app_state.anomaly_alert_cooldowns[("wifi_deauth_flood", bssid)] = now
+    _dispatch_alert(app_state, notifier, alert, syslog_fields={"signal_class": "wifi"})
+    app_state.log_activity(
+        event_type="wifi_deauth_flood_alert",
+        node_id=node_id,
+        message=f"{text} (threshold {threshold})",
+        details={
+            "bssids": alert["bssids"],
+            "deauth_counts": [count for _, count in listed],
+            "networks": len(flooded),
+            "threshold": threshold,
+            "severity": "warning",
+        },
+    )
+    logger.info(
+        "WiFi deauth flood alert: %d network(s), most frames %d bssid=%s node=%s",
+        len(flooded),
+        top_count,
+        top_bssid,
+        node_id,
+    )
+    return True
+
+
+async def _deauth_flood_check(
+    request: Request, app_state: Any, records: list[dict[str, Any]], node_id: str
+) -> None:
+    """The flood alert of one upload; a failure never fails the ingest."""
+    try:
+        await _maybe_create_wifi_deauth_flood_alert(
+            app_state,
+            request.app.state.persistence,
+            records,
+            node_id,
+            notifier=getattr(request.app.state, "notifier", None),
+        )
+    except Exception as exc:
+        logger.warning("WiFi deauth flood check failed: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +765,8 @@ async def ingest_wifi_metadata(
         except Exception as exc:
             logger.warning("WiFi anomaly scoring failed: %s", exc)
 
+    await _deauth_flood_check(request, app_state, records, body.node_id)
+
     app_state.log_activity(
         event_type="wifi_ingest",
         node_id=body.node_id,
@@ -742,25 +903,23 @@ async def ingest_wifi_summary(
         except Exception as e:
             logger.debug("Cross-correlation error: %s", e)
 
+    # The edge's deauthentication/disassociation count for each network,
+    # for the scorer and the flood alert. An edge older than v0.2.0 sends
+    # only the window-wide body.deauth_count: never spread over every
+    # network (it would flag all of them), so it raises no flood alert.
+    summary_hints = []
+    for rec, net in zip(records, body.networks):
+        rec_copy = dict(rec)
+        if net.deauth_count > 0:
+            rec_copy["_deauth_count"] = net.deauth_count
+        summary_hints.append(rec_copy)
+
     # -- Anomaly scoring on summary data ------------------------------------
     anomaly_count = 0
     anomaly_ids: list[int] = []
     wifi_scorer = getattr(request.app.state, "wifi_scorer", None)
     if wifi_scorer is not None:
         try:
-            # Inject summary-level indicators into records for the scorer
-            summary_hints = []
-            for rec, net in zip(records, body.networks):
-                rec_copy = dict(rec)
-                # Deauth indicator: any deauths in this summary window
-                if body.deauth_count > 0:
-                    rec_copy["_deauth_indicator"] = True
-                # Frame weight for scorer context
-                rec_copy["_frame_count"] = net.frame_count
-                rec_copy["_client_count"] = net.client_count
-                rec_copy["_signal_max_dbm"] = net.signal_max_dbm
-                summary_hints.append(rec_copy)
-
             anomaly_results = await asyncio.to_thread(
                 wifi_scorer.score_batch,
                 summary_hints,
@@ -853,6 +1012,8 @@ async def ingest_wifi_summary(
 
         except Exception as exc:
             logger.warning("WiFi summary anomaly scoring failed: %s", exc)
+
+    await _deauth_flood_check(request, app_state, summary_hints, body.node_id)
 
     app_state.log_activity(
         event_type="wifi_ingest_summary",

@@ -1201,6 +1201,11 @@ def _apply_members(
                 merged,
             )
             state.detection_config = merged
+            # The alert helpers (RF and Wi-Fi) read the AppState copy, as
+            # PUT /api/admin/detection-config and a backup restore set it.
+            app_state = getattr(state, "app_state", None)
+            if app_state is not None:
+                app_state._detection_config = merged
             applied.append("detection_config")
 
     # Provenance marker (also gates SIGRIFT_PRESET startup seeding).

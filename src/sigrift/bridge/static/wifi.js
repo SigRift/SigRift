@@ -1714,7 +1714,7 @@ WifiPanel.prototype._renderWifiInvChecklist = function(a) {
     var deauthStatus, deauthDetail;
     var deauths = a.deauth_count || 0;
     if (deauths === 0) {
-        deauthStatus = "pass"; deauthDetail = "No deauthentication frames observed";
+        deauthStatus = "pass"; deauthDetail = "No deauthentication or disassociation frames counted";
     } else if (deauths < 10) {
         deauthStatus = "warn"; deauthDetail = deauths + " deauth frames — could be normal roaming";
     } else {

@@ -1595,11 +1595,20 @@ class WifiReporter:
                     "signal_max_dbm": rec.get("signal_dbm", -100),
                     "signal_sum": 0.0,
                     "frame_count": 0,
+                    # Deauthentication + disassociation frames for this
+                    # network: the bridge's flood alert counts per network.
+                    "deauth_count": 0,
                     "clients": set(),
                     "first_seen": rec.get("timestamp", ""),
                     "last_seen": rec.get("timestamp", ""),
                 }
             net = networks[bssid]
+            # Only beacons and probe responses carry the SSID and security:
+            # take them from the first frame that has them, so a window that
+            # starts with deauth or data frames still names its network.
+            for field in ("ssid", "security"):
+                if not net[field] and rec.get(field):
+                    net[field] = rec[field]
             sig = rec.get("signal_dbm", -100)
             net["signal_max_dbm"] = max(net["signal_max_dbm"], sig)
             net["signal_sum"] += sig
@@ -1611,7 +1620,8 @@ class WifiReporter:
             channel_frames[rec.get("channel", 0)] += 1
             if rec.get("frame_type") in ("deauth", "disassoc"):
                 deauth_count += 1
-            if rec.get("frame_type") == "probe_request":
+                net["deauth_count"] += 1
+            if rec.get("frame_type") == "probe_req":
                 probe_count += 1
 
         network_list = []

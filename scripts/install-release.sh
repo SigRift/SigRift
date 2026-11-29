@@ -4343,8 +4343,10 @@ def cmd_journal_new(argv):
             images[svc] = ref
     steps = [s for s in (a.get("steps") or "").split(",") if s]
     done = [s for s in (a.get("done") or "").split(",") if s]
+    # done_at_start: the steps done before the journal's own run (the op's
+    # numbered lines leave them out, lc_op_setup).
     j = {"format": 1, "id": jid, "op": a.get("op", "upgrade"), "state": "running",
-         "steps": steps, "done": done, "next": "",
+         "steps": steps, "done": done, "done_at_start": list(done), "next": "",
          "from_version": a.get("from", ""), "to_version": a.get("to", ""),
          "owner": a.get("owner", ""), "project": a.get("project", ""), "working_dir": d,
          "source_dir": a.get("source_dir") or None, "images": images,
@@ -6041,7 +6043,8 @@ def cmd_journal_handoff(argv):
     steps = [s for s in (a.get("steps") or "").split(",") if s]
     done = [s for s in (a.get("done") or "").split(",") if s]
     j = {"format": 1, "id": jid, "rb_id": jid, "op": "rollback", "state": "running",
-         "cause": cause, "steps": steps, "done": done, "next": "",
+         "cause": cause, "steps": steps, "done": done, "done_at_start": list(done),
+         "next": "",
          "from_version": up.get("to_version"), "to_version": up.get("from_version"),
          "current_version": up.get("to_version"), "restore_point": a.get("restore_point"),
          "rp_root": up.get("restore_point_root") or (
@@ -6085,7 +6088,8 @@ def cmd_journal_abort_begin(argv):
     j["abort"] = {"started_at": now_utc(), "forward_steps": list(j.get("steps") or []),
                   "forward_done": forward_done, "forward_next": j.get("next"),
                   "forward_state": j.get("state"), "confirmed": a.get("confirmed") == "1"}
-    j.update({"state": "aborting", "steps": steps, "done": done, "error": None})
+    j.update({"state": "aborting", "steps": steps, "done": done, "done_at_start": list(done),
+              "error": None})
     pending = journal_pending(j)
     j["next"] = pending[0] if pending else ""
     journal_save(d, j)
@@ -9142,11 +9146,18 @@ lc_continue() {
     lc_run_journal
 }
 
+# The steps of the other ops that print no numbered line of their own:
+# "snapshot" (taken before the journal exists), "stop" (the "hold" line
+# after it says the stack stopped), "start-bridge" ("start-rest" reports
+# both services), and "verify", "ar-forget", "ab-record" and the finish's
+# two steps, which print nothing (the op's result message follows).
+LC_UNNUMBERED_STEPS="snapshot stop start-bridge verify ar-forget ab-record finish-delete finish-record"
+
 # lc_op_setup — this journal's op: its name in messages, its numbered
-# lines (an upgrade: 9, or 10 with an installer step; other ops: their
-# steps).
+# lines (an upgrade: 9, or 10 with an installer step; other ops: one per
+# step that prints one, LC_STEPS_LIST).
 lc_op_setup() {
-    local op state steps
+    local op state steps step skip
     op=$(lc_tool journal-get . op </dev/null)
     state=$(lc_tool journal-get . state </dev/null)
     LC_JOURNAL_OP=$op
@@ -9160,8 +9171,18 @@ lc_op_setup() {
         LC_STEPS_TOTAL=9
         case " $steps " in *" installer "*) LC_STEPS_TOTAL=10 LC_STEP_OFFSET=1 ;; esac
     else
+        # Not numbered either: the steps done before this journal's own run
+        # (an automatic rollback's stop, hold and rb-guard ran in the
+        # upgrade). done_at_start never changes, so a resumed run numbers
+        # its lines as the first run did, and the total is what prints.
+        skip=" ${LC_UNNUMBERED_STEPS} $(lc_tool journal-get . done_at_start </dev/null | tr -d '[]",') "
+        LC_STEPS_LIST=""
+        for step in $steps; do
+            case "$skip" in *" ${step} "*) continue ;; esac
+            LC_STEPS_LIST+="${LC_STEPS_LIST:+ }${step}"
+        done
         # shellcheck disable=SC2086
-        set -- $steps
+        set -- $LC_STEPS_LIST
         LC_STEPS_TOTAL=$#
     fi
 }
@@ -9320,7 +9341,7 @@ lc_step_installer() {
             lc_tool journal-set . "installer_backups=${line#*=}" </dev/null
         fi
     done <<<"$out"
-    lc_progress 4 "installer and release files installed in $(pwd -P): ${changed:-all were current}${kept}"
+    lc_op_line 4 "installer and release files installed in $(pwd -P): ${changed:-all were current}${kept}"
 }
 
 lc_step_stop() {
@@ -19231,15 +19252,19 @@ lc_save_json() {
     (umask 077 && printf '%s\n' "$2" >"$1")
 }
 
-# lc_op_progress TEXT — a numbered line by this step's place in the
-# journal's steps (rollback, snapshot, undo).
+# lc_op_progress TEXT — a numbered line by this step's place among the
+# journal's numbered steps (rollback, snapshot, undo; LC_STEPS_LIST,
+# lc_op_setup); a step that is not one of them prints its line unnumbered.
 lc_op_progress() {
     local n=0 s
     for s in ${LC_STEPS_LIST:-}; do
         n=$((n + 1))
-        [ "$s" != "${LC_STEP:-}" ] || break
+        if [ "$s" = "${LC_STEP:-}" ]; then
+            lc_progress "$n" "$1"
+            return 0
+        fi
     done
-    lc_progress "$n" "$1"
+    echo "==> $1"
 }
 
 # lc_check_installer_release — E26: an in-place upgrade to a newer minor

@@ -58,6 +58,7 @@ _MAX_HOURS = 24 * 366 * 10
 #: Counts and durations: a whole number in [0, limit].
 INTEGER_LIMITS: dict[str, int] = {
     "wifi_anomaly_cooldown_seconds": _MAX_COUNT,
+    "wifi_deauth_flood_threshold": _MAX_COUNT,
     "rf_min_learning_detections": _MAX_COUNT,
     "wifi_auto_snooze_seen_count": _MAX_COUNT,
     "rf_auto_snooze_seen_count": _MAX_COUNT,
