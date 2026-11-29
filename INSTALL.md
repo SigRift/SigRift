@@ -28,9 +28,11 @@ constitute acceptance of the acceptable-use terms.
 | RAM | 4 GB | 8 GB |
 | Disk | 20 GB | 100 GB (for IQ / PCAP capture) |
 
-Community builds run on Ubuntu, Debian, Fedora, Arch, macOS, and
-WSL2. Raspberry Pi 4/5 is supported for the combined single-host
-install; smaller boards (Pi Zero 2 W) work for edge-only roles.
+Community builds run on Linux, on amd64 and arm64: Ubuntu, Debian,
+Fedora and Arch, on hardware from a Raspberry Pi 4/5 to a server.
+Smaller boards (Pi Zero 2 W) work for edge-only roles. macOS (Docker
+Desktop) and WSL2 run the dashboard only, because scanner capture needs
+native, rootful Linux Docker.
 
 ---
 
@@ -51,7 +53,7 @@ USB adapter.
 |---|---|---|
 | **RTL-SDR v3** | supported, not soak-validated | Default. `librtlsdr` recommended over `rtl_sdr` CLI fallback. |
 | **RTL-SDR Blog V4** | soak-validated | Use `librtlsdr` ≥ 0.8 for the new tuner (R828D). |
-| **HackRF One** | supported, not soak-validated | `hackrf_transfer` binary required at runtime. |
+| **HackRF One** | supported, not soak-validated | Manual scanner install; not in the default scanner image. `hackrf_transfer` binary required at runtime. |
 | **Airspy R2 / Mini** | not supported | No Airspy or SoapySDR backend in this release. |
 | **USRP B200 / B210** | best effort | UHD driver with `pip install pyuhd`; manual install on Debian. Not in CI. |
 | **USRP N3xx / X3xx** | untested | Expected to work via UHD. Confirm before relying on it. |
@@ -103,8 +105,8 @@ for switching deliberately or choosing only the scanners you need.
 | `edge` | Node-heartbeat agent. Reports liveness + system metrics to the bridge so the dashboard shows the host as a live node. | Authenticates with `BRIDGE_LOCAL_NODE_KEY`. No SDR ingest in this service. |
 | `rtl-tcp` | Owns the USB SDR and exposes it as a TCP stream on the compose-internal network (port 1234). | Mounts `/dev/bus/usb`; runs with `group_add: ["46"]` (plugdev gid on Debian / Ubuntu). |
 | `scan` | Reads IQ from `rtl-tcp`, runs ONNX inference against `/app/models/open-default.onnx`, POSTs detections back to the gateway. | Crash-loops with a clear error if no model is mounted; the rest of the stack is unaffected. |
-| `wifi-scan` | Puts a wlan interface (default `wlan1`) into monitor mode, channel-hops, captures 802.11 management and data frames (first 512 bytes), decodes beacons + probes, batch-POSTs to `/api/wifi/ingest`, and keeps the last 500 raw frames in memory; its pcap upload on a Wi-Fi anomaly is refused for the in-stack node key in this release ([LEGAL.md](LEGAL.md) §4, "Wi-Fi capture scope"). | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
-| `bt-scan` | Uses BlueZ over the host DBus to discover Classic + BLE devices, posts to `/api/bluetooth/ingest`. CVE-matches the on-host BlueZ version. | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
+| `wifi-scan` | Puts a wlan interface (default `wlan1`) into monitor mode, channel-hops, captures 802.11 management and data frames (first 512 bytes), decodes beacons + probes, POSTs per-network summaries to `/api/wifi/ingest-summary` (raw frames to `/api/wifi/ingest` with `MLRF_SUMMARIZE=0`), and keeps the last 500 raw frames in memory; its pcap upload on a Wi-Fi anomaly is refused for the in-stack node key in this release ([LEGAL.md](LEGAL.md) §4, "Wi-Fi capture scope"). | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
+| `bt-scan` | Uses BlueZ over the host DBus to discover Classic + BLE devices and posts device summaries to `/api/bluetooth/ingest-summary` (raw records to `/api/bluetooth/ingest` with `MLRF_SUMMARIZE=0`). Setup never selects it automatically. The Bluetooth vulnerability heuristic runs in the bridge and covers remote devices; see [What SigRift detects](docs/detection-coverage.md#bluetooth). | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
 
 ### Privileged sidecars
 
@@ -993,7 +995,7 @@ signature made by any other workflow or branch of the repository —
 then check what you downloaded against it, and only then run anything:
 
 ```bash
-V=v0.1.0
+V=v0.2.0
 R=https://github.com/SigRift/SigRift/releases/download/$V
 for f in sigrift-$V.tar.gz SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem; do
     curl -fsSLO "$R/$f"
@@ -1217,8 +1219,10 @@ answer within 20 s (`SIGRIFT_UPGRADE_PROMPT_SECONDS`) means yes. Without
 a terminal (a script, a soak harness) it goes ahead. To name the install
 yourself, add `--upgrade /path/to/the/install`. Once this installer (or a
 newer one) is in the install folder, `SIGRIFT_VERSION=vX.Y.Z bash
-install-release.sh` there does the same upgrade; the v0.1.0 installer
-there still runs its own, unguarded flow.
+install-release.sh` there does the same upgrade within the installer's own
+minor version (v0.2.x for the v0.2.0 installer); a newer minor version is
+refused, and the message names that release's installer. The v0.1.0
+installer there still runs its own, unguarded flow.
 
 It finds the install through the labels Docker Compose put on its
 containers, or through the record in its data volume when the folder's
@@ -1686,9 +1690,10 @@ own `docker-compose.override.yml` for the mode (`--dashboard-only`, the
 default, or `--scanners=auto`; choose scanners afterwards with
 `scripts/quickstart.sh --scanners=...`), and its scanners start as node
 `local-edge`. The PKI overlay's client certificate (`/opt/sigrift/pki`) is
-not restored: with `docker-compose.pki.yml`, run
-`scripts/bootstrap-staging.sh` with `SIGRIFT_ENABLE_PKI=1` again to issue a
-new one from the imported CA. The old volumes stay on the host, marked
+not restored: with `docker-compose.pki.yml`, issue a new one from the
+imported CA and install it as in
+[PKI_ARCHITECTURE.md, "Enable the overlay"](PKI_ARCHITECTURE.md#enable-the-overlay)
+(steps 1 and 2). The old volumes stay on the host, marked
 moved; the import prints the `docker volume rm` line that removes them once
 you no longer need them.
 
@@ -1997,9 +2002,10 @@ secrets from it.
   `.sigrift-restore-incomplete` exists at the root of the `bridge_data`
   or `bridge_secrets` volume, the bridge logs one `FATAL: restore
   incomplete` line naming the file and exits (the gateway then never
-  starts). Run `bash install-release.sh --status` and follow it. A
-  source checkout writes no marker in this release; see
-  TROUBLESHOOTING.md, "A restore marker without a journal".
+  starts). Run `bash install-release.sh --status` in the install folder
+  (`scripts/quickstart.sh --status` in a source checkout) and follow it.
+  For a marker that no journal names, see TROUBLESHOOTING.md, "A restore
+  marker without a journal".
 - **A failed pre-migration copy stops the upgrade.** The bridge no longer
   migrates when it cannot copy `detections.db` to
   `detections.db.pre-migration` (usually a full disk). It checks the free

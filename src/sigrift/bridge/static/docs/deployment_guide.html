@@ -94,7 +94,7 @@ td { padding: 6px 10px; border: 1px solid var(--border); vertical-align: top; }
 <li><strong>pip</strong> or <strong>uv</strong> package manager</li>
 <li><strong>Linux</strong> (Ubuntu 22.04+, Debian 12+, or Raspberry Pi OS for edge nodes)</li>
 <li>2GB+ RAM for the Bridge server, 512MB+ for edge nodes</li>
-<li>Edge nodes: RTL-SDR dongle</li>
+<li>Edge nodes: an SDR (an RTL-SDR, which the source quickstart sets up; a HackRF or USRP by manual install)</li>
 </ul>
 
 <h2 id="installation">Installation</h2>
@@ -280,7 +280,7 @@ certbot certonly --standalone -d bridge.example.com</code></pre>
 <h2 id="edge-overview">Edge Node Overview</h2>
 <p>Each edge node runs:</p>
 <ol>
-<li><strong>RTL-SDR capture</strong> &rarr; raw IQ samples at 2.048 MHz</li>
+<li><strong>SDR capture</strong> &rarr; raw IQ samples (2.048 MS/s on an RTL-SDR)</li>
 <li><strong>Inference engine</strong> &rarr; ONNX Runtime classification</li>
 <li><strong>Detection Reporter</strong> &rarr; batches and uploads detections to the Bridge</li>
 <li><strong>WiFi Scanner</strong> (optional) &rarr; 802.11 metadata collection</li>

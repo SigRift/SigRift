@@ -980,9 +980,13 @@ def test_the_cli_and_its_exit_codes_are_the_specs():
                  "--no-auto-rollback", "--no-snapshot"):
         assert flag in usage, flag
     assert text.count("\nINSTALLER_RELEASE=dev\n") == 1
-    # quickstart.sh has no --status (14.19): the docs never send anyone there.
+    # 14.19 is closed: phase 2 gave quickstart.sh --status (its usage names
+    # it), so the docs may send a source checkout there, and none still says
+    # it does not exist.
+    assert "--status [--json]" in QUICKSTART.read_text()
     for doc in ("INSTALL.md", "TROUBLESHOOTING.md", "src/sigrift/bridge/UPGRADE.md"):
-        assert "quickstart.sh --status" not in (ROOT / doc).read_text(), doc
+        assert "does not exist yet" not in (ROOT / doc).read_text(), doc
+        assert "writes no marker" not in (ROOT / doc).read_text(), doc
     restore = shared_block(INSTALL_RELEASE, "restore")
     for steps in ('LC_ROLLBACK_STEPS="snapshot rb-stage stop hold rb-guard rb-carry rb-audit '
                   'rb-mark rb-swap rb-files rb-images rb-unmark rb-start-bridge rb-start-rest '

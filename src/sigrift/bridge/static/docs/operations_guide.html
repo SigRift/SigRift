@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Operations Guide — The Bridge v4.0.0</title>
+<title>Operations Guide — SigRift Bridge</title>
 <style>
 :root {
   --bg: #0d1117; --bg-card: #161b22; --bg-sidebar: #0d1117;
@@ -136,7 +136,7 @@ td { padding: 6px 10px; border: 1px solid var(--border); vertical-align: top; }
 <h2 id="architecture">System Overview &amp; Architecture</h2>
 
 <h3 id="system-overview">System Overview</h3>
-<p>The Bridge is the central controller in a distributed RF signal intelligence platform. Edge nodes perform RF scanning and send detection data to The Bridge, which stores, scores, correlates, and presents the results through a web dashboard and REST/WebSocket APIs.</p>
+<p>The Bridge is the central controller of SigRift, a distributed RF intrusion detection system. Edge nodes perform RF scanning and send detection data to The Bridge, which stores, scores, correlates, and presents the results through a web dashboard and REST/WebSocket APIs.</p>
 
 <div class="flow-diagram">
   Edge Node(s)                        The Bridge (Central)
@@ -215,7 +215,7 @@ td { padding: 6px 10px; border: 1px solid var(--border); vertical-align: top; }
 <h4>Prerequisites</h4>
 <ul>
 <li>Linux host (Raspberry Pi 4/5, x86, or similar) with Python 3.11+</li>
-<li>RTL-SDR or HackRF hardware connected via USB</li>
+<li>An SDR connected via USB: an RTL-SDR, or a HackRF or USRP for a manual scanner install</li>
 <li>Network connectivity to The Bridge server (port 8443/TCP)</li>
 <li>API key with <code>sensor</code> role (created via <a href="api_reference.html#keys-create"><code>POST /api/keys</code></a>)</li>
 </ul>

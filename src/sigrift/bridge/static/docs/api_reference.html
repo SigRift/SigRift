@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>API Reference — The Bridge v4.0.0</title>
+<title>API Reference — SigRift Bridge</title>
 <style>
 :root {
   --bg: #0d1117; --bg-card: #161b22; --bg-sidebar: #0d1117;
@@ -134,7 +134,7 @@ pre code { background: none; padding: 0; }
     <a href="#export-nodes">GET /nodes</a>
     <a href="#export-detections">GET /detections</a>
     <a href="#export-report">GET /report</a>
-    <div class="nav-group">WiFi SIGINT</div>
+    <div class="nav-group">Wi-Fi</div>
     <a href="#wifi-networks">GET /networks</a>
     <a href="#wifi-ingest">POST /ingest</a>
     <a href="#wifi-anomalies">GET /anomalies</a>
@@ -230,7 +230,7 @@ pre code { background: none; padding: 0; }
 <main class="content">
 
 <h1>API Reference</h1>
-<p class="subtitle">The Bridge v4.0.0 &mdash; RF Signal Detection Backend. All endpoints are prefixed with their router path.</p>
+<p class="subtitle">SigRift Bridge &mdash; detection backend. All endpoints are prefixed with their router path.</p>
 
 <!-- ======== AUTHENTICATION ======== -->
 <h2 id="auth">Authentication</h2>
@@ -899,7 +899,7 @@ pre code { background: none; padding: 0; }
 </div></div>
 
 <!-- ======== WIFI ======== -->
-<h2 id="wifi">WiFi SIGINT</h2>
+<h2 id="wifi">Wi-Fi</h2>
 <p>Prefix: <code>/api/wifi</code></p>
 
 <div class="endpoint" id="wifi-networks">
@@ -1455,7 +1455,7 @@ pre code { background: none; padding: 0; }
 <div class="endpoint-body"><p>Manual decrypt. Body: <code>{payload_hex, protocol, key_id?, packet_id?, source_node?}</code>. Returns <code>{success, plaintext_hex, algorithm, key_id, confidence}</code>.</p></div></div>
 
 <h2 id="threats">Threat Signatures</h2>
-<p>Prefix: <code>/api/signatures/threats</code> &mdash; TSCM threat signature library (64 curated signatures across 12 categories).</p>
+<p>Prefix: <code>/api/signatures/threats</code> &mdash; Threat signature library (82 curated signatures across 12 categories).</p>
 
 <div class="endpoint" id="threats-list">
 <div class="endpoint-header"><span class="method method-get">GET</span><span class="endpoint-path">/api/signatures/threats/list</span><span class="role-badge role-viewer">VIEWER</span></div>
@@ -1467,7 +1467,7 @@ pre code { background: none; padding: 0; }
 
 <div class="endpoint" id="threats-seed">
 <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/api/signatures/threats/seed</span><span class="role-badge role-admin">ADMIN</span></div>
-<div class="endpoint-body"><p>Populate library with 64 curated TSCM threat signatures. Idempotent. Returns <code>{seeded: count}</code>.</p></div></div>
+<div class="endpoint-body"><p>Populate the library with 82 curated threat signatures. Idempotent. Returns <code>{seeded: count}</code>.</p></div></div>
 
 <h2 id="incidents">Incident Management</h2>
 <p>Prefix: <code>/api/incidents</code> &mdash; TSCM incident lifecycle (open &rarr; investigating &rarr; escalated &rarr; resolved &rarr; closed).</p>

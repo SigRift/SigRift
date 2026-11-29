@@ -1,4 +1,4 @@
-# SigRift Bridge -- RF Signal Intelligence Dashboard & API
+# SigRift Bridge -- Detection Backend, Dashboard & API
 
 The SigRift bridge is a FastAPI-based backend for real-time RF signal
 detection, classification, and monitoring.  It ingests detection events
@@ -13,8 +13,9 @@ WebSocket API consumed by the bundled single-page dashboard.
   correlation) with per-dimension breakdown.
 - **Spectrum analysis** -- real-time spectrum waterfall via WebSocket,
   occupancy tracking, and snapshot storage.
-- **Bluetooth / WiFi monitoring** -- BLE scan ingest, WiFi anomaly
-  detection, OUI lookup, and vulnerability scanning.
+- **Bluetooth / Wi-Fi monitoring** -- BLE scan ingest, Wi-Fi anomaly
+  scoring and deauthentication flood alerts, OUI lookup, and a passive
+  Bluetooth vulnerability heuristic.
 - **RBAC authentication** -- API-key and session-based auth with
   role hierarchy (sensor / node / viewer / analyst / admin).
 - **WebSocket feeds** -- live detection stream, spectrum waterfall,
@@ -23,8 +24,8 @@ WebSocket API consumed by the bundled single-page dashboard.
   to external SIEMs.
 - **Floor-plan maps** -- upload floor plans, define zones, overlay
   geolocated detections.
-- **Signal fingerprinting** -- contrastive-learned 32-dim embeddings for
-  emitter re-identification and clustering.
+- **Signal fingerprinting** -- commercial edition only; the community
+  build ships a no-op provider.
 
 ## Directory Structure
 

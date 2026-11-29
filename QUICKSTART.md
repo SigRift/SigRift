@@ -2,7 +2,7 @@
 
 On a native Linux host, connect your SDR receiver and/or a spare monitor-capable Wi-Fi adapter, clone the repo and run `scripts/quickstart.sh`. A fresh run automatically selects ready local SDR/Wi-Fi devices and starts their scanners alongside the dashboard and node-heartbeat agent. The default dashboard URL is `https://localhost:8444/`, with self-signed TLS. For Docker Desktop or an intentional hardware-free install, use `scripts/quickstart.sh --dashboard-only` instead.
 
-> A pre-built release-pull path (`install-release.sh`: skip the Rust build, pull pinned GHCR images) is available from `v0.1.0`; see [Verifying a release](INSTALL.md#verifying-a-release).
+> A pre-built release-pull path (`install-release.sh`: skip the Rust build, pull pinned GHCR images; it runs the dashboard services only, with no scanners) is available from `v0.1.0`; see [Verifying a release](INSTALL.md#verifying-a-release).
 
 Read [LEGAL.md](LEGAL.md) before scanning anything other than your own signals.
 
@@ -16,7 +16,7 @@ Read [LEGAL.md](LEGAL.md) before scanning anything other than your own signals.
 - A free TCP port (default 8444), and Docker storage for dependencies, build cache, images and persistent data. Source-build resource needs and duration depend on the host; allow the first build to complete before judging startup time.
 - **Optional** — an RTL-SDR dongle and Linux USB access for RF capture; a monitor-mode Wi-Fi adapter and Bluetooth adapter for their respective scanners. These four hardware services stay disabled in dashboard-only mode.
 
-Linux, macOS (Docker Desktop), and WSL2 all work. Raspberry Pi 4/5 with 8 GB is supported and is the target hardware. Automatic scanner selection requires native, rootful Linux Docker on the same host. It does not infer local hardware through Docker Desktop or a remote context. Wi-Fi discovery needs host `iw` and `iproute2`; SDR preparation uses an existing `plugdev` group.
+SigRift runs on Linux, on amd64 or arm64, from a Raspberry Pi 4/5 with 8 GB to a mini PC or a server. macOS (Docker Desktop) and WSL2 run the dashboard only. Automatic scanner selection requires native, rootful Linux Docker on the same host. It does not infer local hardware through Docker Desktop or a remote context. Wi-Fi discovery needs host `iw` and `iproute2`; SDR preparation uses an existing `plugdev` group.
 
 ---
 

@@ -451,7 +451,7 @@ cached. A new response timestamp is not a successful host or radio health check.
 
 ```ini
 [Unit]
-Description=SigRift Bridge - RF Signal Intelligence Dashboard
+Description=SigRift Bridge - Detection Backend and Dashboard
 After=network.target
 
 [Service]

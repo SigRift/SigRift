@@ -384,23 +384,61 @@ jobs:
 
               bash install-release.sh
 
-          What it does:
+          What it does on a host with no release install:
             1. Writes a pinned docker-compose.yml that pulls
                ghcr.io/${OWNER}/sigrift-{bridge,gateway}:${VERSION}
                (multi-arch: linux/amd64 + linux/arm64).
             2. Generates secrets (BRIDGE_MFA_KEY, BRIDGE_AUDIT_KEY,
-               BRIDGE_MASTER_KEY, UC_PROXY_SECRET) into .env and runs the
-               stack in production mode (BRIDGE_ENV=production).
+               BRIDGE_MASTER_KEY, UC_PROXY_SECRET, BRIDGE_KEYSTORE_KEY)
+               into .env and runs the stack in production mode
+               (BRIDGE_ENV=production).
             3. Generates a self-signed TLS cert into ./tls/ (renewed by
                re-running it, or by 'bash install-release.sh --renew-tls').
-            4. docker compose pull && up -d, waits for /health.
+            4. Pulls the images, starts the bridge and then the gateway,
+               and waits until both are healthy.
 
           The dashboard is published on 127.0.0.1 only. To reach it from
           other machines, install with SIGRIFT_BIND=0.0.0.0 (or set it in
           .env later and run 'docker compose up -d').
 
+          Upgrading an existing release install:
+
+            Unpack this release anywhere (not inside the install folder)
+            and run its installer there:
+
+                bash install-release.sh --dry-run   # the plan; changes nothing
+                bash install-release.sh
+
+            When this host has exactly one release install, the installer
+            finds it and upgrades it in place: its data, .env and
+            certificate are kept, and nothing is set up in this folder,
+            which you can delete afterwards. At a terminal it shows the
+            plan and asks once (no answer within 20 s means yes). It takes
+            a restore point of the install's files and both data volumes
+            before the new version starts. If the new version never
+            becomes healthy and took no new data, it rolls back by itself
+            when it safely can; otherwise it stops and names the command.
+            When it cannot tell which install to upgrade, it changes
+            nothing and names the command to run ('--upgrade DIR' names
+            the install folder).
+
+            Afterwards, in the install folder:
+
+                bash install-release.sh --status     # where the install stands
+                bash install-release.sh --rollback   # undo the last upgrade
+
+            'bash install-release.sh --rollback --dry-run' shows what a
+            rollback would discard; a rollback that discards anything asks
+            you to type the old version. Restore points live on the same
+            disk: they are not backups.
+
+            The v0.1.0 installer cannot do this safely. Run from a new
+            folder it starts a second, empty stack; run in the install
+            folder it upgrades with no restore point and no rollback.
+            Always run the new release's installer.
+
           See https://github.com/${REPO}/blob/${VERSION}/INSTALL.md
-          for the full guide.
+          for the full guide ("Upgrading a release install").
           EOF
           tar -czf "dist/sigrift-${VERSION}.tar.gz" "$STAGE"
           rm -rf "$STAGE"
@@ -533,6 +571,10 @@ jobs:
           MIT-licensed community edition. See CHANGELOG.md for the detailed
           change list.
 
+          SigRift is now described as an RF intrusion detection system: read
+          [what it detects, and what it doesn't](https://github.com/${REPO}/blob/${VERSION}/docs/detection-coverage.md)
+          before you rely on it.
+
           ## Install
 
           Download the bundle and the signed checksum list, verify both,
@@ -556,7 +598,47 @@ jobs:
           from GHCR, generates secrets + self-signed TLS, and brings up
           \`https://localhost:8444/\` in production mode, published on
           127.0.0.1 only (\`SIGRIFT_BIND=0.0.0.0 bash install-release.sh\`
-          to reach it from other machines).
+          to reach it from other machines). It runs the dashboard services
+          only, with no scanners.
+
+          ## Upgrading from v0.1.0
+
+          Use this release's installer, never the v0.1.0 one already in
+          your install folder. Download and verify the bundle as above,
+          unpack it anywhere outside the install folder, and run its
+          installer there:
+
+          \`\`\`bash
+          cd sigrift-${VERSION}
+          bash install-release.sh --dry-run   # the plan; changes nothing
+          bash install-release.sh
+          \`\`\`
+
+          When the host has exactly one release install, the installer
+          finds it and upgrades it in place: its data, \`.env\` and
+          certificate are kept, and nothing is set up in the new folder. It
+          takes a restore point of the install's files and both data
+          volumes before the new version starts. If the new version never
+          becomes healthy and took no new data, it rolls back by itself
+          when it safely can; otherwise it stops and names the command.
+          When it cannot tell which install to upgrade, it changes nothing
+          and names the command (\`--upgrade DIR\` names the install
+          folder). Afterwards, in the install folder:
+
+          \`\`\`bash
+          bash install-release.sh --status     # where the install stands
+          bash install-release.sh --rollback   # undo the last upgrade
+          \`\`\`
+
+          The v0.1.0 installer cannot upgrade safely: run from a newly
+          unpacked folder it starts a second, empty stack with new secrets,
+          and run in the install folder it switches the images with no
+          restore point and no rollback. Restore points live on the same
+          disk and are not backups. Protocol decryption keys imported under
+          v0.1.0 were kept in memory only: import them again after the
+          upgrade; from then on they are saved. See CHANGELOG.md
+          ("Upgrade notes" and "Known limits") and
+          [Upgrading a release install](https://github.com/${REPO}/blob/${VERSION}/INSTALL.md#upgrading-a-release-install).
 
           ## Artefacts
           - \`sigrift-${VERSION}.tar.gz\`

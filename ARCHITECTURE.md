@@ -2,15 +2,20 @@
 
 ## System Overview
 
-SigRift is a distributed RF/TSCM (Technical Surveillance Countermeasures)
-platform for detecting, classifying, and geolocating radio frequency signals
-in sensitive environments.
+SigRift is a distributed RF intrusion detection system. Sensor nodes
+detect and classify radio signals and observe nearby Wi-Fi, Bluetooth and
+Zigbee activity. A central server scores what they report against learned
+baselines, correlates it across sensors, locates it where it can and raises
+alerts. It never transmits in response to a detection. Typical uses include
+site monitoring and TSCM (technical surveillance countermeasures) sweeps.
+What it detects, and its limits, are in
+[docs/detection-coverage.md](docs/detection-coverage.md).
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
-│                         Edge Nodes (Field)                         │
+│         Sensor nodes (any Linux host: Pi, mini PC, server)         │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐          │
-│  │ RPi + SDR│  │ RPi + SDR│  │ RPi + SDR│  │ RPi + SDR│   ...    │
+│  │ any host │  │ host+SDR │  │host+Wi-Fi│  │ host+BT  │   ...    │
 │  │ node_agent│  │ rf_scan  │  │ wifi_scan│  │ bt_scan  │          │
 │  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬─────┘          │
 │       └──────────────┴──────────────┴──────────────┘               │
@@ -242,7 +247,7 @@ extra metadata in detections to be useful.
 | Dimension | Weight | Description |
 |-----------|--------|-------------|
 | novel_class | 0.22 | Signal class not seen before |
-| signature_match | 0.15 | Matches a curated TSCM threat signature |
+| signature_match | 0.15 | Matches a threat signature (frequency, class, power and bandwidth hint) |
 | low_confidence | 0.14 | Classifier uncertainty |
 | power_zscore | 0.13 | Unusual power level |
 | rare_class | 0.12 | Infrequently observed class |
@@ -263,7 +268,7 @@ per scope, `min_learning_detections=300`), scores are dampened.
 
 #### Two scorers, one anomaly pipeline
 
-The Python pipeline above is the canonical anomaly scorer. The
+The Python pipeline above is the bridge's anomaly scorer. The
 Rust gateway also ships a 10-dimension scorer
 (`src/gateway/crates/sigrift-gateway-core/src/scoring/`,
 documented in `src/gateway/README.md`) that runs on the hot ingest
@@ -273,11 +278,20 @@ defaults are aligned with the Python scorer (`novel_class 0.22`,
 `snr_zscore 0.08`, `timing_anomaly 0.07`, `quiet_frequency 0.04`,
 `iq_quality 0.08`, `spectral_anomaly 0.07`, `modulation_anomaly
 0.06`, summing to 1.0). On the batch ingest path the three
-IQ-dependent dimensions score 0.0, so the gateway can drop or
-down-prioritise obvious noise without crossing the proxy boundary.
-Python then re-scores the survivors with the full 12/14-dim model
-above. The two scorers are intentionally not fully in sync —
-gateway is fast and coarse, Python is deep and authoritative.
+IQ-dependent dimensions score 0.0, so seven dimensions are live, and
+its learning phase is the first 100 detections per frequency bin.
+In the shipped deployment the gateway serves
+`POST /api/detections/batch` itself, so its score is the one stored
+and alerted on: it stores scores of 0.3 or more as RF anomalies. The
+bridge's post-ingest hook runs with `native_analysis=True` and does
+not re-score, and it skips threat-signature matching. The Python
+scorer above, with its signature and correlation dimensions, runs for
+detections posted to the bridge directly, for the one-time backfill
+and for an administrator's re-score of stored RF anomalies. With an
+RTL-SDR and the default settings the gateway's score stays below the
+0.7 automatic-alert threshold (a bound worked out from its weights),
+so RF alerts come from the alert rules and watch bands; see
+[docs/detection-coverage.md](docs/detection-coverage.md).
 
 ### Multi-Node Correlation
 
@@ -289,6 +303,11 @@ Node 3 ──┘        │
                    ├── 3 nodes: +15% score boost, TDOA eligible
                    └── 1 node:  -10% score dampen (possible local interference)
 ```
+
+This is the bridge's correlator. The gateway's correlator (5 s,
+100 kHz) counts correlated detections but does not change their scores,
+so in the shipped deployment multi-node correlation does not change a
+detection's score.
 
 ### Cross-Layer Correlation
 
@@ -364,7 +383,8 @@ reference implementation: `src/sigrift/bridge/bundles.py`.
 
 ```
 ┌─────────────────────────────────────────┐
-│  Raspberry Pi 4/5 + RTL-SDR / HackRF   │
+│  Linux host (Pi, mini PC or server)    │
+│  RTL-SDR; HackRF or USRP (manual)      │
 │                                          │
 │  node_agent.py    → Heartbeat (30s)      │
 │  rf_scan.py       → IQ capture + classify│

@@ -194,8 +194,10 @@ curl -s -H "X-API-Key: $KEY" http://localhost:8001/api/health
 A stack installed with `install-release.sh` runs pinned registry images
 and is upgraded by the new release's installer: unpack the release
 anywhere and run `bash install-release.sh` there (INSTALL.md, "Upgrading
-a release install", has the details and the refusals). It finds the one
-release install on the host (or the one `--upgrade DIR` names) and:
+a release install", has the details and the refusals). Never upgrade with
+the v0.1.0 installer already in the install folder: it does none of the
+steps below. The new installer finds the one release install on the host
+(or the one `--upgrade DIR` names) and:
 
 1. checks, changing nothing, which install it acts on and that the
    running bridge, `.env` and the shell agree on the keys the data

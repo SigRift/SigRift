@@ -19,7 +19,7 @@ def test_dashboard_and_admin_help_support_keyboard_and_tap_without_collapsing(
     page = authenticated_page
     # Help must not change the text labels used by existing freshness lookup.
     assert page.evaluate(
-        "['SDR', 'Wi-Fi', 'Bluetooth SIGINT', 'Zigbee'].every(label => "
+        "['SDR', 'Wi-Fi', 'Bluetooth', 'Zigbee'].every(label => "
         "window.dashboard._findSummaryGroup(label) !== null)"
     )
     button = page.get_by_role("button", name="About Edge Nodes", exact=True)

@@ -474,10 +474,11 @@ The undo is journaled too (`--status` says `undo … stopped at ab-…` and
 the journal's state is `aborting`). A killed undo goes on with `--resume`
 or `--abort`, and is never resumed as the rollback it was undoing.
 
-A source checkout (`scripts/quickstart.sh`) writes no marker in this
-release (its restore points come later), and its `--status` named in the
-bridge's line does not exist yet: a marker there was left by a restore
-done by hand, see [A restore marker without a journal](#a-restore-marker-without-a-journal).
+In a source checkout, a rollback or import by `scripts/quickstart.sh`
+writes the same marker: run `scripts/quickstart.sh --status` in the
+checkout, then `--resume` or `--abort` as above. For a marker that no
+journal names, see
+[A restore marker without a journal](#a-restore-marker-without-a-journal).
 
 Only the bridge checks the marker; the gateway does not. While a marker
 exists, never `docker start` a stopped container of this stack and never

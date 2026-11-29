@@ -25,7 +25,7 @@ function templateElements(node, predicate) {
 function attributes(node) { return Object.fromEntries((node.attrs || []).map(attr => [attr.name, attr.value])); }
 function hasClass(node, name) { return (attributes(node).class || '').split(/\s+/).includes(name); }
 const template = parse5.parse(html);
-const groupProtocols = {'SDR': 'sdr', 'Wi-Fi': 'wifi', 'Bluetooth SIGINT': 'bluetooth', 'Zigbee': 'zigbee'};
+const groupProtocols = {'SDR': 'sdr', 'Wi-Fi': 'wifi', 'Bluetooth': 'bluetooth', 'Zigbee': 'zigbee'};
 
 function controller(saved = 'summary') {
     let now = 0, nextTimer = 0;

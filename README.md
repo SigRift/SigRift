@@ -1,4 +1,4 @@
-# SigRift (community edition)
+# SigRift — RF intrusion detection system (community edition)
 
 [![CI](https://github.com/SigRift/SigRift/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SigRift/SigRift/actions/workflows/ci.yml)
 [![Build & push](https://github.com/SigRift/SigRift/actions/workflows/build-and-push.yml/badge.svg?branch=main)](https://github.com/SigRift/SigRift/actions/workflows/build-and-push.yml)
@@ -11,24 +11,35 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Pi 5 soak](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FSigRift%2FSigRift%2Fmain%2Fdocs%2Fbadges%2Fhardware-soak.json)](INSTALL.md#hardware-support)
 
-**Find devices hiding in your spectrum.** SigRift is a self-hosted RF/TSCM
-platform — RTL-SDR, HackRF and USRP hardware feed a multi-node
-gateway that classifies modulation, decodes ADS-B, UAT, Meshtastic,
-LoRa, DMR, and P25, and flags anomalies against learned
-baselines in real time. WiFi + Bluetooth scanners ship in-stack with a
-CVE-matched BlueZ vulnerability check.
+**Detect new and unusual radio activity around your site.**
 
-Built for solo TSCM practitioners, security researchers, and SDR
-hobbyists. `scripts/quickstart.sh --dashboard-only` builds a local dashboard
-without scanner hardware; the same stack scales to multiple edge
-nodes feeding one bridge. MIT-licensed; commercial features (fingerprinting,
+SigRift is a self-hosted RF intrusion detection system. SDR sensors
+classify the signals they hear, each detection is scored against a
+learned baseline for its frequency, and alert rules send what stands
+out to the dashboard, webhooks or syslog. Wi-Fi, Bluetooth and Zigbee
+scanners add an inventory of the networks and devices nearby, and a
+Wi-Fi deauthentication flood raises an alert. SigRift detects and
+alerts. It does not jam or block, and it never transmits in response to
+what it detects. Read
+[what SigRift detects, and what it doesn't](docs/detection-coverage.md)
+before you rely on it.
+
+It runs on Linux, on amd64 or arm64. The smallest setup that works is a
+Raspberry Pi with an RTL-SDR. The same stack runs on a mini PC or a
+server, and several sensor nodes can report to one central server.
+
+Built for security teams who want to watch the radio side of a site,
+TSCM practitioners, security researchers and SDR hobbyists.
+`scripts/quickstart.sh --dashboard-only` builds a local dashboard without
+scanner hardware. MIT-licensed; commercial features (fingerprinting,
 fuzzing, OIDC, STIX, TDOA) ship separately in `sigrift-sentinel`.
 
 → **Start here:** [QUICKSTART.md](QUICKSTART.md) (dashboard setup) ·
 [INSTALL.md](INSTALL.md) (full install) ·
-[ARCHITECTURE.md](ARCHITECTURE.md) (system overview)
+[ARCHITECTURE.md](ARCHITECTURE.md) (system overview) ·
+[What it detects](docs/detection-coverage.md) (coverage and limits)
 
-![SigRift: Raspberry Pi nodes with an RTL-SDR, a Wi-Fi adapter and Bluetooth send detections over HTTPS to a central server, whose gateway handles TLS and sign-in and whose bridge correlates the nodes and runs alert rules; one dashboard shows live stats, a detection-rate chart and alerts (illustrative example)](docs/images/sigrift-overview.png)
+![SigRift: three sensor nodes, a Raspberry Pi with an RTL-SDR, a mini PC with a Wi-Fi adapter and a Linux server with Bluetooth, send detections over HTTPS to a central server, whose gateway handles TLS and sign-in and whose bridge correlates sensors, keeps learned baselines and runs alert rules; one dashboard shows live stats, a detection-rate chart and alerts (illustrative example)](docs/images/sigrift-overview.png)
 
 > ## ⚠️ Lawful Use Only
 >
@@ -58,19 +69,62 @@ fuzzing, OIDC, STIX, TDOA) ship separately in `sigrift-sentinel`.
 > Read [LEGAL.md](LEGAL.md) in full before installing. Installation and
 > use constitute acceptance of those terms and the [LICENSE](LICENSE).
 
+## What it detects, and what it doesn't
+
+SigRift flags:
+
+- **New and unusual RF activity.** Every SDR detection gets an anomaly
+  score against a learned baseline for its frequency: a new or rare
+  signal class, low classifier confidence, unusual power or SNR, an
+  unusual time of day or a rarely used frequency. Scores of 0.3 or more
+  are stored as anomalies, and the default "Rare Frequency Activity"
+  rule raises an alert at 0.5.
+- **What your rules ask for.** Alert rules on signal class, frequency,
+  power, SNR, anomaly score or node, and watch bands on frequency ranges.
+- **Wi-Fi deauthentication floods.** A network with 50 or more
+  deauthentication or disassociation frames in one upload raises a
+  warning, in both Wi-Fi upload modes.
+- **Band hints for known threats.** A library of 82 threat signatures in
+  12 categories, among them covert microphones, jammers, GPS trackers and
+  drone links, describes frequency, signal class, power and bandwidth.
+  You can check activity against it on demand.
+- **Frequency hopping and location.** Frequency-hopping analysis, and
+  RSS geolocation with two or more receivers at known positions.
+
+It does not:
+
+- **Prevent or respond.** It does not jam, send deauthentication frames,
+  block or contain, and it never transmits in response to a detection.
+- **Alert on the anomaly score alone, by default.** With an RTL-SDR and
+  the default settings the score stays below the 0.7 automatic-alert
+  threshold, and threat signatures do not add to it. RF alerts come
+  from the alert rules and watch bands.
+- **Identify devices.** A signature match means "a signal in this band
+  with this shape", not "an IMSI catcher is here".
+- **Score Wi-Fi or Bluetooth anomalies in the default upload mode.** In
+  that mode Wi-Fi anomaly scores stay below the threshold for storing an
+  anomaly, and Bluetooth devices are listed but not scored. The flood
+  warning is the only Wi-Fi alert there.
+- **Watch the whole spectrum.** By default it samples 43 frequencies
+  between 27 MHz and 1.7 GHz, about 2 MHz at a time, so a brief or
+  off-list transmitter can be missed. An RTL-SDR cannot hear 2.4 or 5 GHz.
+
+Details for each sensor: [docs/detection-coverage.md](docs/detection-coverage.md).
+
 ## Architecture
 
-SigRift runs the same way at any size. The smallest install is one
-Raspberry Pi with its radios attached:
+SigRift runs the same way at any size. The smallest install is one Linux
+host with its radios attached, such as a Raspberry Pi with an RTL-SDR:
 
-<img src="docs/images/architecture/single-node.svg" width="960" alt="Single-node architecture: an RTL-SDR, a Wi-Fi adapter and an optional Bluetooth radio feed scanner containers on one Raspberry Pi; the scanners and the edge agent send detections and heartbeats to the Rust gateway, which passes them to the Python bridge on a private network; a browser reaches the dashboard through the gateway over HTTPS">
+<img src="docs/images/architecture/single-node.svg" width="960" alt="Single-node architecture: an RTL-SDR, a Wi-Fi adapter and an optional Bluetooth radio feed scanner containers on one Linux host, such as a Raspberry Pi; the scanners and the edge agent send detections and heartbeats to the Rust gateway, which passes them to the Python bridge on a private network; a browser reaches the dashboard through the gateway over HTTPS">
 
-To cover more ground, put Pis with whatever sensors each site needs in
-the field and point them at one central server, on your own hardware or in
-the cloud. Each node signs in with its own API key, and the server
+To cover more ground, put sensor nodes with whatever radios each site
+needs in the field and point them at one central server, on your own
+hardware or in the cloud. A node can be a Raspberry Pi, a mini PC or any
+other Linux host. Each node signs in with its own API key, and the server
 correlates what all of them see:
 
-<img src="docs/images/architecture/multi-node.svg" width="960" alt="Multi-node architecture: three Raspberry Pi nodes with different radios each run scanners and an edge agent and send detections and heartbeats over HTTPS, with one API key per node, to the Rust gateway on a central server; the Python bridge there correlates all nodes, stores the data and serves one dashboard to operators' browsers">
+<img src="docs/images/architecture/multi-node.svg" width="960" alt="Multi-node architecture: three sensor nodes, a Raspberry Pi, a mini PC and a Linux server, with different radios each run scanners and an edge agent and send detections and heartbeats over HTTPS, with one API key per node, to the Rust gateway on a central server; the Python bridge there correlates all nodes, stores the data and serves one dashboard to operators' browsers">
 
 In this release the one-line edge installer sets up only the heartbeat
 agent on a remote host; it does not capture RF. Remote scanners are set
@@ -89,7 +143,7 @@ src/
 │   ├── bridge/                    # FastAPI backend
 │   ├── lib/                       # ML models, DSP, taxonomy
 │   ├── tools/                     # CLI tools
-│   └── edge/                      # Edge node agents (RPi 4/5, RTL-SDR, HackRF)
+│   └── edge/                      # Edge agents: heartbeat, RF and Wi-Fi scanners
 └── gateway/
     └── crates/
         ├── sigrift-gateway-core/  # Shared library (axum, TLS, auth, MFA,
@@ -108,6 +162,27 @@ The community build contains **no licence verification, no signing keys,
 and no tier-enforcement code** — it runs at community tier with every
 feature available in the binary enabled. A separate commercial edition
 layers additional features and their licensing.
+
+## Supported hardware
+
+- **Hosts:** Linux on amd64 or arm64, from a Raspberry Pi 4/5 to a mini
+  PC or a server. Scanner capture needs native, rootful Docker. On macOS
+  and WSL2, SigRift runs the dashboard only.
+- **Set up automatically** by the source quickstart
+  (`scripts/quickstart.sh`): one RTL-SDR receiver (RTL2832U) and one
+  spare monitor-mode Wi-Fi adapter. The release installer runs the
+  dashboard services only, with no scanners.
+- **Started by hand:** a Bluetooth adapter (BlueZ). Its scanner is in the
+  Compose stack but is never selected automatically.
+- **Manual install:** HackRF One and USRP B200/B210 receivers, a SONOFF
+  ZBDongle-E or ZBDongle-P for Zigbee, and `readsb` or `dump1090` for
+  ADS-B.
+
+The Pi 5 soak badge records the latest 24-hour hardware soak, on a
+Raspberry Pi 5 with an RTL-SDR Blog V4 and a USB Wi-Fi adapter. It is
+evidence for that setup, not a limit. Other hosts and receivers are
+supported but not soak-validated. See
+[Hardware support](INSTALL.md#hardware-support).
 
 ## Quick Start
 
@@ -135,11 +210,11 @@ Once observations arrive, the frequency overview shows where activity clusters:
 
 For Docker Desktop or an intentional hardware-free install, use `scripts/quickstart.sh --dashboard-only` instead. This skips hardware discovery and model downloads and keeps that choice on plain retries. On a supported Linux host, `scripts/quickstart.sh --scanners=auto` enables or rediscovers hardware later; see [scanner setup and limits](QUICKSTART.md#enable-hardware-later).
 
-Prerequisites: a running Docker Engine with Compose, `python3` 3.11+, `openssl`, `curl`, a free TCP port (default 8444), and storage for source-build dependencies, images and persistent data. The first build depends on host and network speed. See [QUICKSTART.md](QUICKSTART.md#prerequisites) for platform and hardware requirements. Pre-built application releases (v0.1.0 and later, with cosign-signed release files) install with `scripts/install-release.sh`; see [Verifying a release](INSTALL.md#verifying-a-release).
+Prerequisites: a running Docker Engine with Compose, `python3` 3.11+, `openssl`, `curl`, a free TCP port (default 8444), and storage for source-build dependencies, images and persistent data. The first build depends on host and network speed. See [QUICKSTART.md](QUICKSTART.md#prerequisites) for platform and hardware requirements. Pre-built application releases (v0.1.0 and later, with cosign-signed release files) install with `scripts/install-release.sh`, which runs the dashboard services only, with no scanners; see [Verifying a release](INSTALL.md#verifying-a-release).
 
 **Remote access**, no port forwarding, no public DNS: deploy behind [Tailscale](https://tailscale.com) — 5-minute setup, MagicDNS hostnames, ACLs in the admin console. See [TAILSCALE.md](TAILSCALE.md).
 
-Want to run bridge + gateway manually (e.g. on a Pi without Docker, or for development)? See [INSTALL.md](INSTALL.md) §"Alternative: from-source single-host".
+Want to run bridge + gateway manually (for example on a host where Docker is too heavy, or for development)? See [INSTALL.md](INSTALL.md) §"Alternative: from-source single-host".
 
 ## Tests
 
@@ -170,14 +245,20 @@ for the from-source path.
 
 ## Key Features
 
-- TSCM threat signatures (jammers, bugs, trackers, IMSI catchers, drones)
+- Detection only: alerts, and never jams, blocks or transmits in
+  response to what it detects
+- Anomaly scoring against a learned baseline for each frequency
+- A library of 82 threat signatures for bands used by jammers, covert
+  microphones, trackers, IMSI catchers and drones, to check activity
+  against (band and signal-class hints, not device identification)
+- Wi-Fi deauthentication and disassociation flood alerts
 - Multi-node RF correlation
-- Cross-layer SDR / WiFi / Bluetooth correlation
-- Anomaly scoring with signature matching
+- Cross-layer SDR / Wi-Fi / Bluetooth / Zigbee correlation
 - Known RF patterns: mark a frequency range (any modulation or one class,
   one node or all) as known to stop alerting on it, while detections and
   existing alerts stay available
 - FHSS detection (frequency hopping analysis)
+- Alerts to the dashboard, HMAC-signed webhooks and RFC 5424 syslog
 - MFA/TOTP authentication (Rust-native, Fernet encryption)
 - HMAC-SHA256 tamper-evident audit chain
 - RSS-based geolocation
@@ -203,6 +284,7 @@ the commercial edition.
 
 ## Documentation
 
+- [What SigRift detects, and what it doesn't](docs/detection-coverage.md) — Detection coverage and known limits
 - [Application screenshots](docs/images/README.md) — Real UI with synthetic test data
 - [ARCHITECTURE.md](ARCHITECTURE.md) — System architecture, data flow
 - [SECURITY.md](SECURITY.md) — Security architecture, reporting
