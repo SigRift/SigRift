@@ -28,9 +28,11 @@ constitute acceptance of the acceptable-use terms.
 | RAM | 4 GB | 8 GB |
 | Disk | 20 GB | 100 GB (for IQ / PCAP capture) |
 
-Community builds run on Ubuntu, Debian, Fedora, Arch, macOS, and
-WSL2. Raspberry Pi 4/5 is supported for the combined single-host
-install; smaller boards (Pi Zero 2 W) work for edge-only roles.
+Community builds run on Linux, on amd64 and arm64: Ubuntu, Debian,
+Fedora and Arch, on hardware from a Raspberry Pi 4/5 to a server.
+Smaller boards (Pi Zero 2 W) work for edge-only roles. macOS (Docker
+Desktop) and WSL2 run the dashboard only, because scanner capture needs
+native, rootful Linux Docker.
 
 ---
 
@@ -51,7 +53,7 @@ USB adapter.
 |---|---|---|
 | **RTL-SDR v3** | supported, not soak-validated | Default. `librtlsdr` recommended over `rtl_sdr` CLI fallback. |
 | **RTL-SDR Blog V4** | soak-validated | Use `librtlsdr` ≥ 0.8 for the new tuner (R828D). |
-| **HackRF One** | supported, not soak-validated | `hackrf_transfer` binary required at runtime. |
+| **HackRF One** | supported, not soak-validated | Manual scanner install; not in the default scanner image. `hackrf_transfer` binary required at runtime. |
 | **Airspy R2 / Mini** | not supported | No Airspy or SoapySDR backend in this release. |
 | **USRP B200 / B210** | best effort | UHD driver with `pip install pyuhd`; manual install on Debian. Not in CI. |
 | **USRP N3xx / X3xx** | untested | Expected to work via UHD. Confirm before relying on it. |
@@ -103,8 +105,8 @@ for switching deliberately or choosing only the scanners you need.
 | `edge` | Node-heartbeat agent. Reports liveness + system metrics to the bridge so the dashboard shows the host as a live node. | Authenticates with `BRIDGE_LOCAL_NODE_KEY`. No SDR ingest in this service. |
 | `rtl-tcp` | Owns the USB SDR and exposes it as a TCP stream on the compose-internal network (port 1234). | Mounts `/dev/bus/usb`; runs with `group_add: ["46"]` (plugdev gid on Debian / Ubuntu). |
 | `scan` | Reads IQ from `rtl-tcp`, runs ONNX inference against `/app/models/open-default.onnx`, POSTs detections back to the gateway. | Crash-loops with a clear error if no model is mounted; the rest of the stack is unaffected. |
-| `wifi-scan` | Puts a wlan interface (default `wlan1`) into monitor mode, channel-hops, captures 802.11 management and data frames (first 512 bytes), decodes beacons + probes, batch-POSTs to `/api/wifi/ingest`, and keeps the last 500 raw frames in memory; its pcap upload on a Wi-Fi anomaly is refused for the in-stack node key in this release ([LEGAL.md](LEGAL.md) §4, "Wi-Fi capture scope"). | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
-| `bt-scan` | Uses BlueZ over the host DBus to discover Classic + BLE devices, posts to `/api/bluetooth/ingest`. CVE-matches the on-host BlueZ version. | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
+| `wifi-scan` | Puts a wlan interface (default `wlan1`) into monitor mode, channel-hops, captures 802.11 management and data frames (first 512 bytes), decodes beacons + probes, POSTs per-network summaries to `/api/wifi/ingest-summary` (raw frames to `/api/wifi/ingest` with `MLRF_SUMMARIZE=0`), and keeps the last 500 raw frames in memory; its pcap upload on a Wi-Fi anomaly is refused for the in-stack node key in this release ([LEGAL.md](LEGAL.md) §4, "Wi-Fi capture scope"). | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
+| `bt-scan` | Uses BlueZ over the host DBus to discover Classic + BLE devices and posts device summaries to `/api/bluetooth/ingest-summary` (raw records to `/api/bluetooth/ingest` with `MLRF_SUMMARIZE=0`). Setup never selects it automatically. The Bluetooth vulnerability heuristic runs in the bridge and covers remote devices; see [What SigRift detects](docs/detection-coverage.md#bluetooth). | **`network_mode: host` + `NET_ADMIN`/`NET_RAW`** (all other capabilities dropped) — see below. |
 
 ### Privileged sidecars
 

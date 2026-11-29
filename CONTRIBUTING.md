@@ -1,7 +1,7 @@
 # Contributing to SigRift
 
 Thanks for considering a contribution. SigRift is an MIT-licensed
-RF/TSCM platform with a commercial edition available
+RF intrusion detection system with a commercial edition available
 separately; these guidelines apply to the open-source community
 edition in this repository.
 
@@ -13,7 +13,7 @@ apply to contributions as well as to end use.
 - **Bug reports** — reproducible issues in the detection pipeline,
   gateway, edge agents, or first-party plugins.
 - **Protocol decoders and threat signatures** — new decoders for
-  public/unencrypted protocols, or new TSCM signatures with supporting
+  public/unencrypted protocols, or new threat signatures with supporting
   references.
 - **Hardware support** — SDR driver integration, edge-node packaging.
 - **Documentation** — install guides, runbooks, architecture notes,

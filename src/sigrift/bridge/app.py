@@ -3167,7 +3167,7 @@ def _mount_static_and_templates(app: FastAPI) -> None:
                 "color:var(--text-secondary)}"
                 "</style></head><body><div class=container>"
                 "<h1>SigRift Documentation</h1>"
-                "<p class=subtitle>v4.0.0 — Operator reference and guides</p>"
+                "<p class=subtitle>Operator reference and guides</p>"
                 "<a href='/static/docs/operations_guide.html' class=card>"
                 "<h2>Operations Guide</h2>"
                 "<p>System architecture, detection workflows, background tasks, "

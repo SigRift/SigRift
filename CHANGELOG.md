@@ -145,6 +145,26 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   the new per-network field.
 
 ### Changed
+- **Docs and UI: SigRift is described as an RF intrusion detection
+  system.** The README, the install and architecture guides, the in-app
+  docs, the package description and `NOTICE` no longer read as a TSCM
+  platform or as Raspberry Pi and RTL-SDR only. They describe Linux hosts
+  on amd64 and arm64, from a Raspberry Pi with an RTL-SDR to a server, say
+  how each receiver is supported, and keep TSCM as a use case. The images
+  gain an `org.opencontainers.image.description` label in the same terms.
+  A new page, [docs/detection-coverage.md](docs/detection-coverage.md),
+  lists what SigRift detects and what it doesn't, including the RF, Wi-Fi
+  and Bluetooth scoring limits under "Known limits" below and that a
+  release install runs no scanners. The overview image and the
+  architecture diagrams are updated to match.
+  The dashboard's "Bluetooth SIGINT" label and the API reference's "WiFi
+  SIGINT" section are now "Bluetooth" and "Wi-Fi". `INSTALL.md` no longer
+  says that `bt-scan` checks the host's BlueZ version for CVEs (the
+  Bluetooth vulnerability check is a heuristic over remote devices), and
+  its scanner rows name the summary upload routes the scanners use by
+  default. `ARCHITECTURE.md` no longer says that the bridge re-scores the
+  detections the gateway keeps: in the shipped deployment the gateway's
+  score is the one stored and alerted on.
 - The bridge refuses to start while `.sigrift-restore-incomplete` exists
   at the root of its data or secrets volume, which a rollback or import
   that did not finish leaves behind, as does `--export --move` on the old

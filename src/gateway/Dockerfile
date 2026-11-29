@@ -71,6 +71,8 @@ ENV UC_PORT=8444
 ARG SIGRIFT_RELEASE=dev
 ENV SIGRIFT_RELEASE=${SIGRIFT_RELEASE}
 LABEL org.opencontainers.image.version=${SIGRIFT_RELEASE}
+# What the image is, for `docker image inspect`.
+LABEL org.opencontainers.image.description="SigRift gateway: TLS, sign-in and detection ingest for the SigRift RF intrusion detection system (community edition)"
 
 EXPOSE 8444
 

@@ -480,7 +480,7 @@
     // ── Seed Defaults ───────────────────────────────────────────────
 
     function seedDefaults() {
-        if (!confirm('Seed default TSCM threat signatures? This will add curated signatures to the library.')) return;
+        if (!confirm('Seed the default threat signatures? This will add curated signatures to the library.')) return;
         fetch(API + '/threats/seed', {
             method: 'POST',
             headers: getAuthHeaders()

@@ -467,8 +467,11 @@ BridgeDashboard.prototype._toggleEdgeOnboarding = function(status) {
         if (heading) heading.textContent = "No edge agents are reporting yet";
         if (subline) {
             subline.textContent =
-                "Attach an RTL-SDR (or other supported SDR) to a host on " +
-                "your network, then run the installer below on that host. " +
+                "In a source install, connect a supported SDR or Wi-Fi adapter " +
+                "to this host, then enable it with scanner discovery " +
+                "(QUICKSTART.md, \"Enable hardware later\"); a release install " +
+                "runs no scanners. On another host, the installer below sets up " +
+                "a heartbeat-only node; set up its scanners by hand. " +
                 "A node typically appears here within 30 seconds of install.";
         }
     }
@@ -649,7 +652,7 @@ BridgeDashboard.prototype._pollSummaryStats = function() {
 BridgeDashboard.prototype._freshnessSources = {
     sdr:       { label: "SDR",              cadenceMs: 15000 }, // /api/status @ 15s
     wifi:      { label: "Wi-Fi",            cadenceMs: 30000 }, // /api/wifi/stats @ 30s
-    bluetooth: { label: "Bluetooth SIGINT", cadenceMs: 30000 }, // /api/bluetooth/stats @ 30s
+    bluetooth: { label: "Bluetooth",        cadenceMs: 30000 }, // /api/bluetooth/stats @ 30s
     zigbee:    { label: "Zigbee",           cadenceMs: 30000 }, // /api/zigbee/stats @ 30s
 };
 

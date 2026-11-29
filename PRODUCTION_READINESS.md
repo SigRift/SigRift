@@ -1,6 +1,6 @@
 # SigRift Production Readiness Checklist
 
-Goes from quickstart-grade ("works on my Pi") to persistent-install-grade
+Goes from quickstart-grade ("works on my bench") to persistent-install-grade
 ("survives reboots, hardware swaps, operator turnover, and a security audit").
 Group items by category, mark off as you go.
 
@@ -159,7 +159,7 @@ dashboard is reachable from anywhere else.
       Watch → Custom → Releases, and the repository's Security →
       Advisories page).
 
-## 8. Hardware (Pi 5 / sensor host specific)
+## 8. Hardware (sensor host specific)
 
 - [ ] **UPS for the sensor host.** Even a small one — a 10-minute hold
       buys clean shutdown.

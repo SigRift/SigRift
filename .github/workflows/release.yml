@@ -571,6 +571,10 @@ jobs:
           MIT-licensed community edition. See CHANGELOG.md for the detailed
           change list.
 
+          SigRift is now described as an RF intrusion detection system: read
+          [what it detects, and what it doesn't](https://github.com/${REPO}/blob/${VERSION}/docs/detection-coverage.md)
+          before you rely on it.
+
           ## Install
 
           Download the bundle and the signed checksum list, verify both,
@@ -594,7 +598,8 @@ jobs:
           from GHCR, generates secrets + self-signed TLS, and brings up
           \`https://localhost:8444/\` in production mode, published on
           127.0.0.1 only (\`SIGRIFT_BIND=0.0.0.0 bash install-release.sh\`
-          to reach it from other machines).
+          to reach it from other machines). It runs the dashboard services
+          only, with no scanners.
 
           ## Upgrading from v0.1.0
 

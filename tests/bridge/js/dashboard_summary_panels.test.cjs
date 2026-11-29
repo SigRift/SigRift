@@ -314,7 +314,7 @@ test('a source down from page load is tolerated for two poll cycles, like one th
     assert.deepEqual(stale(groups.bluetooth), [false, null, null], 'no red flash while the first cycles run');
     await f.tick(5000);
     assert.deepEqual(stale(groups.bluetooth), [true, 'true',
-        'Bluetooth SIGINT data stale (no successful fetch in 65s; backend scanner may be down)']);
+        'Bluetooth data stale (no successful fetch in 65s; backend scanner may be down)']);
     for (const source of ['system', 'sdr', 'wifi', 'zigbee']) assert.deepEqual(stale(groups[source]), [false, null, null], source);
 });
 

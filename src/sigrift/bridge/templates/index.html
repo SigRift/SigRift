@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>The Bridge — RF Signal Intelligence</title>
+    <title>The Bridge — SigRift</title>
     <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v=37">
     <link rel="stylesheet" href="{{ url_for('static', path='panel_help.css') }}?v=1">
     <link rel="stylesheet" href="{{ url_for('static', path='known_signals.css') }}?v=2">
@@ -128,8 +128,11 @@
                     <div>
                         <div style="font-weight:600;font-size:15px;margin-bottom:4px;" id="edge-onboarding-heading">No edge agents are reporting yet</div>
                         <div style="color:var(--text-secondary);font-size:13px;" id="edge-onboarding-sub">
-                            Attach an RTL-SDR (or other supported SDR) to a host on your
-                            network, then run the installer below on that host. A node
+                            In a source install, connect a supported SDR or Wi-Fi adapter
+                            to this host, then enable it with scanner discovery
+                            (QUICKSTART.md, "Enable hardware later"); a release install
+                            runs no scanners. On another host, the installer below sets up
+                            a heartbeat-only node; set up its scanners by hand. A node
                             typically appears here within 30&nbsp;seconds of install.
                         </div>
                     </div>
@@ -286,7 +289,7 @@
                     </div>
                 </div>
                 <div class="summary-group" id="summary-bluetooth" data-scanner-section="bluetooth" hidden>
-                    <div class="summary-group-label">Bluetooth SIGINT</div>
+                    <div class="summary-group-label">Bluetooth</div>
                     <div class="stat-row">
                         <div class="stat-card" id="stat-bt-devices">
                             <div class="stat-value" id="sum-bt-devices">--</div>
@@ -1444,7 +1447,7 @@
         <div class="tab-content" id="tab-bluetooth" role="tabpanel">
             <section class="card" id="panel-bluetooth">
                 <div class="card-header" data-collapse="bluetooth">
-                    <h2 class="card-title" data-help-label="Bluetooth SIGINT" data-help="Shows received Bluetooth observations and anomalies. This tab requires an explicit live Bluetooth scanner report; general node connectivity is insufficient.">Bluetooth SIGINT</h2>
+                    <h2 class="card-title" data-help-label="Bluetooth" data-help="Shows received Bluetooth observations and anomalies. This tab requires an explicit live Bluetooth scanner report; general node connectivity is insufficient.">Bluetooth</h2>
                     <span class="card-badge" id="bt-device-count-badge">0</span>
                     <button class="collapse-btn" aria-label="Toggle panel">&#9660;</button>
                 </div>
@@ -1996,7 +1999,7 @@
                             <tbody id="threats-tbody"></tbody>
                         </table>
                     </div>
-                    <p class="empty-state" id="threats-empty">No threat signatures — click "Seed Defaults" to add curated TSCM signatures</p>
+                    <p class="empty-state" id="threats-empty">No threat signatures — click "Seed Defaults" to add the curated threat signatures</p>
                 </div>
             </section>
         </div>
@@ -2447,7 +2450,7 @@
     <script src="{{ url_for('static', path='known_signals.js') }}?v=4"></script>
     <script src="{{ url_for('static', path='alert_analysis.js') }}?v=1"></script>
     <script src="{{ url_for('static', path='setup_checklist.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='dashboard.js') }}?v=1015"></script>
+    <script src="{{ url_for('static', path='dashboard.js') }}?v=1016"></script>
     <script src="{{ url_for('static', path='detections.js') }}?v=42"></script>
     <script src="{{ url_for('static', path='node_compare.js') }}?v=28"></script>
     <script src="{{ url_for('static', path='spectrum.js') }}?v=30"></script>
@@ -2464,7 +2467,7 @@
     <script src="{{ url_for('static', path='drone.js') }}?v=3"></script>
     <script src="{{ url_for('static', path='iot.js') }}?v=2"></script>
     <script src="{{ url_for('static', path='incidents.js') }}?v=2"></script>
-    <script src="{{ url_for('static', path='threats.js') }}?v=3"></script>
+    <script src="{{ url_for('static', path='threats.js') }}?v=4"></script>
     <script src="{{ url_for('static', path='alerts.js') }}?v=40"></script>
     <script src="{{ url_for('static', path='deployment.js') }}?v=32"></script>
     <script src="{{ url_for('static', path='ux_enhancements.js') }}?v=4"></script>

@@ -70,7 +70,7 @@ _DEFAULT_WEIGHTS: dict[AnomalyDimension, float] = {
     AnomalyDimension.SPECTRAL_ANOMALY: 0.07,
     AnomalyDimension.MODULATION_ANOMALY: 0.05,
     AnomalyDimension.CORRELATION: 0.03,  # active; cross-source correlation scoring
-    AnomalyDimension.SIGNATURE_MATCH: 0.15,  # active; matches against 64 curated TSCM threat signatures
+    AnomalyDimension.SIGNATURE_MATCH: 0.15,  # active; matches against the 82 seeded threat signatures
     AnomalyDimension.BANDWIDTH_ANOMALY: 0.0,  # opt-in; requires bandwidth_hz in detections
     AnomalyDimension.INTER_ARRIVAL_ANOMALY: 0.0,  # opt-in; requires timestamp-based inter-arrival tracking
 }

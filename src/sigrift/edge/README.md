@@ -1,23 +1,23 @@
-# RF Edge Monitor
+# Edge nodes (manual setup)
 
-Real-time RF signal classification on Raspberry Pi 5 with Hailo-8 NPU acceleration.
+How to set up a remote sensor node by hand: the scanner services, the heartbeat agent and the optional Hailo-8 test monitor. Any Linux host on amd64 or arm64 works; the examples use a Raspberry Pi 5.
 
 ## Overview
 
-The RF Edge Monitor continuously scans predefined frequencies using an RTL-SDR dongle, classifies detected signals using a neural network running on the Hailo NPU, and logs detections for analysis.
+The RF Edge Monitor (`monitor.py`) is a legacy test tool. It scans predefined frequencies with an RTL-SDR, classifies signals with a model on a Hailo NPU (or ONNX Runtime as a fallback) and logs detections. The scanner services that report to the bridge are covered below: the Wi-Fi, Zigbee and Bluetooth scanner units, and the `rf_scan` environment variables.
 
 ## Hardware Requirements
 
-- Raspberry Pi 5 (4GB+ RAM recommended)
-- Hailo-8 AI Kit (M.2 HAT with Hailo-8/8L NPU)
-- RTL-SDR dongle (RTL2832U-based)
+- A Linux host on amd64 or arm64, such as a Raspberry Pi 5 (4 GB+ RAM recommended), a mini PC or a server
+- An SDR: an RTL-SDR (RTL2832U), or a HackRF One or USRP B200/B210 for `rf_scan`
+- Optional: a Hailo-8 AI Kit (M.2 HAT with Hailo-8/8L NPU), used only by the legacy monitor
 - Antenna appropriate for target frequencies
 
 ## Software Stack
 
 | Component | Version | Purpose |
 |-----------|---------|---------|
-| Raspberry Pi OS | Bookworm 64-bit | Base OS |
+| Linux | 64-bit (Raspberry Pi OS Bookworm on a Pi) | Base OS |
 | HailoRT | 4.23.0+ | NPU runtime |
 | rtl-sdr | 0.6+ | SDR driver |
 | Python | 3.11+ | Application runtime |

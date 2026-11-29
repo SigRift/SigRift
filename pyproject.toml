@@ -1,7 +1,7 @@
 [project]
 name = "sigrift"
 version = "0.2.0"
-description = "Distributed RF/TSCM detection and analysis platform"
+description = "Self-hosted RF intrusion detection system"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
