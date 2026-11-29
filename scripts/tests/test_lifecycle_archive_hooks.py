@@ -30,6 +30,7 @@ from lifecycle_fakes import (
     FakeDockerHost,
     engine_bootstrap,
     load_engine,
+    load_lifecycle_tool,
     load_state_tool,
     release_install,
     seed_tree,
@@ -378,6 +379,120 @@ def test_release_render_compose_port_owner_and_version(tmp_path, host):
         assert k in r.stdout
     assert not any((tmp_path / n).exists() for n in ("c.yml", "d.yml", "e.yml"))
     assert shared_block(INSTALL_RELEASE, "archive-engine")
+
+
+V010 = INSTALL_RELEASE.parent / "tests" / "fixtures" / "install-release-v0.1.0.sh"
+
+
+def rendered_template(installer, port):
+    """docker-compose.yml as INSTALLER's release template writes it on PORT."""
+    body = re.search(r"cat > docker-compose\.yml <<EOF\n(.*?)\nEOF\n", installer.read_text(),
+                     re.S).group(1)
+    return subprocess.run([BASH, "-c", "VERSION=v0.1.0 OWNER=sigrift PORT=%s\ncat <<EOF\n%s\nEOF\n"
+                           % (port, body)], capture_output=True, text=True, check=True).stdout
+
+
+def test_the_export_reads_the_port_from_the_compose_file_of_any_template_and_bind(tmp_path):
+    """Fix (VM rehearsal): lc_mv_release_port, whose port the export records
+    as ar.port (the archive's source.port, which the live-source probe of
+    an import checks), read 8444 from every installer template: its sed
+    could not match the ports entry "${SIGRIFT_BIND:-127.0.0.1}:PORT:8444".
+    Now the gateway's entry, from the v0.1.0 and the current template, on
+    a custom port, with a literal or IPv6 bind or none, held or not; a
+    SIGRIFT_BIND in .env does not change the port."""
+    text = INSTALL_RELEASE.read_text()
+    fn = re.search(r"(?ms)^lc_mv_release_port\(\) \{\n.*?^\}\n", text).group(0)
+    script = "\n".join([shared_block(INSTALL_RELEASE, "lifecycle-tool"), fn,
+                        'lc_state_path() { printf .sigrift; }',
+                        'lc_is_held() { [ -f .sigrift/held/docker-compose.yml ]; }',
+                        'cd "$1" && printf "port=%s\\n" "$(lc_mv_release_port)"'])
+    current = rendered_template(INSTALL_RELEASE, 8545)
+    entry = '"${SIGRIFT_BIND:-127.0.0.1}:8545:8444"'
+    assert entry in current and entry.replace("8545", "8546") in rendered_template(V010, 8546)
+    cases = {
+        "v0.1.0 template": (rendered_template(V010, 8546), "8546"),
+        "current template": (current, "8545"),
+        "default port": (rendered_template(INSTALL_RELEASE, 8444), "8444"),
+        "literal bind": (current.replace(entry, '"0.0.0.0:9443:8444"'), "9443"),
+        "IPv6 bind": (current.replace(entry, '"[::]:9444:8444"'), "9444"),
+        "IPv6 default bind": (current.replace(entry, '"${SIGRIFT_BIND:-[::1]}:9445:8444"'),
+                              "9445"),
+        "no bind, unquoted": (current.replace(entry, "9446:8444/tcp"), "9446"),
+        "long syntax": (current.replace("      - " + entry, "      - target: 8444\n"
+                                        "        published: \"9447\"\n"
+                                        "        host_ip: 0.0.0.0"), "9447"),
+        "no published port": (current.replace(entry, '"8444"'), ""),
+    }
+    for name, (compose, want) in cases.items():
+        d = tmp_path / re.sub(r"\W+", "-", name)
+        d.mkdir()
+        (d / "docker-compose.yml").write_text(compose)
+        (d / ".env").write_text("SIGRIFT_BIND=0.0.0.0\nUC_PORT=1234\n")
+        r = subprocess.run(script_argv(BASH, script, str(d)), capture_output=True, text=True)
+        assert r.stdout.splitlines()[-1:] == ["port=%s" % want], (name, r.stdout, r.stderr)
+    # Held (an export from a stopped and held folder): the held file's.
+    d = tmp_path / "held"
+    (d / ".sigrift" / "held").mkdir(parents=True)
+    (d / "docker-compose.yml").write_text("# SigRift hold stub\nservices: {}\n")
+    (d / ".sigrift" / "held" / "docker-compose.yml").write_text(current)
+    r = subprocess.run(script_argv(BASH, script, str(d)), capture_output=True, text=True)
+    assert r.stdout.splitlines()[-1:] == ["port=8545"], (r.stdout, r.stderr)
+
+
+def test_the_import_compares_the_der_of_tls_cert_pem_as_the_export_hashed_it(tool, tmp_path):
+    """Fix (VM rehearsal): the export's tls_cert_sha256 is the sha256 of the
+    certificate's DER (tls_facts); im-verify hashed tls/cert.pem's PEM text,
+    so every import without --regenerate-tls ended verify_failed. Both now
+    use cert_der_sha256 (tls-file for im-verify), as tls_peer_sha256 hashes
+    the DER a gateway presents."""
+    import base64
+
+    der = b"\x30\x82\x01\x0a" + bytes(range(256)) + b"synthetic test certificate"
+    body = base64.b64encode(der).decode()
+    pem = "-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n" % "\n".join(
+        body[i:i + 64] for i in range(0, len(body), 64))
+    d = tmp_path / "inst"
+    (d / "tls").mkdir(parents=True)
+    (d / "tls" / "cert.pem").write_text(pem)
+    want = hashlib.sha256(der).hexdigest()
+    assert want != hashlib.sha256(pem.encode()).hexdigest()
+    t = tool.t
+    assert t.cert_der_sha256(str(d / "tls" / "cert.pem")) == want
+    assert t.tls_facts(str(d))[1] == want  # the export's value
+    rc, r, err = tool("tls-file", "--dir", d, "--sha256", want.upper())
+    assert rc == 0 and (r["present"], r["parsed"], r["same"], r["sha256"]) == (True, True, True,
+                                                                               want), err
+    rc, r, err = tool("tls-file", "--dir", d, "--sha256", hashlib.sha256(pem.encode()).hexdigest())
+    assert rc == 0 and r["present"] and not r["same"]
+    # Fix round (review): the volume record (.sigrift-install.json, which
+    # travels in restore points and archives) names the same DER hash, from
+    # lc_tool's copy of the helper, which agrees with the state tool's.
+    lc = load_lifecycle_tool()
+    cert = str(d / "tls" / "cert.pem")
+    assert lc.cert_der_sha256(cert) == want
+    vol = tmp_path / "volume-record.json"
+    with redirect_stdout(io.StringIO()):
+        lc.main(["write-host-record", "--dir", str(d), "--op", "install", "--project", PROJECT,
+                 "--to", "v0.2.0", "--volume-record", str(vol)])
+    assert json.loads(vol.read_text())["tls_cert_sha256"] == want
+    (tmp_path / "link.pem").symlink_to(cert)
+    for text in ("not a certificate\n", pem.replace("-----END CERTIFICATE-----\n", ""),
+                 pem + pem):
+        (d / "tls" / "cert.pem").write_text(text)
+        assert lc.cert_der_sha256(cert) == t.cert_der_sha256(cert), text[:40]
+    assert lc.cert_der_sha256(str(tmp_path / "link.pem")) is None is \
+        t.cert_der_sha256(str(tmp_path / "link.pem"))
+    (d / "tls" / "cert.pem").write_text("not a certificate\n")
+    rc, r, err = tool("tls-file", "--dir", d, "--sha256", want)
+    assert rc == 0 and r["present"] and not r["parsed"] and not r["same"]
+    (d / "tls" / "cert.pem").unlink()
+    rc, r, err = tool("tls-file", "--dir", d, "--sha256", want)
+    assert rc == 0 and not r["present"] and not r["same"]
+    assert lc.cert_der_sha256(cert) is None
+    # im-verify asks tls-file, never hashes the PEM text itself.
+    block = shared_block(INSTALL_RELEASE, "move")
+    verify = re.search(r"(?ms)^lc_step_im_verify\(\) \{\n.*?^\}\n", block).group(0)
+    assert "lc_st tls-file --dir . --sha256" in verify and "hashlib" not in verify
 
 
 def test_stage_verify_and_discard_cover_every_part_of_the_point(tool, inst, host):

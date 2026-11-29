@@ -344,7 +344,10 @@ with open(LOG, "a") as f:
 def fail_at():
     """fail_at: {argv regex: rc}, {argv regex: [rc, n]} (fail after the
     first n matching calls) or {argv regex: {"rc": rc, "skip": n,
-    "env_has": text}} (only while ./.env contains text)."""
+    "env_has": text, "kill": pgid}} (only while ./.env contains text;
+    "kill": a power loss of the installer's detached part, SIGKILL to the
+    whole session setsid-exec made, never to process group PGID, the
+    test's own: elsewhere the call just fails with rc)."""
     joined = " ".join(args)
     for pat, rule in (st.get("fail_at") or {}).items():
         if not re.search(pat, joined):
@@ -363,6 +366,9 @@ def fail_at():
         st["fail_counts"][pat] = seen + 1
         save(st)
         if seen >= int(rule.get("skip", 0)):
+            pg = os.getpgrp()
+            if rule.get("kill") and pg == os.getsid(0) and pg != int(rule["kill"]):
+                os.killpg(pg, 9)
             sys.exit(int(rule["rc"]))
 fail_at()
 
@@ -840,6 +846,38 @@ def engine(image):
             facts["audit_chain"] = {"chain": "no-db", "head_id": None, "head_tag": None, "at": {}}
     out(json.dumps(facts))
 
+def gateway_mounts_tls(paths):
+    """Whether the compose files PATHS give the gateway the ./tls mount
+    (release_write_override's and quickstart's overrides do)."""
+    for path in paths:
+        try:
+            text = open(path).read()
+        except OSError:
+            continue
+        top = svc_ = key = None
+        for line in text.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            ind = len(line) - len(line.lstrip(" "))
+            body = line.strip()
+            if ind == 0:
+                top, svc_, key = body.split(":", 1)[0], None, None
+            elif top != "services":
+                continue
+            elif ind == 2:
+                svc_, key = body.split(":", 1)[0], None
+            elif ind == 4:
+                key = body.split(":", 1)[0]
+            elif svc_ == "gateway" and key == "volumes" and re.match(
+                    r"""-\s*["']?\./tls:/app/tls(:ro)?["']?\s*$""", body):
+                return True
+    return False
+
+def add_network(name):
+    nets = st.setdefault("networks", [])
+    if name not in nets:
+        nets.append(name)
+
 cmd = args[0] if args else ""
 if cmd == "compose":
     rest = args[1:]
@@ -914,6 +952,18 @@ if cmd == "compose":
             if svc == "gateway":
                 c["mounts"] = ["%s_bridge_data" % project]
                 c["ports"] = "127.0.0.1:%s->8444/tcp" % st.get("published_port", "8444")
+                # The ./tls bind mount the compose files give it (no -f: the
+                # folder's compose file and override, as Compose loads them).
+                tls = gateway_mounts_tls(files or [os.path.join(pdir, n) for n in (
+                    "docker-compose.yml", "docker-compose.override.yml",
+                    "docker-compose.override.yaml")])
+                c["binds"] = ["./tls:/app/tls:ro"] if tls else []
+                if st.get("gateway_needs_tls_mount") and not tls and \
+                        dotenv(".env").get("UC_TLS_CERT", "").startswith("/app/tls/"):
+                    # "tls: load TLS config: No such file or directory"
+                    c["state"] = "exited"
+                add_network("%s_default" % project)
+            add_network("%s_backend" % project)
         save(st)
         sys.exit(0)
     if verb == "ps":
@@ -970,6 +1020,7 @@ if cmd == "compose":
                                          "state": "created", "image": "", "env": {},
                                          "mounts": ["%s_%s" % (project, v) for v in vols],
                                          "ports": "", "working_dir": pdir})
+            add_network("%s_%s" % (project, "default" if svc != "bridge" else "backend"))
         save(st)
         sys.exit(int(st.get("compose_create_rc", 0)))
     if verb == "rm":
@@ -1172,6 +1223,26 @@ if cmd == "info":
     if "DockerRootDir" in fmt:
         out(st.get("docker_root", "/var/lib/docker") + "\n"); sys.exit(0)
     out(st.get("daemon_id", "fakehost:FAKE-DAEMON-ID") + "\n"); sys.exit(0)
+if cmd == "network" and args[1:2] == ["inspect"]:
+    # The networks Compose made on this fake host (`network ls` stays empty,
+    # so ensure_backend_subnet sees no other network).
+    names = [a for i, a in enumerate(args) if i >= 2 and not a.startswith("-")
+             and args[i - 1] not in ("--format", "-f")]
+    missing = [n for n in names if n not in (st.get("networks") or [])]
+    if missing or not names:
+        sys.stderr.write("Error response from daemon: network %s not found\n" % (missing or [""])[0])
+        sys.exit(1)
+    out("".join(n + "\n" for n in names))
+    sys.exit(0)
+if cmd == "network" and args[1:2] == ["rm"]:
+    rc = 0
+    for name in [a for a in args[2:] if not a.startswith("-")]:
+        if name in (st.get("networks") or []):
+            st["networks"].remove(name)
+        else:
+            rc = 1
+    save(st)
+    sys.exit(rc)
 if cmd == "network":
     sys.exit(0)
 if cmd == "stop":

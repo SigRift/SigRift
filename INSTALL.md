@@ -1504,7 +1504,7 @@ removes it.
 | API keys, certificates, users, webhooks and protocol decryption keys created since | gone: edge nodes enrolled since enrol again, protocol keys are imported again |
 | Passwords, TOTP or MFA enrolment, webhook URLs or secrets changed since | **not carried**: the old values work again; the rollback needs `--revert-credentials` |
 | Sessions, MFA tokens | all ended: everyone logs in again |
-| `.env` | the restore point's, keeping `COMPOSE_PROJECT_NAME`, this host's network keys and a stricter current security setting (`BRIDGE_ENV`, `UC_CSP_MODE`, `BRIDGE_SESSION_BINDING`, `BRIDGE_ALLOW_UNBOUND_NODE_KEYS`, `BRIDGE_TRUSTED_PROXIES`); `BRIDGE_MASTER_KEY` stays the current one when an audit key is set. Keys the upgrade added go back silently; any other key that differs is listed |
+| `.env` | the restore point's, keeping `COMPOSE_PROJECT_NAME`, this host's network keys and a stricter current security setting (`BRIDGE_ENV`, `UC_CSP_MODE`, `BRIDGE_SESSION_BINDING`, `BRIDGE_ALLOW_UNBOUND_NODE_KEYS`, `BRIDGE_TRUSTED_PROXIES`); `BRIDGE_MASTER_KEY` stays the current one when an audit key is set. A key the upgrade repaired to match the data (`--keep-running-secrets`, or a missing key it restored from the running bridge) keeps the repaired value: the restore point holds the value from before the repair, which the restored data was not written with, so restoring it would break the audit chain or the TOTP secrets. Keys the upgrade added go back silently; any other key that differs is listed |
 | `docker-compose.yml`, the override, `VERSION` | the restore point's, byte for byte; a compose file you edited since the upgrade is listed |
 | `tls/`, the installer, `.sigrift/` | kept |
 | `backups/`, `exports/`, forensic copies | kept |
@@ -1644,7 +1644,8 @@ against its own `.env`, swaps it in, starts the bridge (which migrates the
 database) and then the gateway, and checks the audit chain. The archive's
 compose overrides and a hand-edited compose file are written as
 `*.imported` (inactive): an import never runs an archive's compose files.
-Values that describe the old host (the backend subnet, a bind address,
+Into a folder without an override of its own, the installer writes the
+one a fresh install writes (the gateway's `./tls` mount). Values that describe the old host (the backend subnet, a bind address,
 adapter names) go to `.env.imported` and are detected again.
 
 **Import on the new host before you wipe or reuse the old one.** At least

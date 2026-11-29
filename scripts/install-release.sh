@@ -1941,8 +1941,81 @@ def env_pin(dir_path):
 
 
 def compose_port(dir_path):
-    text = read_text(os.path.join(dir_path, "docker-compose.yml")) or ""
-    m = re.search(r"(?m)^\s*-\s*\"?(?:\$\{[^}]*\}|[0-9.\[\]:]+):(\d+):8444\"?", text)
+    return compose_port_text(read_text(os.path.join(dir_path, "docker-compose.yml")) or "")
+
+
+def port_entry_published(item):
+    """The host port of one short-syntax ports entry that publishes the
+    gateway's 8444 ("${SIGRIFT_BIND:-127.0.0.1}:8545:8444", "0.0.0.0:8545:8444",
+    "[::]:8545:8444", "8545:8444", any of them quoted or with /tcp), or ''."""
+    item = item.split(" #", 1)[0].strip()
+    if item[:1] in "'\"" and item[-1:] == item[:1]:
+        item = item[1:-1]
+    item = re.sub(r"/tcp$", "", item.strip())
+    parts = item.rsplit(":", 2)
+    if len(parts) >= 2 and parts[-1] == "8444" and re.fullmatch(r"\d{1,5}", parts[-2]):
+        return parts[-2]
+    return ""
+
+
+def compose_port_text(text):
+    """The host port a compose file publishes the gateway's 8444 on: its
+    gateway service's ports (short or long syntax, any bind, quoted or
+    not), else any entry that maps a host port to 8444; '' when none."""
+    lines = text.split("\n")
+    top, svc, in_ports, long_item = None, None, False, None
+    found = []
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        ind = len(line) - len(line.lstrip(" "))
+        body = line.strip()
+        if ind == 0:
+            top = body.split(":", 1)[0].strip()
+            svc, in_ports, long_item = None, False, None
+            continue
+        if top != "services":
+            continue
+        if ind == 2:
+            m = re.fullmatch(r"([A-Za-z0-9_.-]+):\s*(#.*)?", body)
+            svc, in_ports, long_item = (m.group(1) if m else None), False, None
+            continue
+        if svc is None:
+            continue
+        if ind == 4:
+            in_ports, long_item = bool(re.fullmatch(r"ports:\s*(#.*)?", body)), None
+            continue
+        if not in_ports:
+            continue
+        if body.startswith("- "):
+            item = body[2:].strip()
+            m = re.fullmatch(r"(target|published|host_ip|protocol|mode|name)\s*:\s*(.*)", item)
+            if m:
+                long_item = {"svc": svc, m.group(1): m.group(2).split(" #", 1)[0].strip()
+                             .strip("'\"")}
+                found.append(long_item)
+            else:
+                long_item = None
+                port = port_entry_published(item)
+                if port:
+                    found.append({"svc": svc, "port": port})
+            continue
+        m = re.fullmatch(r"(target|published|host_ip|protocol|mode|name)\s*:\s*(.*)", body)
+        if m and long_item is not None:
+            long_item[m.group(1)] = m.group(2).split(" #", 1)[0].strip().strip("'\"")
+    ports = []
+    for x in found:
+        if "port" in x:
+            ports.append((x["svc"], x["port"]))
+        elif x.get("target") == "8444" and re.fullmatch(r"\d{1,5}", x.get("published") or ""):
+            ports.append((x["svc"], x["published"]))
+    for svc_, port in ports:
+        if svc_ == "gateway":
+            return port
+    if ports:
+        return ports[0][1]
+    m = re.search(r"(?m)^\s*-\s*[\"']?(?:\$\{[^}]*\}|[0-9.\[\]:]+):(\d+):8444(?:/tcp)?[\"']?\s*$",
+                  text)
     return m.group(1) if m else ""
 
 
@@ -3294,6 +3367,10 @@ class Plan(object):
         self.notes = []      # (to_stdout, text); "{backup}" is filled in after the write
         self.cm = []
         self.needs_password = False
+        # Data-bound keys this edit sets to the value the data was written
+        # with (--keep-running-secrets, or one restored from the running
+        # bridge): a rollback keeps them (switch-record's env_repaired).
+        self.repairs = []
 
     def renamed_from(self, name):
         """The old name of an assignment this plan renames to NAME, or None."""
@@ -3389,6 +3466,7 @@ def env_plan(path, installer, facts, container_env_map, shell_env, flags):
     for name, outcome in secret_conflicts(plan.eff, cenv, facts, has_data):
         if outcome in ("container", "unknown") and flags.get("keep_running_secrets"):
             plan.set(name, cenv[name])
+            plan.repairs.append(name)
             plan.notes.append((True, "==> .env: %s now holds the value the running bridge "
                                      "uses (--keep-running-secrets). Previous file: {backup}"
                                % name))
@@ -3422,6 +3500,9 @@ def env_plan(path, installer, facts, container_env_map, shell_env, flags):
         if verdict == "unchecked":
             proof = "the running bridge uses it; " + proof
         plan.set(name, value)
+        if has_data:
+            # The value the data was written with, put back: a repair.
+            plan.repairs.append(name)
         plan.notes.append((True, "==> .env had no %s; restored the value the %s uses (%s). "
                                  "Previous file: {backup}" % (
                                      name, "running bridge" if running else "shell", proof)))
@@ -3567,6 +3648,28 @@ def read_password_fd3():
     return data.decode("utf-8") if data else None
 
 
+def env_pending_record(path, result, text):
+    """In an upgrade's switch step (LC_STEP=switch, its journal running in
+    PATH's folder): the tags of the keys this edit adds, changes and repairs
+    (env_result_tags of TEXT, the .env about to be written) go into the
+    journal's env_pending first, merged with those an interrupted switch
+    journaled, so that switch-record keeps them after a resume (E12)."""
+    if os.environ.get("LC_STEP") != "switch":
+        return
+    d = os.path.dirname(os.path.realpath(path))
+    j = journal_load(d)
+    if not j or j.get("op") != "upgrade" or j.get("state") != "running":
+        return
+    written, repaired = env_result_tags(result, env_effective(text))
+    pend = dict(j.get("env_pending") if isinstance(j.get("env_pending"), dict) else {})
+    for field, tags in (("env_written", written), ("env_repaired", repaired)):
+        cur = dict(pend.get(field) if isinstance(pend.get(field), dict) else {})
+        cur.update(tags)
+        pend[field] = cur
+    j["env_pending"] = pend
+    journal_save(d, j)
+
+
 def cmd_env_merge(argv):
     a = parse_flags(argv, {"env-file": True, "installer": True, "version": True,
                            "bridge": True, "has-data": True, "pin": True,
@@ -3588,10 +3691,12 @@ def cmd_env_merge(argv):
     result = {"needs_password": plan.needs_password and "password" not in flags,
               "adds": sorted(set(n for n, _, how, _ in plan.sets if how == "append")),
               "replaces": sorted(set(n for n, _, how, _ in plan.sets if how != "append")),
-              "cm": plan.cm, "backup": None}
+              "repairs": sorted(set(plan.repairs)), "cm": plan.cm, "backup": None}
     if a.get("plan") or result["needs_password"]:
         say("LC_ENV_RESULT=" + json.dumps(result, sort_keys=True))
         sys.exit(EXIT_NEEDS_PASSWORD if result["needs_password"] else 0)
+    if plan.changes:
+        env_pending_record(path, result, render_plan(plan, installer, flags["version"]))
     backup = env_apply(path, plan, installer, flags["version"])
     result["backup"] = backup
     for to_stdout, text in plan.notes:
@@ -3640,6 +3745,14 @@ def cmd_compose_name(argv):
         say(name)
     else:
         sys.exit(1)
+
+
+def cmd_compose_port(argv):
+    """compose-port FILE: the host port FILE publishes the gateway's 8444 on
+    (compose_port_text); prints nothing when it publishes none."""
+    port = compose_port_text(read_text(argv[0]) or "") if argv else ""
+    if port:
+        say(port)
 
 
 def cmd_compose_owner(argv):
@@ -3758,6 +3871,23 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def cert_der_sha256(path):
+    """sha256 (hex) of the DER of the first certificate in PEM file PATH, or
+    None: the same computation as the state tool's cert_der_sha256 (the
+    archive's tls_cert_sha256, the import's tls-file check, the served
+    certificate), never a hash of the PEM text;
+    scripts/tests/test_lifecycle_archive_hooks.py checks the two agree."""
+    import hashlib
+    import ssl
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+            pem = f.read(1 << 20).decode("ascii", "replace")
+        der = ssl.PEM_cert_to_DER_cert(pem)
+    except (OSError, ValueError):
+        return None
+    return hashlib.sha256(der).hexdigest() if der else None
+
+
 def cmd_write_host_record(argv):
     """Host record after a healthy run; writes the volume record to write
     into --volume-record. 1b: --with-journal takes the restore point, the
@@ -3857,6 +3987,7 @@ def cmd_write_host_record(argv):
                         "restore_point": up.get("restore_point"), "replaced": None,
                         "journal": up.get("id"), "bridge_started_at": up.get("bridge_started_at"),
                         "env_written": up.get("env_written") or {},
+                        "env_repaired": up.get("env_repaired") or {},
                         "audit_export_sha256": None, "verify_notes": up.get("verify_notes") or []})
     entry = {"at": now, "op": a.get("op", "rerun"), "from": a.get("from", ""),
              "to": a.get("to", ""), "result": a.get("result") or "ok",
@@ -3867,6 +3998,8 @@ def cmd_write_host_record(argv):
                       "replaced": a.get("replaced") or None, "journal": j.get("id"),
                       "bridge_started_at": j.get("bridge_started_at"),
                       "env_written": j.get("env_written") or {} if a.get("op") in (
+                          "upgrade", "adopt") else {},
+                      "env_repaired": j.get("env_repaired") or {} if a.get("op") in (
                           "upgrade", "adopt") else {},
                       "audit_export_sha256": a.get("audit_export_sha256") or None,
                       "verify_notes": j.get("verify_notes") or []})
@@ -3894,7 +4027,7 @@ def cmd_write_host_record(argv):
                "install_type": rec["install_type"],
                "installer_version": release,
                "first_version": rec.get("first_version"), "last_version": rec["version"],
-               "tls_cert_sha256": sha256_file(os.path.join(d, "tls", "cert.pem")),
+               "tls_cert_sha256": cert_der_sha256(os.path.join(d, "tls", "cert.pem")),
                "updated_at": now, "last_op": a.get("last_op") or a.get("op") or None,
                "restored_from": a.get("restored_from") or None,
                "rolled_back_at": now if a.get("restored_from") else None}
@@ -5458,8 +5591,14 @@ def cmd_verify_upgrade(argv):
         elif isinstance(head, int) and isinstance(pre_head, int) and head < pre_head:
             problems.append("the audit head fell from %d to %d" % (pre_head, head))
         else:
+            # 1a's "ok" needs one verifying entry: "valid" only when none fails.
+            au = env.get("audit") or {}
+            bad = au.get("mismatches") if isinstance(au.get("mismatches"), int) else 0
             done.append("audit chain %s, head %s -> %s" % (
-                "valid" if ok else "unchanged (it did not verify before either)",
+                ("valid" if not bad else "partly verifies (%d of %s entries do not verify with "
+                 ".env's %s)" % (bad, au.get("checked"), AUDIT_SOURCE_KEY.get(
+                     au.get("source"), "audit key"))) if ok else
+                "unchanged (it did not verify before either)",
                 pre_head if pre_head is not None else "none", head))
     det, pre_det = cnt.get("detections_max_id"), pre.get("detections_max_id")
     notes = []
@@ -6437,7 +6576,9 @@ def cmd_rp_images(argv):
 def cmd_switch_record(argv):
     """switch-record DIR --env-result JSON: after the switch, the journal's
     env_written (sha256[:16] of each .env key the edit added or changed;
-    bootstrap keys never) and compose_files_sha256 (E12)."""
+    bootstrap keys never), env_repaired (the same tags of the data-bound
+    keys the edit set to the value the data was written with: a rollback
+    keeps those, E12) and compose_files_sha256 (E12)."""
     d = os.path.realpath(argv[0])
     a = parse_flags(argv[1:], {"env-result": True})
     j = journal_load(d)
@@ -6448,19 +6589,45 @@ def cmd_switch_record(argv):
     except ValueError:
         res = {}
     eff = env_effective(read_text(os.path.join(d, ".env")) or "")
+    tags, repaired = env_result_tags(res, eff)
+    # A switch resumed after its .env edit (killed before this record) runs
+    # env-merge on a .env that already holds the edit, which then adds and
+    # repairs nothing: the tags env-merge journaled before it wrote .env
+    # (env_pending) and those of an earlier switch-record of this journal
+    # stay, each while the key still holds that value.
+    pend = j.get("env_pending") if isinstance(j.get("env_pending"), dict) else {}
+    for field, out in (("env_written", tags), ("env_repaired", repaired)):
+        for src in (pend.get(field), j.get(field)):
+            for k, t in (src.items() if isinstance(src, dict) else ()):
+                if k not in out and eff.get(k) and env_tag(eff[k]) == t:
+                    out[k] = t
+    j["env_written"] = tags
+    j["env_repaired"] = dict((k, t) for k, t in repaired.items() if tags.get(k) == t)
+    j["compose_files_sha256"] = compose_files_now(d)
+    journal_save(d, j)
+
+
+def env_tag(value):
+    """sha256(VALUE)[:16]: how the journal and history name a .env value."""
     import hashlib
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
+
+
+def env_result_tags(res, eff):
+    """({key: tag}, {key: tag}): the keys env-merge result RES added or
+    changed (bootstrap and identity keys never; a config migration's key
+    too) and the data-bound ones among them it repaired, tagged by their
+    values in EFF (the .env's effective values)."""
     tags = {}
     for k in list(res.get("adds") or []) + list(res.get("replaces") or []):
         if KEY_CLASSES.get(k) in ("bootstrap", "identity") or not eff.get(k):
             continue
-        tags[k] = hashlib.sha256(eff[k].encode("utf-8")).hexdigest()[:16]
+        tags[k] = env_tag(eff[k])
     for cm in res.get("cm") or []:
         key = next((x.get("key") for x in CONFIG_MIGRATIONS if x.get("id") == cm), None)
         if key and eff.get(key) and KEY_CLASSES.get(key) != "bootstrap":
-            tags[key] = hashlib.sha256(eff[key].encode("utf-8")).hexdigest()[:16]
-    j["env_written"] = tags
-    j["compose_files_sha256"] = compose_files_now(d)
-    journal_save(d, j)
+            tags[key] = env_tag(eff[key])
+    return tags, dict((k, tags[k]) for k in res.get("repairs") or [] if k in tags)
 
 
 def compose_files_now(d):
@@ -6618,9 +6785,10 @@ def cmd_rb_plan(argv):
             else ""))
     revoked = n_of(car.get("api_keys_revoked")) + n_of(car.get("api_keys_removed")) + \
         n_of(car.get("api_keys_disabled"))
+    repaired = cmp_.get("env_repaired_kept") or []
     kept_env = [k for k in cmp_.get("env_kept") or [] if k not in (
         "COMPOSE_PROJECT_NAME", "BRIDGE_MASTER_KEY", "SIGRIFT_BIND", "SIGRIFT_BACKEND_SUBNET",
-        "SIGRIFT_BACKEND_IP_RANGE", "SIGRIFT_GATEWAY_BACKEND_IP")]
+        "SIGRIFT_BACKEND_IP_RANGE", "SIGRIFT_GATEWAY_BACKEND_IP") and k not in repaired]
     say("  KEEPS     changes that take access away: %d API keys stay revoked (%d rotated keep "
         "their new secret), %d client certificates stay revoked%s, %d users stay disabled, "
         "%d backup codes stay used, %d webhooks stay disabled%s%s" % (
@@ -6671,8 +6839,12 @@ def cmd_rb_plan(argv):
             if flags["accept_summary_reset"] else ""))
     files = [f.get("path") for f in m.get("files") or [] if f.get("restore_on_rollback")]
     extra = ""
-    if "BRIDGE_MASTER_KEY" in (cmp_.get("env_kept") or []):
+    if "BRIDGE_MASTER_KEY" in (cmp_.get("env_kept") or []) and \
+            "BRIDGE_MASTER_KEY" not in repaired:
         extra += "; BRIDGE_MASTER_KEY rotated since kept"
+    if repaired:
+        extra += ("; kept as the upgrade repaired them to match the data (the restore point's "
+                  "value would break the audit chain or TOTP): %s" % ", ".join(repaired))
     if cmp_.get("env_undone_with_upgrade"):
         extra += "; keys the upgrade added go back: %s" % ", ".join(
             cmp_["env_undone_with_upgrade"])
@@ -7204,15 +7376,26 @@ def cmd_rb_guard_check(argv):
     say("ok" if out is None else json.dumps(out))
 
 
+AUDIT_SOURCE_KEY = {"env-key": "BRIDGE_AUDIT_KEY", "legacy-secret": "BRIDGE_AUDIT_SECRET",
+                    "master": "BRIDGE_MASTER_KEY"}
+
+
 def cmd_rb_verify(argv):
-    """rb-verify DIR --state F: the restored data (the state engine's reply,
-    read in the restore point's image with the restored .env) against the
-    restore point: its schema, the audit head (plus this rollback's own
-    entry), MFA and the audit chain when they verified before, no marker
-    and no staging left. Prints what it checked; exit 1 with the reason."""
+    """rb-verify DIR --state F [--prior-state G]: the restored data (the
+    state engine's reply, read in the restore point's image with the
+    restored .env) against the restore point: its schema, the audit head
+    (plus this rollback's own entry), MFA and the audit chain when they
+    verified before, no marker and no staging left. G is the same read with
+    the keys .env held before the rollback (restore.sh reads it when the
+    restored key does not verify the chain): when those verify it and the
+    restored one does not, the rollback put back a key the data was not
+    written with, which is a failure whatever the restore point's manifest
+    says. Prints what it checked (names, never values); exit 1 with the
+    reason."""
     d = os.path.realpath(argv[0])
-    a = parse_flags(argv[1:], {"state": True})
+    a = parse_flags(argv[1:], {"state": True, "prior-state": True})
     st = json_arg(a, "state")
+    prior = json_arg(a, "prior_state") if a.get("prior_state") else {}
     j = journal_load(d) or {}
     m = journal_manifest(d, j)
     problems, done, notes = [], [], []
@@ -7226,10 +7409,36 @@ def cmd_rb_verify(argv):
     audit = st.get("audit") or {}
     if audit.get("head_id") != want:
         problems.append("the audit head is %s, not %s" % (audit.get("head_id"), want))
-    if (m.get("audit") or {}).get("result") == "ok":
-        if audit.get("result") == "ok":
-            done.append("audit chain valid (head %s)" % audit.get("head_id"))
-        elif audit.get("result") in ("unchecked", None):
+    pa = (prior or {}).get("audit") or {}
+    ma = m.get("audit") or {}
+    bad, pbad, mbad = audit.get("mismatches"), pa.get("mismatches"), ma.get("mismatches")
+    checked = audit.get("checked") if isinstance(audit.get("checked"), int) else bad
+    key = AUDIT_SOURCE_KEY.get(audit.get("source"), "audit key")
+    # 1a's "ok" needs one verifying entry, so "valid" is said only when none
+    # fails; how many fail is compared with the restore point's own read
+    # (its manifest's mismatches, when it has them) and with the keys .env
+    # held before the rollback. Names and counts only, never a value.
+    partial = audit.get("result") in ("ok", "fail") and isinstance(bad, int) and bad > 0
+    if pa.get("result") == "ok" and partial and isinstance(pbad, int) and pbad < bad:
+        problems.append("the audit chain does not verify with the restored .env's %s (%d of %d "
+                        "entries fail), but does with the one .env held before the rollback "
+                        "(%d fail; values are never shown)" % (key, bad, checked, pbad))
+    elif partial and ma.get("result") in ("ok", "fail") and isinstance(mbad, int) and bad > mbad:
+        problems.append("%d of %d audit entries do not verify with the restored .env's %s; "
+                        "%d did not when the restore point was taken (values are never shown)"
+                        % (bad, checked, key, mbad))
+    elif partial and ma.get("result") == "ok" and audit.get("result") == "fail":
+        problems.append("the audit chain no longer verifies (%d of %d audit entries do not "
+                        "verify with the restored .env's %s)" % (bad, checked, key))
+    elif partial:
+        done.append("audit head %s; %d of %d audit entries do not verify with the restored "
+                    ".env's %s%s" % (audit.get("head_id"), bad, checked, key, (
+                        " (%d did not when the restore point was taken)" % mbad)
+                        if isinstance(mbad, int) else ""))
+    elif audit.get("result") == "ok":
+        done.append("audit chain valid (head %s)" % audit.get("head_id"))
+    elif ma.get("result") == "ok":
+        if audit.get("result") in ("unchecked", None):
             notes.append("the audit chain was not checked (%s)" % (audit.get("result")))
         else:
             problems.append("the audit chain no longer verifies (%s)" % audit.get("result"))
@@ -7817,6 +8026,7 @@ COMMANDS = {
     "pin": cmd_pin,
     "compose-name": cmd_compose_name,
     "compose-owner": cmd_compose_owner,
+    "compose-port": cmd_compose_port,
     "installed-version": cmd_installed_version,
     "version-cmp": cmd_version_cmp,
     "facts-get": cmd_facts_get,
@@ -11335,9 +11545,31 @@ def store_state(d, key, reply):
     journal_save(d, j)
 
 
+def files_point_env(d, sid):
+    """The candidate keys of the .env that files-only point SID holds (its
+    manifest's sha256 checked), {} when it holds none; Failed when the point
+    is missing, incomplete or damaged."""
+    fp = files_point(d, sid)
+    if fp is None or not fp.complete:
+        raise Failed("files", "the files-only restore point %s is missing or incomplete" % sid)
+    entry = [f for f in fp.manifest.get("files") or [] if f.get("path") == ".env"]
+    if not entry:
+        return {}
+    data = read_nofollow(os.path.join(fp.path, "files", ".env"))
+    if sha256_bytes(data) != entry[0].get("sha256"):
+        raise Failed("files", "files/.env of %s does not match its manifest" % sid)
+    eff = env_effective(data.decode("utf-8", "replace"))
+    return dict((k, eff[k]) for k in CANDIDATE_KEYS if eff.get(k))
+
+
 def cmd_state(a, op="state"):
     d = os.path.realpath(a.get("dir") or ".")
     req = {"env": env_candidates(a.get("env_file"))}
+    if a.get("env_from_files_snapshot"):
+        # rb-verify: the keys .env held before the rollback (its files-only
+        # point), to tell a key the restore broke from a chain that never
+        # verified. Values stay in this process and the engine's stdin.
+        req["env"] = files_point_env(d, a["env_from_files_snapshot"])
     if a.get("root"):
         # phase2-spec 1.2: "live" or "staging:<rb_id>" (an import's staging).
         req["root"] = a["root"]
@@ -11475,7 +11707,16 @@ def verified_env_text(d, m, p):
 def env_plan_for_rollback(d, m, p, rp_text=None):
     """(text, kept, reverted, undone, credentials, problems) for the
     restored .env (E12, 4.6 rule 12) from RP_TEXT (verified_env_text);
-    names only leave this function."""
+    names only leave this function.
+
+    A data-bound key whose current value is the one the upgrade that took
+    P repaired to match the data (env_repaired: --keep-running-secrets, or
+    a missing key restored from the running bridge) keeps that value: the
+    restore point's .env holds the value from before the repair, which
+    P's data (taken before the upgrade, written with the repaired value)
+    does not verify with, so restoring it breaks the audit chain or TOTP
+    of the data the rollback puts back. It is in KEPT (env_repaired_kept
+    names it), never in undone or reverted."""
     cur_text = read_text(os.path.join(d, ".env")) or ""
     cur = env_effective(cur_text)
     if rp_text is None:
@@ -11497,6 +11738,10 @@ def env_plan_for_rollback(d, m, p, rp_text=None):
             keep["BRIDGE_MASTER_KEY"] = cur["BRIDGE_MASTER_KEY"]
     elif cur.get("BRIDGE_MASTER_KEY") != rp.get("BRIDGE_MASTER_KEY"):
         credentials.append("BRIDGE_MASTER_KEY")
+    for k in env_repaired_kept(d, p, cur, rp):
+        keep[k] = cur[k]
+        if k in credentials:
+            credentials.remove(k)
     final = dict(rp, **dict((k, v) for k, v in keep.items()))
     for k in ("BRIDGE_ENV", "UC_CSP_MODE", "BRIDGE_SESSION_BINDING",
               "BRIDGE_ALLOW_UNBOUND_NODE_KEYS", "BRIDGE_TRUSTED_PROXIES"):
@@ -11544,16 +11789,50 @@ def stricter(k, cur, rp, final):
     return False
 
 
-def env_written_tags(d, rp_id):
+# The ops whose .env edit FIELD (env_written, env_repaired) records: the
+# upgrade (or adoption) that took the restore point. A rollback's or an
+# abort's journal and history entry name the same restore point with
+# empty tags; they never stand for the upgrade's.
+ENV_TAG_OPS = ("upgrade", "adopt")
+
+
+def env_written_tags(d, rp_id, field="env_written"):
+    """FIELD's tags of the upgrade that took restore point RP_ID: from the
+    journal (an upgrade's own, or the one a rollback took over), else from
+    its newest history entry; {} when none records them."""
     j = journal_load(d) or {}
     for src in (j.get("upgrade") or {}, j):
-        if src.get("restore_point") == rp_id and isinstance(src.get("env_written"), dict):
-            return src["env_written"]
+        if src.get("op") in ENV_TAG_OPS and src.get("restore_point") == rp_id and \
+                isinstance(src.get(field), dict):
+            return src[field]
     for e in reversed((host_record(d) or {}).get("history") or []):
-        if isinstance(e, dict) and e.get("restore_point") == rp_id and \
-                isinstance(e.get("env_written"), dict):
-            return e["env_written"]
+        if isinstance(e, dict) and e.get("op") in ENV_TAG_OPS and \
+                e.get("restore_point") == rp_id and isinstance(e.get(field), dict):
+            return e[field]
     return {}
+
+
+# The keys a repair can set: lc_tool's DATA_BOUND and the master key the
+# audit chain falls back to (scripts/tests/test_lifecycle_state_tool.py
+# checks the two lists agree).
+REPAIRABLE_KEYS = ("BRIDGE_AUDIT_KEY", "BRIDGE_AUDIT_SECRET", "BRIDGE_MFA_KEY",
+                   "BRIDGE_KEYSTORE_KEY", "BRIDGE_BACKUP_ENCRYPTION_KEY",
+                   "BRIDGE_DB_ENCRYPTION_KEY", "BRIDGE_MASTER_KEY")
+
+
+def env_repaired_kept(d, p, cur, rp):
+    """The keys of CUR (the current .env's effective values) that the
+    upgrade which took point P repaired to match the data (its journaled
+    env_repaired tags, 1a 4.5 R2 and --keep-running-secrets) and that
+    still hold that value and differ from RP's: the rollback keeps them."""
+    out = []
+    for k, t in sorted(env_written_tags(d, p.id, "env_repaired").items()):
+        if k not in REPAIRABLE_KEYS:
+            continue
+        v = cur.get(k)
+        if v and v != rp.get(k) and tag(v) == t:
+            out.append(k)
+    return out
 
 
 def env_apply_keep(text, keep):
@@ -11612,13 +11891,16 @@ def cmd_compare(a):
         keep_master = a["keep_current_master"] == "1"
     reply = engine_stream("compare", a["image"], a["project"], compare_request(m, keep_master),
                           sections=[rp_rows(p)], fallback=a.get("fallback_image"))
-    _, kept, reverted, undone, creds, bad = env_plan_for_rollback(d, m, p,
-                                                                   verified_env_text(d, m, p))
+    rp_text = verified_env_text(d, m, p)
+    _, kept, reverted, undone, creds, bad = env_plan_for_rollback(d, m, p, rp_text)
     nc = reply.setdefault("not_carried", {"credentials": {}, "settings": {}})
     nc["settings"]["env_keys_reverted"] = reverted
     nc["settings"]["compose_files_edited"] = compose_edited(d)
     nc["credentials"]["env_keys"] = creds
     reply["env_kept"] = kept
+    reply["env_repaired_kept"] = [k for k in kept if k in env_repaired_kept(
+        d, p, env_effective(read_text(os.path.join(d, ".env")) or ""),
+        env_effective(rp_text or ""))]
     reply["env_undone_with_upgrade"] = undone
     store_state(d, a.get("journal_key"), reply)
     put_result(clean_reply(reply))
@@ -12255,8 +12537,11 @@ def cmd_rp_create(a):
                    "quick_check": (src.get("db") or {}).get("quick_check"),
                    "bytes": (src.get("db") or {}).get("bytes"),
                    "wal_bytes_after_checkpoint": (src.get("db") or {}).get("wal_bytes")},
+            # checked/mismatches: how many entries the key verified (1a's
+            # "ok" needs one), which rb-verify compares the restore with.
             "audit": dict((k, (src.get("audit") or {}).get(k)) for k in (
-                "source", "result", "entries", "head_id", "head_tag")),
+                "source", "result", "entries", "head_id", "head_tag", "checked",
+                "mismatches")),
             "marks": src.get("marks"),
             "rf_summary": dict((state.get("rf") if exempt else src.get("rf")) or
                                state.get("rf") or {}, rows_file_sha256=sha256_bytes(rows_bytes)),
@@ -12808,7 +13093,12 @@ def cmd_audit_append(a):
     exp = read_json(a["export"]) if a.get("export") else None
     if exp is None and a.get("export"):
         exp = export_summary(a["export"])
-    env = dict((k, v) for k, v in env_effective(env_text_of(p)).items()
+    # The keys the restored .env will hold (rb-files writes the same
+    # env_plan_for_rollback text): a repaired key the rollback keeps signs
+    # this entry, as the restored version will sign the next ones.
+    rp_text = env_text_of(p)
+    planned = env_plan_for_rollback(d, m, p, rp_text)[0] if rp_text else None
+    env = dict((k, v) for k, v in env_effective(planned or rp_text).items()
                if k in AUDIT_KEYS + ("BRIDGE_MASTER_KEY",) and v)
     req = {"env": env, "rb_id": a["rb_id"], "restore_point": p.id,
            "from_version": a.get("from") or (journal_load(d) or {}).get("current_version"),
@@ -13024,6 +13314,8 @@ def cmd_restore_files(a):
                "so it is not used." % (p.id, bad),
                next_cmd=lifecycle_cmd("--list-snapshots --verify", d))
     env_text = verified_env_text(d, m, p)
+    repaired = env_repaired_kept(d, p, env_effective(read_text(os.path.join(d, ".env")) or ""),
+                                 env_effective(env_text or ""))
     text, kept, reverted, undone, creds, compose_bad = env_plan_for_rollback(d, m, p, env_text)
     if compose_bad:
         refuse("the .env of restore point %s sets %s, which would make Compose start other "
@@ -13071,6 +13363,7 @@ def cmd_restore_files(a):
             os.unlink(target)
             removed.append(rel)
     put_result({"ok": True, "restored": restored, "removed": removed, "env_kept": kept,
+                "env_repaired_kept": [k for k in kept if k in repaired],
                 "env_reverted": reverted, "env_undone_with_upgrade": undone,
                 "env_credentials": creds})
 
@@ -14436,14 +14729,27 @@ def ip_addresses():
     return good[:8]
 
 
-def tls_facts(d):
-    """(names, sha256 of the DER) of tls/cert.pem (stdlib ssl only)."""
+def cert_der_sha256(path):
+    """sha256 (hex) of the DER of the first certificate in PEM file PATH
+    (stdlib ssl only), or None when it cannot be read or holds none. The one
+    computation behind the archive's tls_cert_sha256 (the export, tls_facts),
+    the import's check of tls/cert.pem (tls-file) and the certificate a
+    gateway presents (tls_peer_sha256, which hashes the DER it receives)."""
     import ssl
-    path = os.path.join(d, "tls", "cert.pem")
     try:
         pem = read_nofollow(path, 1 << 20).decode("ascii", "replace")
         der = ssl.PEM_cert_to_DER_cert(pem)
     except (OSError, ValueError):
+        return None
+    return hashlib.sha256(der).hexdigest() if der else None
+
+
+def tls_facts(d):
+    """(names, sha256 of the DER) of tls/cert.pem (stdlib ssl only)."""
+    import ssl
+    path = os.path.join(d, "tls", "cert.pem")
+    cert = cert_der_sha256(path)
+    if cert is None:
         return [], None
     names = []
     try:
@@ -14453,7 +14759,7 @@ def tls_facts(d):
                 names.append(v.strip())
     except (AttributeError, OSError, ValueError):
         pass
-    return names, hashlib.sha256(der).hexdigest()
+    return names, cert
 
 
 def arch_name():
@@ -15835,6 +16141,18 @@ def cmd_tls_served(a):
                 "same": got is not None and got == (a.get("sha256") or "").lower()})
 
 
+def cmd_tls_file(a):
+    """tls-file --dir D [--sha256 S]: whether D's tls/cert.pem is there and,
+    with S, whether the sha256 of its certificate's DER is S (im-verify;
+    cert_der_sha256, as the export computed the archive's value)."""
+    path = os.path.join(os.path.realpath(a.get("dir") or "."), "tls", "cert.pem")
+    present = os.path.isfile(path) and not os.path.islink(path)
+    got = cert_der_sha256(path) if present else None
+    want = (a.get("sha256") or "").strip().lower()
+    put_result({"ok": True, "present": present, "parsed": got is not None, "sha256": got,
+                "same": bool(want) and got == want})
+
+
 def cmd_volume_lifecycle_only(a):
     """volume-lifecycle-only --volume V: whether V's root holds lifecycle
     entries (.sigrift-*) alone (6.2 --abort removes only such a volume)."""
@@ -15928,7 +16246,8 @@ COMMANDS = {
     "lc-clean": (cmd_lc_clean, {"project": True, "dir": True}),
     "state": (cmd_state, {"project": True, "image": True, "env-file": True, "rf-rows": True,
                           "journal-key": True, "dir": True, "fallback-image": True,
-                          "root": True, "exempt-nodes": True, "audit-at": True}),
+                          "root": True, "exempt-nodes": True, "audit-at": True,
+                          "env-from-files-snapshot": True}),
     "quiesce": (cmd_quiesce, {"project": True, "image": True, "env-file": True, "mode": True,
                               "journal-key": True, "dir": True, "fallback-image": True,
                               "audit-at": True}),
@@ -16032,6 +16351,7 @@ COMMANDS = {
                                       "regenerate-tls": False}),
     "same-install-running": (cmd_same_install_running, {"install-id": True, "project": True}),
     "tls-served": (cmd_tls_served, {"port": True, "sha256": True, "host": True}),
+    "tls-file": (cmd_tls_file, {"dir": True, "sha256": True}),
     "volume-lifecycle-only": (cmd_volume_lifecycle_only, {"volume": True}),
     "pki-detect": (cmd_pki_detect, {"project": True}),
     "import-rules": (cmd_import_rules, {"dir": True, "project": True, "image": True,
@@ -17004,15 +17324,25 @@ def st_security(data, secrets, conn, db_ok):
 
 def st_evaluate(values, conn, counts, data_dir):
     """1a's evaluate; without cryptography (the v0.1.0 image always has it,
-    the scripts tests do not) the MFA check reports unchecked."""
+    the scripts tests do not) the MFA check reports unchecked.
+
+    1a's evaluate runs the bridge's own verifier (AuditStore.verify_chain),
+    which reads rows by column name: it gets sqlite3.Row rows as 1a's
+    open_ro gives them, not the tuples st_open's queries use (with those,
+    the verifier raised TypeError and every chain read "unchecked")."""
+    factory = conn.row_factory
+    conn.row_factory = sqlite3.Row
     try:
-        return evaluate(values, conn, counts, data_dir)  # noqa: F821 - 1a engine
-    except ImportError:
-        c = dict(counts)
-        c["totp_fernet"] = 0
-        out = evaluate(values, conn, c, data_dir)  # noqa: F821
-        out["mfa"] = "unchecked"
-        return out
+        try:
+            return evaluate(values, conn, counts, data_dir)  # noqa: F821 - 1a engine
+        except ImportError:
+            c = dict(counts)
+            c["totp_fernet"] = 0
+            out = evaluate(values, conn, c, data_dir)  # noqa: F821
+            out["mfa"] = "unchecked"
+            return out
+    finally:
+        conn.row_factory = factory
 
 
 # -- state, quiesce, compare -----------------------------------------------------------
@@ -17271,6 +17601,10 @@ def st_state(req, out, lines=None, verify=True):
             ev = st_evaluate(req.get("env") or {}, conn, ev_counts, data)
             reply["audit"]["source"] = ev["audit"]["source"]
             reply["audit"]["result"] = ev["audit"]["result"]
+            # How many entries the key verified (1a's "ok" needs one): a
+            # rollback's rb-verify compares two keys by them.
+            reply["audit"]["checked"] = ev["audit"].get("checked")
+            reply["audit"]["mismatches"] = ev["audit"].get("mismatches")
             reply["mfa"] = ev["mfa"]
             fps = ev.get("fingerprints") or {}
             reply["fingerprints"] = {"audit": {"source": ev["audit"]["source"],
@@ -19387,6 +19721,17 @@ lc_target_image() {
     lc_image_id "ghcr.io/${OWNER}/sigrift-bridge:${VERSION}"
 }
 
+# lc_audit_key_name SOURCE — the .env key the state engine's audit source
+# names (env-key, legacy-secret, master), for a line that names it.
+lc_audit_key_name() {
+    case "$1" in
+        env-key) printf 'BRIDGE_AUDIT_KEY' ;;
+        legacy-secret) printf 'BRIDGE_AUDIT_SECRET' ;;
+        master) printf 'BRIDGE_MASTER_KEY' ;;
+        *) printf 'audit key' ;;
+    esac
+}
+
 # lc_step_prechecks — upgrade and snapshot: leftover engine containers
 # removed, the volume owners set (the engine runs as 1500), then the
 # database checked and checkpointed with the stack stopped (quiesce
@@ -19394,7 +19739,7 @@ lc_target_image() {
 # refilled from it). A failed integrity check or a database still open
 # undoes the operation (lc_rp_failed).
 lc_step_prechecks() {
-    local img rc=0 code msg audit entries out f pre
+    local img rc=0 code msg audit entries bad out f pre
     lc_st lc-clean --project "$LC_PROJECT" --dir . >/dev/null || true
     fix_volume_ownership
     f=$(mktemp "${LC_STATE_DIRNAME}/logs/.rp-images.XXXXXX")
@@ -19425,8 +19770,15 @@ lc_step_prechecks() {
     lc_tool journal-set . prechecks_at=@now </dev/null
     audit=$(lc_st_get audit.result)
     entries=$(lc_st_get audit.entries)
+    bad=$(lc_st_get audit.mismatches)
+    # 1a's "ok" needs one verifying entry: "valid" only when none fails
+    # (names and counts only).
     case "$audit" in
-        ok) out="valid, ${entries:-0} entries" ;;
+        ok) if [ "${bad:-0}" = 0 ]; then
+                out="valid, ${entries:-0} entries"
+            else
+                out="partly verifies: ${bad} of $(lc_st_get audit.checked) entries do not verify with .env's $(lc_audit_key_name "$(lc_st_get audit.source)")"
+            fi ;;
         n/a|"") out="empty" ;;
         unchecked) out="not checked here (the bridge's audit code could not be loaded)" ;;
         *) if [ "${entries:-0}" = 0 ]; then out="empty"; else out="did not verify before either (${audit})"; fi ;;
@@ -20138,7 +20490,7 @@ lc_step_rb_start_rest() {
 }
 
 lc_step_rb_verify() {
-    local out rc=0 f
+    local out rc=0 f pf="" prior=()
     lc_rb_swapped
     f=$(mktemp "${LC_STATE_DIRNAME}/logs/.rb-state.XXXXXX")
     if ! LC_ST_QUIET=1 lc_st state --project "$LC_PROJECT" --image "$(lc_jget rp_image)" --env-file .env \
@@ -20147,8 +20499,24 @@ lc_step_rb_verify() {
         lc_rb_verify_failed "the installer could not read the restored data ($(grep -v '^Nothing' <<<"$LC_ST_ERR" | head -1))"
     fi
     lc_save_json "$f" "$LC_ST_JSON"
-    out=$(lc_tool rb-verify . --state "$f" </dev/null) || rc=$?
-    rm -f -- "$f"
+    if { [ "$(lc_st_get audit.result)" = fail ] || [ "$(lc_st_get audit.mismatches)" != 0 ]; } \
+            && [ "$(lc_st_get audit.result)" != unchecked ] && [ -n "$(lc_st_get audit.mismatches)" ] \
+            && [ -n "$(lc_jget files_snapshot)" ]; then
+        # Entries of the restored chain do not verify with the restored
+        # .env's audit key: read it again with the keys .env held before
+        # the rollback (this rollback's files-only point). When those verify
+        # more of it, the rollback put back a key the data was not written
+        # with (rb-verify says so).
+        pf=$(mktemp "${LC_STATE_DIRNAME}/logs/.rb-state-prior.XXXXXX")
+        if LC_ST_QUIET=1 lc_st state --project "$LC_PROJECT" --image "$(lc_jget rp_image)" \
+                --env-from-files-snapshot "$(lc_jget files_snapshot)" --dir . \
+                --fallback-image "$(lc_rb_engine)"; then
+            lc_save_json "$pf" "$LC_ST_JSON"
+            prior=(--prior-state "$pf")
+        fi
+    fi
+    out=$(lc_tool rb-verify . --state "$f" ${prior[@]+"${prior[@]}"} </dev/null) || rc=$?
+    rm -f -- "$f" ${pf:+"$pf"}
     [ "$rc" -eq 0 ] || lc_rb_verify_failed "$out"
     if ! LC_ST_QUIET=1 lc_st verify-carry --dir . --project "$LC_PROJECT" --image "$(lc_jget rp_image)" \
             --rb-id "$(lc_jget rb_id)"; then
@@ -20561,7 +20929,8 @@ c = json.load(open(sys.argv[1])); d = json.load(open(sys.argv[2])); r = json.loa
 out = {"format": 1, "restore_point": r.get("id"), "from_version": sys.argv[4], "to_version": r.get("from_version"),
        "confirmed": sys.argv[5] == "1", "discards": c.get("discards"), "carries": c.get("carries"),
        "not_carried": c.get("not_carried"), "summary_nodes": c.get("summary_nodes"),
-       "env_kept": c.get("env_kept"), "env_undone_with_upgrade": c.get("env_undone_with_upgrade"),
+       "env_kept": c.get("env_kept"), "env_repaired_kept": c.get("env_repaired_kept") or [],
+       "env_undone_with_upgrade": c.get("env_undone_with_upgrade"),
        "needs_confirm": d.get("needs_confirm")}
 print(json.dumps(out, indent=1, sort_keys=True))' "$cmpf" "$decf" "$resf" "$cur" "${LC_CONFIRMED:-0}" \
         >"$rbdir/plan.json"
@@ -22141,12 +22510,17 @@ print(json.dumps({"archive_id": a[1], "file": a[2], "flags": {"move": a[3] == "1
     exit "$rc"
 }
 
-# lc_mv_release_port — the port a release install's compose file (held or
-# not) publishes.
+# lc_mv_release_port — the host port a release install's compose file
+# (held or not) publishes the gateway on. The compose file is where a
+# release install keeps it (the template renders PORT into the gateway's
+# ports entry, "${SIGRIFT_BIND:-127.0.0.1}:PORT:8444"; .env has no UC_PORT,
+# the container's UC_PORT is always 8444): lc_tool compose-port reads the
+# gateway's entry whatever its bind (the template's ${SIGRIFT_BIND:-...}, a
+# literal address, [IPv6] or none) and quoting.
 lc_mv_release_port() {
     local f=docker-compose.yml
     if lc_is_held; then f="$(lc_state_path)/held/docker-compose.yml"; fi
-    sed -n 's/^[[:space:]]*-[[:space:]]*"\{0,1\}[0-9.:]*:\([0-9][0-9]*\):8444.*/\1/p' "$f" 2>/dev/null | head -1
+    lc_tool compose-port "$f" </dev/null 2>/dev/null || true
 }
 
 # ── the export's steps ─────────────────────────────────────────────────
@@ -22712,7 +23086,8 @@ print(json.dumps({"archive_id": meta.get("archive_id"), "file": a[3],
                   "relation": rel.get("relation"), "other_install": rel.get("relation") == "other-install",
                   "common_head": rel.get("common_head"), "typed": typed,
                   "replace_plan": rplan.get("plan") or {},
-                  "created_volumes": [], "created_network": None}))
+                  "created_volumes": [], "created_network": None,
+                  "created_default_network": None}))
 PY
 )
     rm -f -- "$planf"
@@ -22759,7 +23134,7 @@ lc_mv_edge_staged() {
 }
 
 # lc_mv_import_undo REASON_LINE — the undo of im-stage (6.2): every
-# staging, the volumes and network this import created, the folder from
+# staging, the volumes and networks this import created, the folder from
 # its files-only point, the key and the host part; the journal aborted.
 lc_mv_import_undo() {
     local v net vols="" kept=""
@@ -22781,8 +23156,9 @@ lc_mv_import_undo() {
         fi
     done
     [ -z "$kept" ] || echo "NOTE: kept volume(s)${kept}: they hold more than this import's staging (data written since it started?); remove them with docker volume rm${kept} once you no longer need them." >&2
-    net=$(lc_jget created_network)
-    [ -z "$net" ] || docker network rm "$net" >/dev/null 2>&1 || true
+    for net in "$(lc_jget created_network)" "$(lc_jget created_default_network)"; do
+        [ -z "$net" ] || docker network rm "$net" >/dev/null 2>&1 || true
+    done
     lc_mv_files_undo
     if [ "$(lc_mv_bool moved_folder)" = 1 ]; then
         # The folder's files back (6.2 --abort, --all; the folder stays held,
@@ -22792,6 +23168,11 @@ lc_mv_import_undo() {
         lc_tool snapshot-restore . "$(lc_jget snapshot)" </dev/null >/dev/null 2>&1 || true
         if [ -f "$(lc_mv_jdir)/held-compose.orig" ]; then
             cp -p -- "$(lc_mv_jdir)/held-compose.orig" "$(lc_state_path)/held/docker-compose.yml"
+        fi
+        # The release override im-files wrote into the hold (the folder had
+        # none): not this folder's, so it goes.
+        if [ -e "$(lc_mv_jdir)/held-override-written" ]; then
+            rm -f -- "$(lc_state_path)/held/docker-compose.override.yml"
         fi
         [ ! -e tls/cert.pem ] || [ ! -e tls/key.pem ] || secure_tls_files tls/cert.pem tls/key.pem
         lc_mv_remark_moved
@@ -22869,6 +23250,12 @@ for line in open(sys.argv[1]):
 print(json.dumps(out))' "$envb")"
     lc_jset_json created_volumes "$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "${created[@]}")"
     lc_jset_json created_network "$(lc_json_str "${LC_PROJECT}_backend")"
+    # Compose makes <project>_default (the gateway's network) only at
+    # start-rest: this import's when it is not there now, so --abort removes
+    # it with the backend network.
+    if ! docker network inspect --format '{{.Name}}' "${LC_PROJECT}_default" >/dev/null 2>&1; then
+        lc_jset_json created_default_network "$(lc_json_str "${LC_PROJECT}_default")"
+    fi
     docker compose -p "$LC_PROJECT" --project-directory . --env-file "$envb" -f "$held" \
         create --no-build --pull never bridge >/dev/null
     if lc_mv_edge_staged && ! lc_mv_has_volume "$LC_PROJECT" edge_data; then
@@ -23353,6 +23740,28 @@ lc_step_im_files() {
             && { [ -e docker-compose.yml.imported ] || lc_mv_created docker-compose.yml.imported;
                  lc_mv_put docker-compose.yml.imported "${pay}/docker-compose.yml" 0644;
                  lc_note "the archive's docker-compose.yml is not an installer template: kept as docker-compose.yml.imported (inactive)."; }
+        # The release override, as a fresh install writes it
+        # (release_write_override: the gateway's ./tls mount, which the
+        # template has not; the imported .env's UC_TLS_CERT needs it). Into
+        # the hold beside the compose file it rendered, so the unhold at
+        # start-bridge puts both in place; an override this folder already
+        # has (the moved folder's, or the one --replace holds) is kept. The
+        # archive's override stays .imported (G6). The files-only point the
+        # import took first does not hold it, so --abort removes it (a
+        # moved folder's by the held-override-written mark: its undo puts
+        # back only the top-level files and the held compose file).
+        if declare -F release_write_override >/dev/null \
+                && [ ! -e docker-compose.override.yml ] && [ ! -L docker-compose.override.yml ] \
+                && [ ! -e docker-compose.override.yaml ] && [ ! -L docker-compose.override.yaml ] \
+                && [ ! -e "$(lc_state_path)/held/docker-compose.override.yml" ] \
+                && [ ! -e "$(lc_state_path)/held/docker-compose.override.yaml" ]; then
+            if [ -d "$(lc_state_path)/held" ]; then
+                : >"${jdir}/held-override-written"
+                release_write_override "$(lc_state_path)/held/docker-compose.override.yml" >/dev/null
+            else
+                release_write_override >/dev/null
+            fi
+        fi
         lc_write_version "${VERSION}"
     fi
     lc_op_progress ".env, .env.imported, tls/ and the inactive *.imported files written"
@@ -23373,7 +23782,7 @@ lc_step_im_unmark() {
 }
 
 lc_step_im_verify() {
-    local out img jdir
+    local out img jdir state tls=""
     jdir=$(lc_mv_jdir)
     img=$(docker inspect --format '{{.Image}}' "$(lc_tool project-bridge "$LC_PROJECT" </dev/null)" 2>/dev/null) || img=""
     [ -n "$img" ] || img=$(lc_mv_img)
@@ -23381,9 +23790,23 @@ lc_step_im_verify() {
             --rf-rows "${jdir}/payload/rf_rows.json"; then
         lc_mv_verify_failed "the installer could not read the imported data"
     fi
-    out=$(python3 -I - "$LC_ST_JSON" "${jdir}/payload/manifest.json" "$(lc_jget meta.tls_cert_sha256)" \
-        "$(lc_mv_bool flags.regenerate_tls)" <<'PY'
-import hashlib, json, sys
+    state=$LC_ST_JSON
+    if [ "$(lc_mv_bool flags.regenerate_tls)" != 1 ] && [ -n "$(lc_jget meta.tls_cert_sha256)" ]; then
+        # meta.tls_cert_sha256 is the sha256 of the certificate's DER (the
+        # export's tls_facts); tls-file computes the same (cert_der_sha256),
+        # never a hash of the PEM text.
+        if LC_ST_QUIET=1 lc_st tls-file --dir . --sha256 "$(lc_jget meta.tls_cert_sha256)" >/dev/null; then
+            case "$(lc_st_get present)/$(lc_st_get same)" in
+                1/1) ;;
+                1/*) tls="tls/cert.pem is not the archive's" ;;
+                *) tls="tls/cert.pem is missing" ;;
+            esac
+        else
+            tls="tls/cert.pem could not be read"
+        fi
+    fi
+    out=$(python3 -I - "$state" "${jdir}/payload/manifest.json" "$tls" <<'PY'
+import json, sys
 st = json.loads(sys.argv[1] or "{}")
 m = json.load(open(sys.argv[2]))
 why = []
@@ -23392,13 +23815,8 @@ if au.get("result") not in ("ok", "unchecked", "n/a", None):
     why.append("the audit chain does not verify (%s)" % au.get("result"))
 if any((st.get("markers") or {}).values()):
     why.append("a restore marker is still there")
-if sys.argv[4] != "1" and sys.argv[3]:
-    try:
-        with open("tls/cert.pem", "rb") as f:
-            if hashlib.sha256(f.read()).hexdigest() != sys.argv[3]:
-                why.append("tls/cert.pem is not the archive's")
-    except OSError:
-        why.append("tls/cert.pem is missing")
+if sys.argv[3]:
+    why.append(sys.argv[3])
 print("; ".join(why) or "ok")
 PY
 )
@@ -23415,7 +23833,10 @@ PY
             [ "$(lc_st_get answered)" = 1 ] || lc_note "the certificate the gateway serves could not be read on 127.0.0.1:$(lc_jget target.port); tls/cert.pem is the archive's."
         fi
     fi
-    lc_tool journal-set . "verified_audit=$(lc_st_get audit.result)" "verified_head=$(lc_st_get audit.head_id)" </dev/null
+    # The state read above, not tls-file's or tls-served's result.
+    LC_ST_JSON=$state
+    lc_tool journal-set . "verified_audit=$(lc_st_get audit.result)" "verified_head=$(lc_st_get audit.head_id)" \
+        "verified_mismatches=$(lc_st_get audit.mismatches)" "verified_audit_key=$(lc_audit_key_name "$(lc_st_get audit.source)")" </dev/null
     lc_op_progress "imported data checked: audit chain $(lc_st_get audit.result), schema $(lc_st_get schema)"
 }
 
@@ -23489,7 +23910,7 @@ print(json.dumps(e))' "$(lc_jget archive_id)" "$(lc_jget switch)" "${replaced:-}
 }
 
 lc_mv_result_import() {
-    local jdir edges
+    local jdir edges bad
     jdir=$(lc_mv_jdir)
     echo "==> Header authenticated; archive $(lc_jget header_checksum | cut -c1-16), made $(lc_mv_esc "$(lc_jget meta.created_at)") on $(lc_mv_esc "$(lc_jget meta.hostname)"): $(lc_mv_esc "$(lc_jget meta.sigrift_version)"), $(lc_jget meta.install_type) install, schema $(lc_jget meta.schema_version), $(lc_mv_esc "$(lc_jget meta.arch)") -> this host $(uname -m)"
     echo "==> $(python3 -I -c 'import json, sys
@@ -23498,8 +23919,12 @@ try:
 except ValueError:
     s = []
 print(sum(int(x.get("members") or 0) for x in s if isinstance(x, dict)))' "$(lc_jget staged)") members verified in staging; TLS $([ "$(lc_mv_bool flags.regenerate_tls)" = 1 ] && echo regenerated || echo "kept byte-identical")"
-    case "$(lc_jget verified_audit)" in
-        ok) echo "==> Restored, then started ${LC_PROJECT}; audit chain valid, the archive's head entry $(lc_jget verified_head) in place" ;;
+    # 1a's "ok" needs one verifying entry: "valid" only when none fails.
+    bad=$(lc_jget verified_mismatches)
+    [ "$bad" != 0 ] || bad=""
+    case "$(lc_jget verified_audit)/${bad}" in
+        ok/) echo "==> Restored, then started ${LC_PROJECT}; audit chain valid, the archive's head entry $(lc_jget verified_head) in place" ;;
+        ok/*) echo "==> Restored, then started ${LC_PROJECT}; the archive's head entry $(lc_jget verified_head) in place, but $(lc_jget verified_mismatches) audit entries do not verify with .env's $(lc_jget verified_audit_key)" ;;
         *) echo "==> Restored, then started ${LC_PROJECT}; audit chain $(lc_jget verified_audit) (not checked by this host's engine), head entry $(lc_jget verified_head)" ;;
     esac
     edges=$(python3 -I -c 'import json, sys
@@ -24647,11 +25072,14 @@ release_existing_env() {
     persist_bind_setting .env
 }
 
-# release_write_override — the override that mounts tls/ into the gateway
-# (written once; an existing one is the operator's).
+# release_write_override [FILE] — the override that mounts tls/ into the
+# gateway (written once; an existing one is the operator's). FILE is
+# docker-compose.override.yml; an import (im-files) passes the held copy's
+# path, which the unhold moves into place.
 release_write_override() {
-    [ ! -f docker-compose.override.yml ] || return 0
-    cat > docker-compose.override.yml <<'EOF'
+    local f="${1:-docker-compose.override.yml}"
+    [ ! -f "$f" ] || return 0
+    cat > "$f" <<'EOF'
 # Generated by install-release.sh. Mounts the host-generated TLS dir
 # into the gateway. docker-compose loads this automatically.
 services:
