@@ -7,9 +7,107 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [Unreleased]
+## [0.2.0] — 2026-12-01
+
+This release adds a guarded upgrade system. A release install now
+upgrades in place, with a restore point taken first, and can be rolled
+back; a whole install can move to new hardware in one encrypted archive.
+Protocol decryption keys imported in the console are now kept across
+restarts. It also adds a warning for Wi-Fi deauthentication floods and the
+bug and security fixes made since v0.1.0. Upgrade a release install with
+this release's installer, never with the v0.1.0 one: see the upgrade notes
+and [Upgrading a release install](INSTALL.md#upgrading-a-release-install).
+A source checkout upgrades with `git pull && scripts/quickstart.sh`
+([Upgrading](INSTALL.md#upgrading)).
 
 ### Added
+- **Guarded in-place upgrades for release installs.** Unpack the new
+  release anywhere and run its `install-release.sh`. When the host has
+  exactly one release install, the installer finds it from the Docker
+  Compose labels of its containers and upgrades it in place: its data,
+  `.env` and certificate are kept, and nothing is set up in the new
+  folder. `--upgrade DIR` names the install, `--new-instance` starts a
+  second stack on purpose, and `--dry-run` prints the plan and changes
+  nothing. At a terminal the installer shows the plan and asks once; no
+  answer within 20 s means yes. Before anything changes it checks that
+  `.env`, the running bridge and the data agree on every key the data
+  depends on, and it pulls the new images while the old stack runs. Then
+  it stops and holds the stack, checks the database, takes a full restore
+  point, switches `docker-compose.yml`, `VERSION` and `.env`, starts the
+  bridge alone and waits while it migrates, starts the gateway, and checks
+  the schema, the TOTP secrets, the audit chain and the RF summary fences.
+  These steps run detached from the terminal and are journaled, so
+  `--status`, `--resume`, `--resume --accept` and `--abort` can follow or
+  undo them. The exit status says how a run ended: 0 ok, 1 failed after a
+  change, 2 usage, 3 refused with nothing changed, 4 stopped in the
+  middle, 5 rolled back automatically.
+- **`.env` is merged, never replaced.** A missing key is added only where
+  nothing depends on it, in one edit that keeps the old file as
+  `.env.bak.<time>~`. `COMPOSE_PROJECT_NAME` is pinned on the first run, so
+  a renamed folder keeps its volumes. `BRIDGE_KEYSTORE_KEY` is added while
+  no protocol key is saved. A `UC_PROXY_SECRET` still at the old public
+  default `uppercrust-internal`, which the bridge refuses, gets a random
+  value (config migration `cm-0001`). An unedited `docker-compose.yml`
+  from a known installer template is regenerated from the new template; a
+  hand-edited one gets new image tags only, and the log shows what the
+  template would change.
+- **Restore points and rollback.** Every upgrade takes a files-only
+  restore point while the old stack runs and a full one once it is
+  stopped: both data volumes as gzip archives with every member's sha256,
+  sealed with a MAC under `.sigrift/rp.key`. The run first checks that the
+  point fits and leaves a reserve free (`SIGRIFT_SNAPSHOT_RESERVE`;
+  `SIGRIFT_SNAPSHOT_DIR` keeps the points on another disk).
+  `bash install-release.sh --rollback` restores the point taken before the
+  current version (`--rollback ID` another one, never a newer version);
+  `--dry-run` first shows what it discards, keeps and ends. The rollback
+  stages the point beside the live data and checks it, carries the
+  revocations made since onto it (a rollback never re-enables what was
+  revoked), records itself in the restored audit chain, and swaps the data
+  in by renames. A rollback that discards anything needs the old version
+  typed at the prompt, or `--confirm VERSION`; passwords, TOTP and webhook
+  secrets changed since come back only with `--revert-credentials`. A
+  rollback and its undo (`--abort`) resume after a crash. An upgrade whose
+  new version never became healthy and took no new data rolls back by
+  itself when its restore point verifies and the old images are on the
+  host; otherwise it stops and names the command.
+  `--no-auto-rollback` keeps a failed upgrade for debugging. `--snapshot`,
+  `--list-snapshots` (`--verify`, `--json`) and `--rollback --finish` are
+  new.
+- **Encrypted state archives.** `--export FILE` writes the whole install,
+  every secret included, into one passphrase-encrypted file (archive
+  format v1, Argon2id and AES-256-GCM; see
+  [docs/state-archive-format.md](docs/state-archive-format.md)).
+  `--export FILE --move` also leaves the old install stopped and its
+  volumes marked moved, `--import FILE` sets the install up on a new host
+  (`--expect` names the archive to accept, `--regenerate-tls` makes a
+  certificate for the new host's names), and `--reactivate` undoes a move.
+  `--import FILE --replace` replaces an install's data: it decides from
+  the two audit chains which copy is newer, carries revocations only when
+  the current data is the newer copy, and refuses when the chains have
+  parted. An archive also turns a quickstart checkout into a release
+  install, or the reverse. See INSTALL.md, "Move to new hardware" and
+  "Switch install type".
+- **Guarded upgrades for a source checkout.** `git pull &&
+  scripts/quickstart.sh` in a checkout with data tags the running images
+  `sigrift-prev-<commit>`, builds the new ones while the stack serves, and
+  takes a full restore point (with `edge_data`, and `/opt/sigrift/pki`
+  when the PKI overlay is used) while the stack is stopped.
+  `scripts/quickstart.sh --rollback` restores it once the checkout is back
+  at that commit, and the other commands above work in a checkout too
+  (QUICKSTART.md, "Restore points and rollback").
+- **Protocol decryption keys persist.** With `BRIDGE_KEYSTORE_KEY` set
+  (both installers write it), keys imported in Admin → Crypto Keys are
+  saved in `detections.db`, encrypted, and loaded again at every start
+  under the same key id. A missing, invalid or changed value never deletes
+  them: they stay in the database unloaded, and `crypto_key_persistence`
+  in `/api/health`, the new `GET /api/crypto/status` and the console's
+  Status column (`Saved`, `Memory only`, `Built-in`) say why.
+  `python3 -m sigrift.bridge.storage.crypto_keys forget-unreadable --yes`
+  deletes the saved keys the current value cannot read. See INSTALL.md,
+  "Protocol decryption keys".
+- `/api/version` and `/api/health` report `release`: the image's release
+  tag (`v0.2.0`), `main-<sha12>` for a main build, or `dev` for a local
+  build. The release workflows set it in the images (`SIGRIFT_RELEASE`).
 - **A warning for Wi-Fi deauthentication floods.** A network (BSSID) with
   at least `wifi_deauth_flood_threshold` deauthentication and
   disassociation frames in one upload is flooded, whatever its anomaly
@@ -45,6 +143,239 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not spread over the networks, so that edge raises no flood alert until
   it is upgraded. The new edge works with a v0.1.x bridge, which ignores
   the new per-network field.
+
+### Changed
+- The bridge refuses to start while `.sigrift-restore-incomplete` exists
+  at the root of its data or secrets volume, which a rollback or import
+  that did not finish leaves behind, as does `--export --move` on the old
+  host's volumes. It logs one `FATAL: restore incomplete` line naming the
+  file and exits; `bash install-release.sh --status` says what to do.
+- The bridge no longer migrates when it cannot copy `detections.db` to
+  `detections.db.pre-migration` (usually a full disk). It checks the free
+  space first, so a copy that cannot fit writes nothing.
+  `BRIDGE_ALLOW_MIGRATION_WITHOUT_BACKUP=1` overrides this, only with a
+  backup of your own; `/api/health` warns while it is set. After a
+  successful upgrade the copy is kept for 7 days while the volume has room.
+- Re-runs of the one-line edge installer keep `/etc/sigrift-edge.env` and
+  the CA certificate, install the release the server runs (`--ref` picks
+  another tag or branch), restart the agent, and let it write
+  `/var/lib/sigrift-edge`.
+- The release compose file gives the bridge a 10-minute health-check start
+  period, so a long migration is not taken for a failed start.
+
+### Fixed
+- **Gateway crash on some x86-64 CPUs.** chacha20 moves from 0.10.0, which
+  was yanked, to 0.10.2. With 0.10.0 the gateway could stop with an illegal
+  instruction whenever it generated random values (session, CSRF and MFA
+  tokens, salts for passwords and backup codes, TOTP secrets, backup codes,
+  and the IVs that encrypt stored TOTP secrets) on an x86-64 CPU that has
+  neither SSE4.1 nor AVX2. This affected every gateway on such a CPU: the
+  amd64 image, the standalone x86-64 `sigrift-gateway` binary and a gateway
+  built from source. The Raspberry Pi and current x86 hosts were not
+  affected.
+- **The admin console's Crypto forms.** Import Key filed keys under
+  capitalised protocol names (`Meshtastic`, `DMR`, `P25`, `LoRa`) that the
+  decoder never looks up, so imported keys were never used, and Manual
+  Decrypt always failed. Import Key now sends `meshtastic`, `dmr`, `p25` or
+  `generic` (in place of LoRa) and Manual Decrypt `meshtastic`, `dmr` or
+  `p25`; Manual Decrypt has Packet ID and Source node fields for the
+  Meshtastic nonce; and `POST /api/crypto/decrypt` maps `dmr` and `p25` to
+  the decryptors `dmr_basic` and `p25_phase1`, as the decode pipeline does.
+  DMR and P25 traffic is still never decrypted (see LEGAL.md).
+- **Critical RF anomaly alerts could be held back.** Every RF anomaly alert
+  waited the 5-minute warning cooldown, so an earlier alert could delay a
+  critical alert for the same node and 100 kHz frequency bucket by up to 5
+  minutes. A critical RF alert now waits only 60 seconds after that bucket's
+  last alert. Wi-Fi anomaly alerts are unchanged.
+- IQ and pcap purges and the orphan-sidecar sweep log a warning with the
+  number of files they could not delete. Before, such failures were silent:
+  a purge whose deletes all failed reported 0 files deleted while the disk
+  filled. The purge's API result still counts only deleted files.
+- A failing threat-signature match and a failing recent-detections fetch
+  for FHSS and correlation are logged once per run of failures, with an info
+  line when they recover. A floor-plan image that cannot be deleted is
+  logged.
+- A webhook URL whose hostname has an empty label or a label longer than 63
+  characters gets "Cannot resolve hostname" instead of the message about
+  internal addresses.
+- **Wi-Fi deauthentication and disassociation frames now count.** The
+  scanner labels them `deauth` and `disassoc`, but the Wi-Fi scorer counted
+  only `deauth` and `disassociation`, so with raw upload disassociation
+  frames were never counted. In the default summary mode the deauth
+  dimension was always 0: the edge sent one count for the whole window,
+  the bridge turned it into a flag on every network that nothing read, and
+  the scorer counted frame types the summary does not have. The edge's
+  summary now carries a `deauth_count` for each network
+  (`WifiSummaryNetwork.deauth_count`, 0 when an older edge leaves it out),
+  the scorer reads it, and it accepts the scanner's short management-frame
+  names (`deauth`, `disassoc`, `auth`, `assoc_req`, `assoc_resp`,
+  `probe_req`, `probe_resp`) as well as the long ones. The bridge no longer
+  sets the unread `_deauth_indicator`, `_frame_count`, `_client_count` and
+  `_signal_max_dbm` hints. Summary-mode Wi-Fi scores stay below the default
+  insert threshold (0.4), so floods are reported by the new flood alert
+  (see Added).
+- The edge's `probe_request_count` compared against `probe_request`, not the
+  scanner's `probe_req` label, so it was always 0. The bridge does not use it.
+- The edge's Wi-Fi summary took a network's SSID and security from the
+  first frame it heard from it in the window. Deauthentication and data
+  frames carry neither, so a window that began with one sent the network
+  with no SSID even when a beacon followed. They now come from the first
+  frame that has them.
+- A detection config applied from a bundle (`POST
+  /api/admin/baselines/import?dry_run=false`, or a preset) did not reach
+  the alert checks until the bridge restarted: the RF and Wi-Fi alert
+  thresholds, `rf_min_confidence_floor`, `wifi_anomaly_cooldown_seconds`
+  and the RF auto-snooze settings kept their old values. It now applies at
+  once, as `PUT /api/admin/detection-config` does.
+- The Wi-Fi investigation checklist's "Deauth Activity" step said "No
+  deauthentication frames observed" whenever its count was 0, which was
+  always the case in summary mode. It now says "No deauthentication or
+  disassociation frames counted".
+
+### Security
+- cookie 0.18.1 → 0.18.3 (RUSTSEC-2026-0594) and url 2.5.8 → 2.5.9
+  (RUSTSEC-2026-0592, with form_urlencoded 1.2.3), as the v0.1.0 release
+  notes promised. Neither advisory was reachable: the gateway builds no
+  private or signed cookies and never forks, and nothing in it calls
+  `Url::origin()`.
+- The bridge's application log writes control characters in a message (CR,
+  LF, ESC and the like) as escapes, so a logged value cannot forge an extra
+  log line. Uvicorn's own access and error lines are unchanged, and a
+  traceback keeps its own lines.
+- `webhooks.json`, which holds the webhook signing secrets, is written
+  readable by its owner only (0600), and an existing file is tightened at
+  startup.
+- The bridge warns at startup when `BRIDGE_MASTER_KEY` or
+  `BRIDGE_LOCAL_NODE_KEY` is shorter than 32 characters.
+- The bridge checks `detection_id` and `batch_id`, and the detection ids in
+  a versioned RF summary, with the gateway's rule (see the upgrade notes).
+- A 422 response never repeats a protocol decryption key: errors about
+  `raw_key_hex`, errors whose input holds it, and every validation error
+  under `/api/crypto/` leave the input out. A saved key's bytes reach the
+  database only inside its encrypted token, and never the log. Revoking a
+  key deletes its row with SQLite's `secure_delete` on; copies made before
+  (the pre-migration copy, backups, restore points) still hold it.
+- The edge agent writes `scanner-config.json` through a new random
+  temporary file, so a symlink planted at a fixed name is never followed.
+  Its systemd unit now sets `ProtectKernelTunables`,
+  `ProtectKernelModules` and `ProtectControlGroups`: the agent cannot
+  change kernel tunables or cgroups, or load kernel modules.
+- Restore points are mode 0700 (files 0600) and sealed with a MAC under a
+  key that never leaves `.sigrift/`; a point edited afterwards is listed as
+  `damaged` and never restored. A state archive is encrypted with
+  AES-256-GCM under a random data key, wrapped with a key Argon2id (256
+  MiB, 3 passes) derives from the passphrase. An export at a terminal can
+  generate a 120-bit passphrase, and refuses passphrases that are easy to
+  guess. See SECURITY.md, "Data Security".
+
+### Upgrade notes
+- **Upgrade with this release's installer.** Unpack the release anywhere
+  outside the install folder and run its `install-release.sh` there. The
+  v0.1.0 installer cannot upgrade safely: run from a newly unpacked folder
+  it starts a second, empty stack with new secrets, and run in the install
+  folder it switches the images with no restore point and no rollback, and
+  replaces a `.env` that has no `BRIDGE_ADMIN_PASSWORD=` line. Once this
+  installer has run on an install, use only it or a newer one. A newer
+  minor release (v0.3.0, say) needs that release's own installer: this one
+  refuses it and names the command.
+- A full restore point needs room on the install's disk: the database
+  compresses to about 0.3 to 0.5 of its size, captures not at all, and a
+  reserve of 1 GiB or 5 % of the filesystem, whichever is larger, stays
+  free. When it does not fit, the run first removes older upgrade restore
+  points; failing that, it refuses before anything changes and names a way
+  out. The bridge's own `detections.db.pre-migration` copy needs room in
+  its volume too.
+- Restore points hold every secret of the install and both data volumes in
+  plain text, on the same disk. They are not off-host backups. After
+  rotating a key, remove the old restore points and the `.env.bak.*~`
+  files.
+- A rollback ends every session and removes the API keys, client
+  certificates, users, webhooks and protocol keys created since the
+  restore point: edge nodes enrolled after the upgrade enrol again.
+- Protocol decryption keys imported under v0.1.0 were kept in memory only,
+  so the upgrade's restart drops them: import them once more. From then on
+  they are saved, under the `BRIDGE_KEYSTORE_KEY` that the upgrade adds to
+  `.env`; never change or remove it once keys are saved. A hand-edited
+  `docker-compose.yml` must pass `BRIDGE_KEYSTORE_KEY` to the bridge (the
+  run prints a note when it does not), or imported keys stay memory-only.
+- The Wi-Fi deauthentication flood alert needs v0.2.0 edges in the default
+  summary mode: an older edge raises none until it is upgraded. With raw
+  upload (`MLRF_SUMMARIZE=0`) older edges work too.
+- A sender that posts straight to the bridge, not through the gateway, now
+  gets 422 for the whole batch when its `batch_id` or any `detection_id` is
+  not empty and is outside `[A-Za-z0-9_.:-]{1,128}` or contains `..`. The
+  gateway already refused these ids, and every in-stack and edge sender goes
+  through it.
+- A versioned RF summary (`POST /api/detections/ingest-summary`) whose
+  high-anomaly detection ids break the same rule is now refused with 422,
+  also through the gateway, which passes these summaries on unchecked.
+  SigRift's own edges use 16-character hex ids and are not affected.
+- A critical RF source that persists can now raise an alert, and send a
+  webhook, once a minute per node and frequency bucket instead of once every
+  5 minutes.
+
+### Known limits
+- **RF scores in the shipped deployment.** The gateway scores live SDR
+  detections. Threat signatures and multi-node correlation do not change
+  those scores or their alerts: signatures are matched on demand (Threats
+  tab, "Test Match") and when an administrator re-scores. With an RTL-SDR
+  and the default settings the gateway's score stays below 0.7 (a bound
+  worked out from its weights), so the automatic RF anomaly alert does not
+  fire; RF alerts come from the alert rules (the built-in ones included)
+  and watch bands. `rf_anomaly_alert_threshold` can be lowered.
+- In the default Wi-Fi summary mode, with the default weights, a network's
+  anomaly score stays below 0.4, so the Wi-Fi anomaly alert (0.7) does not
+  fire; Wi-Fi alerts in that mode come from the deauthentication flood
+  alert.
+- In the default Bluetooth summary mode the bridge stores and correlates
+  the devices but does not score them, so no Bluetooth anomalies are
+  recorded; raw upload (`MLRF_SUMMARIZE=0`) scores them.
+- Release installs run without mTLS. The release compose file has no
+  client-certificate settings, and the PKI overlay
+  (`docker-compose.pki.yml`) is for a source checkout only; edge nodes
+  sign in with API keys.
+- An archive imported into a source checkout does not restore
+  `/opt/sigrift/pki`, the PKI overlay's client certificate: issue a new one
+  from the imported CA (PKI_ARCHITECTURE.md, "Enable the overlay").
+- A rollback to a pre-import restore point (`--rollback <pre-import id>`)
+  still carries revocations forward from the imported data: API keys,
+  users, webhooks and protocol keys that only the pre-import data has
+  count as deleted since and are left out. The plan lists them and the
+  rollback asks for the typed confirmation; `--no-carry-revocations`
+  restores the point as it is.
+- The bridge writes no audit entry when it creates, revokes or rotates an
+  API key (other than the master key), issues or revokes a client
+  certificate, or imports or deletes a protocol decryption key. So
+  `--import --replace` dates those changes against the last audit entry
+  both copies share, and refuses or asks for the typed confirmation where
+  that cannot decide.
+- Archive format v1 had a crypto design review and a code review in
+  November 2026 by AI agents, not an independent human audit. No
+  independent cryptographic review of the format or its code has been done
+  as of this release (SECURITY.md).
+- Format v1 proves where an archive came from, not that it is the newest:
+  an older archive under the same passphrase imports too, unless
+  `--import --expect <value>` names the newer one. An import cannot see an
+  old host that is switched off or on another network and is started
+  later; two gateways with one CA then split the edge nodes between them.
+- Quickstart never rolls back by itself; a failed start prints the
+  `git checkout <commit> && scripts/quickstart.sh --rollback` command.
+- Only the bridge checks the restore marker, not the gateway: do not start
+  containers by hand while an upgrade, rollback or import is in progress.
+- The known limits in the v0.1.0 release notes still apply, except the
+  cookie and url advisories and the chacha20 crash, which this release
+  fixes.
+- The bridge still reports its own version, 4.0.0, as `server_version` in
+  `/api/version`, as `version` in `/api/health` and in the in-app docs
+  (both endpoints give the release in `release`), and
+  the gateway's own crates still say 0.1.0 (as in its
+  `THIRD-PARTY-NOTICES.txt`).
+
+## [Unreleased]
+
+These changes shipped in the first public release, v0.1.0, on 2026-11-23.
+
+### Added
 - **One-command host preparation for the scanners.** `scripts/scanner_setup.py
   prepare` does in one root step what a new host needed five steps for: it
   releases the RTL-SDR receiver's TV driver (as `prepare-rtl`), installs that
@@ -186,53 +517,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   cookie is still relayed from `/api/oidc` and the paths below it (the
   path as sent, case-sensitive, not percent-decoded). `bridge_token` is
   never relayed. See the upgrade note for SSO deployments.
-
-### Fixed
-- **Wi-Fi deauthentication and disassociation frames now count.** The
-  scanner labels them `deauth` and `disassoc`, but the Wi-Fi scorer counted
-  only `deauth` and `disassociation`, so with raw upload disassociation
-  frames were never counted. In the default summary mode the deauth
-  dimension was always 0: the edge sent one count for the whole window,
-  the bridge turned it into a flag on every network that nothing read, and
-  the scorer counted frame types the summary does not have. The edge's
-  summary now carries a `deauth_count` for each network
-  (`WifiSummaryNetwork.deauth_count`, 0 when an older edge leaves it out),
-  the scorer reads it, and it accepts the scanner's short management-frame
-  names (`deauth`, `disassoc`, `auth`, `assoc_req`, `assoc_resp`,
-  `probe_req`, `probe_resp`) as well as the long ones. The bridge no longer
-  sets the unread `_deauth_indicator`, `_frame_count`, `_client_count` and
-  `_signal_max_dbm` hints. Summary-mode Wi-Fi scores stay below the default
-  insert threshold (0.4), so floods are reported by the new flood alert
-  (see Added).
-- The edge's `probe_request_count` compared against `probe_request`, not the
-  scanner's `probe_req` label, so it was always 0. The bridge does not use it.
-- The edge's Wi-Fi summary took a network's SSID and security from the
-  first frame it heard from it in the window. Deauthentication and data
-  frames carry neither, so a window that began with one sent the network
-  with no SSID even when a beacon followed. They now come from the first
-  frame that has them.
-- A detection config applied from a bundle (`POST
-  /api/admin/baselines/import?dry_run=false`, or a preset) did not reach
-  the alert checks until the bridge restarted: the RF and Wi-Fi alert
-  thresholds, `rf_min_confidence_floor`, `wifi_anomaly_cooldown_seconds`
-  and the RF auto-snooze settings kept their old values. It now applies at
-  once, as `PUT /api/admin/detection-config` does.
-- The Wi-Fi investigation checklist's "Deauth Activity" step said "No
-  deauthentication frames observed" whenever its count was 0, which was
-  always the case in summary mode. It now says "No deauthentication or
-  disassociation frames counted".
-- **Rollback progress lines are numbered 1 to the total.** A manual
-  `--rollback` printed `[2/16]`, `[4/16]` … `[16/16]`, skipping 1 and 3, and
-  an automatic rollback started at `[5/16]`: the lines were numbered by the
-  step's place in the journal, including steps that print none (the
-  files-only restore point taken before the journal, the stop that the next
-  line reports) and, for an automatic rollback, the steps the failed
-  upgrade had already done. They are now numbered among the steps that
-  print a line (a manual rollback `[1/14]` to `[14/14]`, an automatic one
-  `[1/12]` to `[12/12]`), the same across `--resume`. `--snapshot` (which
-  printed `[3/9]` to `[9/9]` without `[7/9]`) and the undo of a rollback
-  (`--abort`) are numbered the same way. The journal records the steps done
-  before its own run (`done_at_start`); its step names are unchanged.
 
 ### Public-preview review follow-up
 - Browser MFA uses the gateway/bridge challenge contract and accepts complete

@@ -1,6 +1,6 @@
 [project]
 name = "sigrift"
-version = "0.1.0"
+version = "0.2.0"
 description = "Distributed RF/TSCM detection and analysis platform"
 readme = "README.md"
 license = "MIT"

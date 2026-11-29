@@ -993,7 +993,7 @@ signature made by any other workflow or branch of the repository —
 then check what you downloaded against it, and only then run anything:
 
 ```bash
-V=v0.1.0
+V=v0.2.0
 R=https://github.com/SigRift/SigRift/releases/download/$V
 for f in sigrift-$V.tar.gz SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem; do
     curl -fsSLO "$R/$f"
@@ -1217,8 +1217,10 @@ answer within 20 s (`SIGRIFT_UPGRADE_PROMPT_SECONDS`) means yes. Without
 a terminal (a script, a soak harness) it goes ahead. To name the install
 yourself, add `--upgrade /path/to/the/install`. Once this installer (or a
 newer one) is in the install folder, `SIGRIFT_VERSION=vX.Y.Z bash
-install-release.sh` there does the same upgrade; the v0.1.0 installer
-there still runs its own, unguarded flow.
+install-release.sh` there does the same upgrade within the installer's own
+minor version (v0.2.x for the v0.2.0 installer); a newer minor version is
+refused, and the message names that release's installer. The v0.1.0
+installer there still runs its own, unguarded flow.
 
 It finds the install through the labels Docker Compose put on its
 containers, or through the record in its data volume when the folder's
@@ -1686,9 +1688,10 @@ own `docker-compose.override.yml` for the mode (`--dashboard-only`, the
 default, or `--scanners=auto`; choose scanners afterwards with
 `scripts/quickstart.sh --scanners=...`), and its scanners start as node
 `local-edge`. The PKI overlay's client certificate (`/opt/sigrift/pki`) is
-not restored: with `docker-compose.pki.yml`, run
-`scripts/bootstrap-staging.sh` with `SIGRIFT_ENABLE_PKI=1` again to issue a
-new one from the imported CA. The old volumes stay on the host, marked
+not restored: with `docker-compose.pki.yml`, issue a new one from the
+imported CA and install it as in
+[PKI_ARCHITECTURE.md, "Enable the overlay"](PKI_ARCHITECTURE.md#enable-the-overlay)
+(steps 1 and 2). The old volumes stay on the host, marked
 moved; the import prints the `docker volume rm` line that removes them once
 you no longer need them.
 
@@ -1997,9 +2000,10 @@ secrets from it.
   `.sigrift-restore-incomplete` exists at the root of the `bridge_data`
   or `bridge_secrets` volume, the bridge logs one `FATAL: restore
   incomplete` line naming the file and exits (the gateway then never
-  starts). Run `bash install-release.sh --status` and follow it. A
-  source checkout writes no marker in this release; see
-  TROUBLESHOOTING.md, "A restore marker without a journal".
+  starts). Run `bash install-release.sh --status` in the install folder
+  (`scripts/quickstart.sh --status` in a source checkout) and follow it.
+  For a marker that no journal names, see TROUBLESHOOTING.md, "A restore
+  marker without a journal".
 - **A failed pre-migration copy stops the upgrade.** The bridge no longer
   migrates when it cannot copy `detections.db` to
   `detections.db.pre-migration` (usually a full disk). It checks the free
