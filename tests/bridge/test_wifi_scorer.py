@@ -14,6 +14,26 @@ from sigrift.bridge.anomaly.wifi_scorer import (
 )
 
 
+@pytest.fixture(scope="module")
+def scanner_labels() -> dict[str, str]:
+    """The edge scanner's management-frame labels, from its own parser."""
+    import importlib
+    import sys
+    from unittest.mock import patch
+
+    name = "sigrift.edge.wifi_scan"
+    if name in sys.modules:
+        wifi = sys.modules[name]
+    else:
+        # The scanner installs a file logger under /opt at import time.
+        with patch("pathlib.Path.mkdir", side_effect=PermissionError):
+            wifi = importlib.import_module(name)
+    subtypes = {"assoc_req": 0x00, "assoc_resp": 0x01, "probe_req": 0x04,
+                "probe_resp": 0x05, "auth": 0x0B, "deauth": 0x0C, "disassoc": 0x0A}
+    return {name: wifi.FrameParser.frame_type_label(wifi.FrameParser.TYPE_MGMT, sub)
+            for name, sub in subtypes.items()}
+
+
 # ---------------------------------------------------------------------------
 # WifiBaseline
 # ---------------------------------------------------------------------------
@@ -485,6 +505,36 @@ class TestEnrichment:
         assert len(results) >= 1
         assert isinstance(results[0].deauth_count, int)
         assert results[0].deauth_count == 2
+
+    def test_deauth_count_takes_the_scanners_labels(self, scanner_labels):
+        """The edge scanner's own deauth and disassoc labels both count."""
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        records = self._make_records(n=2)
+        for label in ("deauth", "disassoc", "disassoc"):
+            records += self._make_records(n=1, frame_type=scanner_labels[label])
+        [result] = scorer.score_batch(records, "node-01")
+        assert result.deauth_count == 3
+        assert result.dimensions["deauth_indicator"] == pytest.approx(3 / 6, abs=1e-3)
+
+    def test_frame_capture_puts_the_scanners_management_frames_first(self, scanner_labels):
+        scorer = WifiAnomalyScorer(WifiBaselineManager(), max_frame_capture=7)
+        mgmt = ("disassoc", "auth", "assoc_req", "assoc_resp", "probe_req", "probe_resp")
+        records = self._make_records(n=4)
+        for label in mgmt:
+            records += self._make_records(n=1, frame_type=scanner_labels[label])
+        [result] = scorer.score_batch(records, "node-01")
+        captured = [f["frame_type"] for f in result.frame_capture]
+        assert captured[:6] == [scanner_labels[label] for label in mgmt]
+        assert captured[6:] == ["data"]
+
+    def test_summary_record_carries_the_edges_count_for_its_network(self):
+        """An edge summary is one record per network; its count is a hint."""
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [summary] = self._make_records(n=1, frame_type="summary", _deauth_count=30)
+        [result] = scorer.score_batch([summary], "node-01")
+        assert result.deauth_count == 30
+        assert result.dimensions["deauth_indicator"] == pytest.approx(30 / 33, abs=1e-3)
+        assert "Deauth/disruption: 30 deauth frames" in result.reasons
 
     def test_noise_excludes_zeros(self):
         """noise_dbm_max should ignore zero values."""

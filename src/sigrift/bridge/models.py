@@ -486,6 +486,10 @@ class WifiSummaryNetwork(BaseModel):
     signal_avg_dbm: float = -100.0
     frame_count: int = 0
     client_count: int = 0
+    # Deauthentication + disassociation frames for this network in the
+    # window. Edges older than v0.2.0 do not send it (0). Older bridges
+    # ignore it (extra "ignore"), so a new edge works with them.
+    deauth_count: int = Field(default=0, ge=0)
     first_seen: str = ""
     last_seen: str = ""
 

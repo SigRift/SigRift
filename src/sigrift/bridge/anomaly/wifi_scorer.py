@@ -411,15 +411,80 @@ class WifiBaselineManager:
 # ---------------------------------------------------------------------------
 
 
+# The edge scanner labels management frames with short names
+# (``FrameParser.frame_type_label`` in ``sigrift/edge/wifi_scan.py``):
+# deauth, disassoc, auth, assoc_req, assoc_resp, probe_req, probe_resp.
+# The long names are kept for records written by other tools.
+
+#: Deauthentication and disassociation frames, by either name.
+DEAUTH_FRAME_TYPES = frozenset({"deauth", "disassoc", "disassociation"})
+
 _MANAGEMENT_FRAME_TYPES = frozenset(
     {
         "deauth",
+        "disassoc",
         "disassociation",
+        "auth",
         "authentication",
+        "assoc_req",
+        "assoc_resp",
         "association",
+        "probe_req",
+        "probe_resp",
         "probe_response",
     }
 )
+
+#: Deauthentication and disassociation frames for one network (BSSID) in
+#: one upload that raise a ``wifi_deauth_flood`` warning, whatever the
+#: anomaly score.  Detection-config key ``wifi_deauth_flood_threshold``;
+#: 0 turns the alert off.  One upload is one edge summary (a 30 s window by
+#: default) or one raw batch (at most 200 frames by default, one accepted
+#: per node every 5 s).
+#:
+#: 50 is meant to stay quiet for the frames ordinary networks send:
+#:
+#: - A client that roams, leaves, or is steered to another band gets or
+#:   sends one such frame per event.  A frame to one station that is not
+#:   acknowledged is retransmitted a few times (802.11's default short
+#:   retry limit is 7 transmission attempts; drivers vary), and a
+#:   broadcast one is not retransmitted, so one event is typically under
+#:   10 frames, and 50 is several such events for the same network in the
+#:   same upload.
+#: - An access point that restarts typically sends one broadcast frame, or
+#:   one per associated client, so 50 needs about 50 clients or more, all
+#:   in one window.
+#:
+#: A flood sends the frames for as long as it runs.  A scanner hopping over
+#: both bands listens on each channel for 0.5 s at a time, about once every
+#: 18 s, so it counts only what is sent while it is there: a slow flood can
+#: stay below 50.  Lower the setting, or scan one band, for more
+#: sensitivity.
+DEFAULT_WIFI_DEAUTH_FLOOD_THRESHOLD = 50
+
+
+def deauth_frames(record: dict[str, Any]) -> int:
+    """How many deauthentication/disassociation frames *record* stands for.
+
+    A raw record is one frame.  A summary record (``frame_type`` "summary")
+    carries the edge's count for its network as ``_deauth_count``.
+    """
+    count = 1 if record.get("frame_type", "") in DEAUTH_FRAME_TYPES else 0
+    hint = record.get("_deauth_count", 0)
+    if isinstance(hint, int) and not isinstance(hint, bool) and hint > 0:
+        count += hint
+    return count
+
+
+def deauth_counts_by_bssid(records: list[dict[str, Any]]) -> dict[str, int]:
+    """Deauthentication/disassociation frames per BSSID (none: left out)."""
+    counts: dict[str, int] = {}
+    for rec in records:
+        bssid = rec.get("bssid", "")
+        frames = deauth_frames(rec)
+        if bssid and frames:
+            counts[bssid] = counts.get(bssid, 0) + frames
+    return counts
 
 
 class WifiAnomalyResult(BaseModel):
@@ -572,11 +637,7 @@ class WifiAnomalyScorer:
             ]
             max_channel_width = max(ch_widths) if ch_widths else 0
             frame_count = len(recs)
-            deauth_count = sum(
-                1
-                for r in recs
-                if r.get("frame_type", "") in ("deauth", "disassociation")
-            )
+            deauth_count = sum(deauth_frames(r) for r in recs)
             frame_type_counts = dict(
                 Counter(
                     r.get("frame_type", "") for r in recs if r.get("frame_type", "")

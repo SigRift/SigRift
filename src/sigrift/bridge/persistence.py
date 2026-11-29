@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from sigrift.bridge.anomaly.scorer import DEFAULT_RF_DIMENSION_WEIGHTS
+from sigrift.bridge.anomaly.wifi_scorer import DEFAULT_WIFI_DEAUTH_FLOOD_THRESHOLD
 from sigrift.bridge.detection_config import usable_detection_config
 from sigrift.bridge.storage.base import sqlite_transaction
 
@@ -2236,6 +2237,7 @@ class PersistenceManager:
         "wifi_anomaly_alert_threshold": 0.7,
         "wifi_anomaly_critical_threshold": 0.85,
         "wifi_anomaly_cooldown_seconds": 300,
+        "wifi_deauth_flood_threshold": DEFAULT_WIFI_DEAUTH_FLOOD_THRESHOLD,
         "rf_anomaly_insert_threshold": 0.3,
         "rf_anomaly_alert_threshold": 0.7,
         "rf_anomaly_critical_threshold": 0.85,

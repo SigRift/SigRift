@@ -194,6 +194,33 @@ def out_tail(r, n=2):
     return r.stdout.rstrip().splitlines()[-n:]
 
 
+def numbered(out: str) -> list:
+    """The numbered progress lines (==> [N/TOTAL] ...) of *out*, as (N, TOTAL)."""
+    return [(int(n), int(t)) for n, t in re.findall(r"^==> \[(\d+)/(\d+)\] ", out, re.M)]
+
+
+def counted(total: int) -> list:
+    """The numbered lines of an operation that prints TOTAL: 1 to TOTAL, in order."""
+    return [(n, total) for n in range(1, total + 1)]
+
+
+@pytest.mark.parametrize("installer", [INSTALL_RELEASE, QUICKSTART], ids=["release", "quickstart"])
+def test_op_progress_numbers_a_step_among_the_numbered_steps_only(installer):
+    """A step outside LC_STEPS_LIST (or none) prints its line unnumbered."""
+    def function(block: str, name: str) -> str:
+        return re.search(rf"^{name}\(\) {{\n.*?^}}\n", shared_block(installer, block),
+                         re.S | re.M).group(0)
+
+    script = function("lifecycle", "lc_progress") + function("restore", "lc_op_progress") + (
+        'LC_STEPS_LIST="rb-stage rb-guard rb-swap" LC_STEPS_TOTAL=3\n'
+        'for LC_STEP in rb-stage rb-guard rb-swap stop ""; do\n'
+        '    lc_op_progress "step ${LC_STEP:-none}"\n'
+        'done\n')
+    r = subprocess.run([BASH, "-c", script], capture_output=True, text=True, check=True)
+    assert r.stdout.splitlines() == ["==> [1/3] step rb-stage", "==> [2/3] step rb-guard",
+                                     "==> [3/3] step rb-swap", "==> step stop", "==> step none"]
+
+
 def no_secret_in_argv(w: World):
     for c in w.host.calls():
         joined = " ".join(c["argv"])
@@ -305,6 +332,10 @@ def test_rollback_dry_run_confirmation_result_and_upgrade_again(upgraded):
     r = w.run("--rollback", "--confirm", "v0.1.0")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "SigRift v0.1.0 is up again in %s" % w.d.resolve() in r.stdout
+    # One numbered line per step that prints one, [1/14] to [14/14]: the
+    # files-only point (taken before the journal) and the stop (the hold's
+    # line says it) are not counted.
+    assert numbered(r.stdout) == counted(14), r.stdout
     # Files: the restore point's, the pin kept, tls/ and the installer kept.
     assert (w.d / "VERSION").read_text() == "v0.1.0\n"
     assert (w.d / "docker-compose.yml").read_bytes() == w.t0 != pre_compose
@@ -472,6 +503,11 @@ def test_auto_rollback_when_the_bridge_never_turns_healthy_and_nothing_is_new(fr
            "v0.1.0 by itself" in out
     assert "The upgrade to v0.2.0 failed and was rolled back: SigRift v0.1.0 is up again" in out
     assert "SigRift v0.2.0 is up" not in out and "Dashboard:" not in out
+    # The upgrade's own lines, then the rollback's from [1/12]: its stop,
+    # hold and guard ran in the upgrade before the hand-off.
+    upgrade_part, rollback_part = r.stdout.split("rolls back to v0.1.0 by itself", 1)
+    assert numbered(upgrade_part) == counted(10)[:8]
+    assert numbered(rollback_part) == counted(12), rollback_part
     j = w.journal()
     assert (j["op"], j["state"], j["cause"]) == ("rollback", "done", "auto")
     assert j["upgrade"]["state"] == "rolled_back" and j["log"] == j["upgrade"]["log"]
@@ -658,6 +694,7 @@ def test_no_auto_rollback_when_new_data_arrived_then_rollback_takes_it_over(fres
     w.host.update(on_call=[])
     r = w.run("--rollback", "--confirm", "v0.1.0")
     assert r.returncode == 0, r.stdout + r.stderr
+    assert numbered(r.stdout) == counted(14), r.stdout
     j = w.journal()
     assert (j["op"], j["cause"], j["upgrade"]["state"]) == ("rollback", "interrupted-upgrade",
                                                             "rolled_back")
@@ -684,12 +721,15 @@ def test_interrupted_rollback_resumes_or_is_undone_and_a_killed_undo_is_resumed(
     assert (w.vol("bridge_secrets") / ".sigrift-restore-incomplete").exists()
     s = json.loads(w.run("--status", "--json").stdout)
     assert s["journal"]["next"] == "rb-swap" and s["markers"]["bridge_data"]["op"] == "rollback"
+    assert numbered(r.stdout) == counted(14)[:6], r.stdout  # rb-stage to rb-mark
     world.save("interrupted", w.work.parent)
-    # Resumed: the end state of an uninterrupted rollback.
+    # Resumed: the end state of an uninterrupted rollback. The follower
+    # prints the whole log: the resumed steps go on from [7/14].
     r = w.run("--resume")
     assert r.returncode == 0, r.stdout + r.stderr
     assert (w.d / "VERSION").read_text() == "v0.1.0\n" and w.journal()["state"] == "done"
     assert len(w.replaced()["bridge_data"]) == 1 == len(w.replaced()["bridge_secrets"])
+    assert numbered(r.stdout) == counted(14), r.stdout
     # Undone instead, and the undo itself killed in the middle of its unswap.
     world.restore("interrupted")
     w.host.update(engine_faults={"unswap": {"after": 1, "rc": 137, "once": True}})
@@ -704,6 +744,9 @@ def test_interrupted_rollback_resumes_or_is_undone_and_a_killed_undo_is_resumed(
     r = w.run("--resume")
     assert r.returncode == 0, r.stdout + r.stderr
     assert "The rollback to v0.1.0 was undone: v0.2.0 is back" in r.stdout
+    # The log: the rollback's lines, then the undo's [1/8] to [8/8] (its
+    # record step prints none), across the kill and the resume.
+    assert numbered(r.stdout) == counted(14)[:6] + counted(8), r.stdout
     assert w.digest() == before and (w.d / "docker-compose.yml").read_bytes() == pre_compose
     assert w.replaced() == {"bridge_data": [], "bridge_secrets": []}
     j = w.journal()
@@ -795,6 +838,7 @@ def test_finish_removes_only_the_kept_copies_and_snapshot_takes_a_manual_point(u
     assert r.returncode == 0, r.stdout + r.stderr
     assert "taken; SigRift v0.2.0 is up again. Restore it with: bash install-release.sh " \
            "--rollback " in r.stdout
+    assert numbered(r.stdout) == counted(6), r.stdout
     assert (w.d / "docker-compose.yml").read_bytes() == compose
     assert w.journal()["state"] == "done" and len(w.points()) == 2
     ls = json.loads(w.run("--list-snapshots", "--json").stdout)
