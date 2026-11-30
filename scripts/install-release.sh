@@ -1372,6 +1372,9 @@ KEY_CLASSES = {
     "BRIDGE_LOCAL_NODE_KEY": "regenerable",
     "BRIDGE_ADMIN_USER": "bootstrap", "BRIDGE_ADMIN_PASSWORD": "bootstrap",
     "COMPOSE_FILE": "compose", "COMPOSE_PROFILES": "compose",
+    # quickstart.sh sets it for its builds only (the image label
+    # org.sigrift.build-inputs, docker-compose.yml); never a setting.
+    "SIGRIFT_BUILD_INPUTS": "compose",
 }
 
 # What env_plan applies, in this order (spec 4.5). Documentation for the
@@ -1465,11 +1468,26 @@ def q(text):
     return "$'" + "".join(out) + "'"
 
 
+def qs_prog():
+    """quickstart.sh as the operator runs it: scripts/quickstart.sh, or the
+    copy a guarded upgrade keeps in the state dir when that copy runs
+    (LC_QS_PROG, set by quickstart.sh: a checkout whose own quickstart.sh
+    has no lifecycle commands)."""
+    return os.environ.get("LC_QS_PROG") or "scripts/quickstart.sh"
+
+
+def inst_prog():
+    """The installer this run's messages name: quickstart's (qs_prog), or
+    `bash install-release.sh`."""
+    return qs_prog() if os.environ.get("LC_INSTALLER") == "quickstart" else \
+        "bash install-release.sh"
+
+
 def installer_prog(installer):
     """This installer, as the operator runs it from where they typed the
     command: `bash install-release.sh` there, or its path from elsewhere."""
     if installer == "quickstart":
-        return "scripts/quickstart.sh"
+        return qs_prog()
     caller = os.environ.get("LC_CALLER_DIR") or ""
     self_dir = os.environ.get("LC_SELF_DIR") or ""
     if not caller or not self_dir or same_path(caller, self_dir):
@@ -1505,7 +1523,7 @@ def lifecycle_cmd(args, d=None):
     may still hold an older one that has none of them."""
     d = os.path.realpath(d or os.getcwd())
     if os.environ.get("LC_INSTALLER") == "quickstart":
-        return "scripts/quickstart.sh " + args
+        return qs_prog() + " " + args
     caller = os.environ.get("LC_CALLER_DIR") or ""
     if not caller or same_path(caller, d):
         return "bash install-release.sh " + args
@@ -2029,6 +2047,27 @@ def compose_bridge_image(dir_path):
     text = read_text(os.path.join(dir_path, "docker-compose.yml")) or ""
     m = re.search(r"(?m)^\s+image:\s*(ghcr\.io/[a-z0-9-]+/sigrift-bridge:\S+)", text)
     return m.group(1) if m else None
+
+
+def shown_version(d, kind, hr):
+    """--status's version: a release's, or a source install's commit (the
+    host record's git_commit, the commit of its last successful run; the
+    checkout's HEAD when that differs)."""
+    if kind != "source":
+        return installed_version(d)
+    rec = hr.get("git_commit") if isinstance(hr.get("git_commit"), str) else ""
+    try:
+        r = subprocess.run(["git", "-C", d, "rev-parse", "--verify", "-q", "HEAD"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=30)
+        head = r.stdout.decode("ascii", "replace").strip() if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        head = ""
+    if not rec:
+        return "commit %s (none recorded yet)" % head[:12] if head else "unknown"
+    if head and head != rec:
+        return "commit %s (the checkout is at %s)" % (rec[:12], head[:12])
+    return "commit %s" % rec[:12]
 
 
 def installed_version(dir_path):
@@ -3843,8 +3882,8 @@ def cmd_engine_run(argv):
         rec = json.loads(read_text(a["record_file"]) or "{}")
         extra["record"] = rec
         extra["secrets"] = build_candidates(a.get("env_file"), "")["env"]
-    reply = run_engine(a.get("image", ""), a.get("project", "") if op != "image-info" else "",
-                       op, source, extra)
+    reply = run_engine(a.get("image", ""), a.get("project", "") if op not in (
+        "image-info", "src-blobs") else "", op, source, extra)
     say(json.dumps(reply, sort_keys=True))
     if not reply.get("ok"):
         sys.exit(1)
@@ -5162,6 +5201,22 @@ services:
     restart: "no"
     command: ["sh", "-c", "echo 'SigRift is mid-upgrade: run bash install-release.sh --status' >&2; exit 1"]
 """
+# A source checkout's stub (phase2-spec 8.1): quickstart's commands, and the
+# state directory's copy of quickstart.sh for a checkout at a commit whose
+# own quickstart.sh has no --status.
+QS_STUB = """%s: scripts/quickstart.sh is changing this install.
+# The real files are in the state directory's held/ (.sigrift-state names
+# it). This placeholder starts nothing that touches the data. Run:
+# scripts/quickstart.sh --status (at a commit whose quickstart.sh has no
+# --status: bash <the state directory>/quickstart.sh --status)
+name: %s
+services:
+  sigrift-held:
+    image: %s
+    network_mode: none
+    restart: "no"
+    command: ["sh", "-c", "echo 'SigRift is mid-upgrade: run scripts/quickstart.sh --status' >&2; exit 1"]
+"""
 # Phase 2 (1.2, G8): the stub of a folder whose install moved to another host.
 MOVE_STUB = """%s: this install was moved to another host.
 # The real files are in the state directory's held/. This placeholder
@@ -5182,6 +5237,8 @@ def hold_stub(project, reason="upgrade", archive_id="", inst=""):
             else "bash install-release.sh"
         aid = re.sub(r"[^0-9a-f-]", "", archive_id or "")[:8] or "?"
         return MOVE_STUB % (HOLD_HEADER, inst, project, helper_image() or "alpine", aid, inst)
+    if os.environ.get("LC_INSTALLER") == "quickstart":
+        return QS_STUB % (HOLD_HEADER, project, helper_image() or "alpine")
     return STUB % (HOLD_HEADER, project, helper_image() or "alpine")
 
 
@@ -5809,11 +5866,17 @@ def cmd_status(argv):
     points = rpl.get("restore_points") or []
     incomplete = rpl.get("incomplete_restore_points") or []
     fp = [{"id": x.get("id"), "bytes": x.get("bytes"),
-           "finish_cmd": "bash install-release.sh --rollback --finish"}
+           "finish_cmd": lifecycle_cmd("--rollback --finish", d)}
           for x in hr.get("finish_pending") or [] if isinstance(x, dict)]
     target = default_rollback_target(d)
-    rollback_cmd = "bash install-release.sh --rollback" if any(
-        p.get("id") == target and p.get("complete") for p in points) else None
+    tp = next((p for p in points if p.get("id") == target and p.get("complete")), None)
+    rollback_cmd = None
+    if tp and kind == "source":
+        # 8.3: the checkout goes to the point's commit first (its rp-list
+        # entry has the command), and a point without one names none.
+        rollback_cmd = tp.get("rollback_cmd")
+    elif tp:
+        rollback_cmd = "bash install-release.sh --rollback"
     nxt, jinfo, jline = "nothing to do", None, None
     if j:
         frm, to, state = j.get("from_version"), j.get("to_version"), j.get("state")
@@ -5846,7 +5909,7 @@ def cmd_status(argv):
             nxt += "; or undo it: %s" % lifecycle_cmd("--abort", d)
         elif journal_active(j) and j.get("op") == "upgrade" and j.get("restore_point") and \
                 not pid_alive:
-            nxt += "; or roll it back: %s" % here("bash install-release.sh --rollback")
+            nxt += "; or roll it back: %s" % here(inst_prog() + " --rollback")
         jinfo = {"op": j.get("op"), "id": j.get("id"), "state": state, "next": j.get("next") or None,
                  "cause": j.get("cause"), "error": j.get("error"), "pid_alive": pid_alive,
                  "from_version": frm, "to_version": to}
@@ -5874,7 +5937,7 @@ def cmd_status(argv):
                "keeps": keeps,
                "identity": {"project": project, "pinned": bool(pin), "install_id": iid,
                             "install_type": kind},
-               "version": installed_version(d),
+               "version": shown_version(d, kind, hr),
                "installer_release": (hr.get("installer") or {}).get("release") or
                os.environ.get("INSTALLER_RELEASE") or None,
                "schema": schema, "health": health, "journal": jinfo, "next": nxt,
@@ -5892,7 +5955,7 @@ def cmd_status(argv):
         project, "pinned in .env" if pin else "not pinned yet",
         (iid or "none yet")[:8] + ("..." if iid else ""), kind))
     images = ", ".join("%s %s" % (s, svcs[s][3]) for s in ("bridge", "gateway") if s in svcs)
-    say("  version   %s; %s" % (installed_version(d),
+    say("  version   %s; %s" % (shown_version(d, kind, hr),
                                ("containers: " + images) if images
                                else "no bridge or gateway container"))
     say("  health    %s" % (", ".join(
@@ -6756,6 +6819,16 @@ def cmd_rb_plan(argv):
         state = "would pull by digest (--dry-run)"
     elif "pulled" in vals:
         state = "pulled by digest"
+    # Quickstart (8.3): the images of the point's commit that were gone,
+    # rebuilt from the checkout before anything changed.
+    rebuilt = sorted(s_ for s_, x in (img or {}).items() if x == "rebuilt")
+    rebuild = sorted(s_ for s_, x in (img or {}).items() if x == "rebuild")
+    if rebuilt:
+        state = "the kept %s rebuilt from this checkout, the others present here" % (
+            ", ".join(rebuilt))
+    elif rebuild:
+        state = "the kept %s gone: rebuilt from this checkout when the rollback runs" % (
+            ", ".join(rebuild))
     say("  images    %s bridge %s, gateway %s (%s); started with --pull never" % (
         v, ((ims.get("bridge") or {}).get("id") or "?").replace("sha256:", "")[:12],
         ((ims.get("gateway") or {}).get("id") or "?").replace("sha256:", "")[:12], state))
@@ -7548,8 +7621,8 @@ def cmd_msg(argv):
     up = j.get("upgrade") if isinstance(j.get("upgrade"), dict) else j
     m = journal_manifest(d, j)
     rb = j.get("rb_id") or j.get("id") or "?"
-    status = here("bash install-release.sh --status")
-    finish = here("bash install-release.sh --rollback --finish")
+    status = here(inst_prog() + " --status")
+    finish = here(inst_prog() + " --rollback --finish")
     sf = up.get("start_failed") or {}
     jid = up.get("id") or "?"
     failed_dir = os.path.join(d, LOGS, "failed-%s" % jid) + "/"
@@ -7640,8 +7713,13 @@ def cmd_msg(argv):
         say("    The state before the rollback stays in each volume as .sigrift-replaced-%s (%s) "
             "until: %s (the disk-usage warning may count it until then)" % (
                 rb, human_bytes(replaced_bytes(d, rb)), finish))
-        say("    Upgrade again: unpack the release and run bash install-release.sh there (a new "
-            "restore point is taken first)")
+        if os.environ.get("LC_INSTALLER") == "quickstart":
+            say("    Upgrade again: check out the newer commit (git pull, or git checkout "
+                "<commit>) and run scripts/quickstart.sh there (a new restore point is taken "
+                "first)")
+        else:
+            say("    Upgrade again: unpack the release and run bash install-release.sh there (a "
+                "new restore point is taken first)")
         return
     if kind == "not-rolled-back":
         ar = up.get("auto_rollback") or {}
@@ -7660,11 +7738,11 @@ def cmd_msg(argv):
                             ("; it would bring back: %s" % short_not_carried(names))
                             if short_not_carried(names) else ""))
         if not rp:
-            nxt = here("bash install-release.sh --resume")
+            nxt = here(inst_prog() + " --resume")
         elif disc is None or short_not_carried(names) or ar.get("decision") == "cannot-check":
-            nxt = here("bash install-release.sh --rollback --dry-run")
+            nxt = here(inst_prog() + " --rollback --dry-run")
         else:
-            nxt = here("bash install-release.sh --rollback" + (
+            nxt = here(inst_prog() + " --rollback" + (
                 " --confirm %s" % frm if discards_any(disc) else ""))
         lines.append("Next: %s" % nxt)
         sys.stderr.write("\n".join(lines) + "\n")
@@ -7697,7 +7775,7 @@ def cmd_msg(argv):
         size = human_bytes(tree_bytes(os.path.join(j.get("restore_point_root") or
                                                    os.path.join(d, SNAPSHOTS), rid)))
         say("==> Restore point %s (%s) taken; SigRift %s is up again. Restore it with: %s" % (
-            rid, size, j.get("from_version"), here("bash install-release.sh --rollback " + rid)))
+            rid, size, j.get("from_version"), here(inst_prog() + " --rollback " + rid)))
         return
     if kind == "finished":
         say("==> Freed %s: removed .sigrift-replaced-%s from both data volumes." % (
@@ -8007,6 +8085,273 @@ def cmd_qs_pointer(argv):
     atomic_write(ptr, (a["state"] + "\n").encode(), 0o644)
 
 
+# ── the commit a source install's images came from (8.2, fix round) ─────
+#
+# The first guarded run of an install has no recorded commit (8.2). Its
+# restore point then records the commit only when the evidence agrees:
+# the running bridge image's source files (the Dockerfile's COPY of
+# src/sigrift/, minus .dockerignore) are exactly those of a commit git's
+# HEAD reflog names (HEAD itself, or one the checkout was at before), and
+# every such commit has the same build inputs (QS_BUILD_INPUTS: the other
+# images' sources and the compose files), so whichever of them the images
+# came from, the restore point's commit builds and runs them alike
+# (review: a commit checked out but never run can share the bridge's
+# sources). Nothing is guessed: no agreement, no commit.
+
+QS_SRC_TOP = "src/sigrift"
+# What a quickstart build reads from the checkout: the COPY sources of the
+# Dockerfiles (src/sigrift/bridge, src/sigrift/edge, src/gateway), the
+# .dockerignore that filters them, and the compose files that declare the
+# builds (QUICKSTART.md, .dockerignore's header).
+QS_BUILD_INPUTS = ("src", "Cargo.toml", "Cargo.lock", "LICENSE", "NOTICE", "licenses",
+                   "scripts/gateway-notices.py", ".dockerignore", "docker-compose.yml",
+                   "docker-compose.pki.yml", "docker-compose.staging.yml")
+# The reflog entries the evidence reads (git keeps 90 days by default).
+QS_REFLOG_MAX = 1000
+
+
+def git_out(d, *args):
+    """`git -C D ARGS`' stdout (bytes), or None when git fails."""
+    try:
+        r = subprocess.run(["git", "-C", d] + list(args), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def dockerignore_rules(text):
+    """.dockerignore as [(exception, regex)], in order, as Docker matches it
+    (moby/patternmatcher): `**` spans directories, `*` and `?` stay within
+    one, a leading `/` or `./` and a trailing `/` are dropped, `!`
+    re-includes. A pattern it cannot read raises ValueError."""
+    rules = []
+    for line in (text or "").splitlines():
+        p = line.strip()
+        if not p or p.startswith("#"):
+            continue
+        neg = p.startswith("!")
+        if neg:
+            p = p[1:].strip()
+        p = re.sub(r"/+", "/", p)
+        while p.startswith("./"):
+            p = p[2:]
+        p = p.strip("/")
+        if not p:
+            continue
+        rx, i = "", 0
+        while i < len(p):
+            c = p[i]
+            if c == "*":
+                if p[i + 1:i + 2] == "*":
+                    i += 1
+                    if p[i + 1:i + 2] == "/":
+                        i += 1
+                        rx += "(?:.*/)?"
+                    else:
+                        rx += ".*"
+                else:
+                    rx += "[^/]*"
+            elif c == "?":
+                rx += "[^/]"
+            elif c == "\\" and i + 1 < len(p):
+                i += 1
+                rx += re.escape(p[i])
+            elif c in "[]":
+                raise ValueError("a character class in .dockerignore")
+            else:
+                rx += re.escape(c)
+            i += 1
+        rules.append((neg, re.compile(rx + r"\Z")))
+    return rules
+
+
+def dockerignored(path, rules):
+    """Whether Docker leaves PATH (context-relative) out of the build."""
+    parts = path.split("/")
+    prefixes = ["/".join(parts[:k]) for k in range(1, len(parts) + 1)]
+    out = False
+    for neg, rx in rules:
+        if any(rx.match(x) for x in prefixes):
+            out = not neg
+    return out
+
+
+def commit_src_tree(d, commit):
+    """{path: blob id} of COMMIT's regular files under src/sigrift, or None."""
+    raw = git_out(d, "ls-tree", "-r", "-z", commit, "--", QS_SRC_TOP)
+    if raw is None:
+        return None
+    out = {}
+    for rec in raw.split(b"\0"):
+        meta, sep, path = rec.partition(b"\t")
+        parts = meta.split()
+        if not sep or len(parts) != 3:
+            continue
+        mode, kind, sha = (x.decode("ascii", "replace") for x in parts)
+        if kind == "blob" and mode in ("100644", "100755"):
+            out[path.decode("utf-8", "surrogateescape")] = sha
+    return out
+
+
+def src_matches(d, commit, blobs):
+    """(True, why) when BLOBS (an image's src-blobs) are exactly COMMIT's
+    src/sigrift as the build copies it; else (False, why)."""
+    tree = commit_src_tree(d, commit)
+    if tree is None:
+        return False, "git cannot read commit %s" % commit[:12]
+    if not blobs:
+        return False, "the bridge image holds no source files"
+    differ = [p for p, h in blobs.items() if tree.get(p) != h]
+    if differ:
+        return False, "%d of the bridge image's %d source files are not %s's" % (
+            len(differ), len(blobs), commit[:12])
+    # Only now the .dockerignore (a git call less for each commit that
+    # differs: the evidence reads the whole reflog).
+    ign = git_out(d, "show", "%s:.dockerignore" % commit)
+    try:
+        rules = dockerignore_rules(ign.decode("utf-8", "replace") if ign else "")
+    except (ValueError, re.error):
+        return False, "the .dockerignore of %s cannot be read" % commit[:12]
+    missing = [p for p in tree if p not in blobs and not dockerignored(p, rules)]
+    if missing:
+        return False, "%d of the source files of %s are not in the bridge image" % (
+            len(missing), commit[:12])
+    return True, "the bridge image's %d source files are %s's" % (len(blobs), commit[:12])
+
+
+def cmd_qs_commit_evidence(argv):
+    """qs-commit-evidence --checkout D --image IMG (the engine source on fd
+    3): {"commit": C or null, "how": ..., "why": ...} on stdout. C is the
+    commit the running images (IMG: the bridge's) were built from: of the
+    commits git's HEAD reflog names (QS_REFLOG_MAX entries), those whose
+    src/sigrift is exactly the image's, when there is one, or when all of
+    them have the same build inputs (QS_BUILD_INPUTS); HEAD first when it
+    is one of them, else the most recent."""
+    a = parse_flags(argv, {"checkout": True, "image": True})
+    d = os.path.realpath(a["checkout"])
+    out = {"format": 1, "commit": None, "how": None, "why": None}
+
+    def done(**kw):
+        out.update(kw)
+        say(json.dumps(out, sort_keys=True))
+    head = (git_out(d, "rev-parse", "--verify", "-q", "HEAD") or b"").decode(
+        "ascii", "replace").strip()
+    log = (git_out(d, "reflog", "show", "--format=%H", "-n", str(QS_REFLOG_MAX), "HEAD")
+           or b"").decode("ascii", "replace").split()
+    log = [x for x in log if re.fullmatch(r"[0-9a-f]{40}", x)]
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        return done(why="the checkout's HEAD cannot be read")
+    if not log or log[0] != head:
+        return done(why="git's reflog does not say how the checkout got to %s" % head[:12])
+    order = []
+    for c in log:
+        if c not in order:
+            order.append(c)
+    if not a.get("image"):
+        return done(why="no bridge container runs here")
+    reply = run_engine(a["image"], "", "src-blobs", read_fd3())
+    if not reply.get("ok") or not isinstance(reply.get("blobs"), dict):
+        return done(why="the running bridge image could not be read (%s)" % (
+            reply.get("error") or "no answer"))
+    hits, whys = [], {}
+    for c in order:
+        ok, why = src_matches(d, c, reply["blobs"])
+        if ok:
+            hits.append(c)
+        else:
+            whys[c] = why
+    if not hits:
+        # The why of the likeliest one: the commit before the last move.
+        return done(why=whys[order[1] if len(order) > 1 else order[0]])
+    for c in hits[1:]:
+        if git_out(d, "diff", "--quiet", hits[0], c, "--", *QS_BUILD_INPUTS) is None:
+            return done(why="the bridge sources of %s and %s are the same, but their other "
+                            "build inputs (the gateway's sources, the compose files) are not, "
+                            "so the images may come from either" % (hits[0][:12], c[:12]))
+    c = hits[0]
+    if c == head:
+        how = "the checkout's HEAD"
+    elif len(order) > 1 and c == order[1]:
+        how = "the commit before the checkout's last checkout or pull (git reflog)"
+    else:
+        how = "a commit the checkout was at before (git reflog, %d commits back)" % order.index(c)
+    if len(hits) > 1:
+        how += "; %d other commit%s of git's reflog %s the same build inputs" % (
+            len(hits) - 1, "" if len(hits) == 2 else "s", "has" if len(hits) == 2 else "have")
+    return done(commit=c, how=how)
+
+
+def qs_input_changes(d):
+    """[(status, path)] of the build inputs (QS_BUILD_INPUTS) that differ
+    from HEAD: tracked changes, staged or not, and untracked files (`git
+    status --porcelain`); None when git cannot tell."""
+    raw = git_out(d, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--",
+                  *QS_BUILD_INPUTS)
+    if raw is None:
+        return None
+    out = []
+    for rec in raw.split(b"\0"):
+        if len(rec) > 3:
+            out.append((rec[:2].decode("ascii", "replace").strip(),
+                        rec[3:].decode("utf-8", "surrogateescape")))
+    return out
+
+
+def cmd_qs_build_inputs(argv):
+    """qs-build-inputs --checkout D [--changed]: what a quickstart build of
+    the checkout reads, as one hash (8.2, review fix round): HEAD, `git
+    diff --binary HEAD` of QS_BUILD_INPUTS, and every file there that git
+    does not track but the build context holds (.dockerignore decides; a
+    file up to 1 MiB by its content, a larger one by size and mtime).
+    quickstart passes it to its builds as the image label
+    org.sigrift.build-inputs: the same inputs give the same label, whatever
+    the build cache held. Prints nothing when git cannot tell. --changed:
+    the inputs that differ from HEAD instead, on one line ("<status>
+    <path>, ...", at most three), nothing when none does."""
+    import hashlib
+    a = parse_flags(argv, {"checkout": True, "changed": False})
+    d = os.path.realpath(a["checkout"])
+    if a.get("changed"):
+        ch = qs_input_changes(d)
+        if ch is None:
+            say("git status failed")
+        elif ch:
+            say(", ".join("%s %s" % (st_, esc(p)) for st_, p in ch[:3]) +
+                (", and %d more" % (len(ch) - 3) if len(ch) > 3 else ""))
+        return
+    head = (git_out(d, "rev-parse", "--verify", "-q", "HEAD") or b"").strip()
+    diff = git_out(d, "diff", "--binary", "HEAD", "--", *QS_BUILD_INPUTS)
+    others = git_out(d, "ls-files", "-z", "--others", "--", *QS_BUILD_INPUTS)
+    if not re.fullmatch(rb"[0-9a-f]{40}", head) or diff is None or others is None:
+        return
+    try:
+        rules = dockerignore_rules(read_text(os.path.join(d, ".dockerignore")) or "")
+    except (ValueError, re.error):
+        return
+    h = hashlib.sha256(b"sigrift-build-inputs/1\0" + head + b"\0" + diff + b"\0")
+    for p in sorted(x for x in others.split(b"\0") if x):
+        rel = p.decode("utf-8", "surrogateescape")
+        if dockerignored(rel, rules):
+            continue
+        full = os.path.join(d, rel)
+        try:
+            st_ = os.lstat(full)
+            if stat.S_ISLNK(st_.st_mode):
+                val = b"link:" + os.fsencode(os.readlink(full))
+            elif not stat.S_ISREG(st_.st_mode):
+                continue
+            elif st_.st_size <= 1 << 20:
+                with open(full, "rb") as f:
+                    val = b"sha256:" + hashlib.sha256(f.read()).hexdigest().encode()
+            else:
+                val = b"size:%d:%d" % (st_.st_size, st_.st_mtime_ns)
+        except OSError:
+            val = b"gone"
+        h.update(p + b"\0" + val + b"\0")
+    say(h.hexdigest())
+
+
 def cmd_moved_refuse(argv):
     """moved-refuse DIR --installer I: M-MOVED-HERE for a moved folder."""
     d = os.path.realpath(argv[0])
@@ -8098,6 +8443,8 @@ COMMANDS = {
     "export-target": cmd_export_target,
     "qs-state": cmd_qs_state,
     "qs-pointer": cmd_qs_pointer,
+    "qs-commit-evidence": cmd_qs_commit_evidence,
+    "qs-build-inputs": cmd_qs_build_inputs,
     "esc": cmd_esc,
     "moved-refuse": cmd_moved_refuse,
 }
@@ -8537,6 +8884,35 @@ def op_image_info(req):
             "python": platform.python_version()}
 
 
+SRC_TOP = "src/sigrift"
+SRC_MAX_FILES = 50000
+
+
+def op_src_blobs(req):
+    """git's blob id of every regular file under /app/src/sigrift in this
+    image (the bridge Dockerfile's COPY of the checkout's src/sigrift/):
+    lc_tool qs-commit-evidence compares them with a commit's tree, to tell
+    which commit a source install's running images were built from."""
+    import stat as stat_
+    base = "/app"
+    blobs = {}
+    for root, dirs, files in os.walk(os.path.join(base, SRC_TOP)):
+        dirs.sort()
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            st = os.lstat(path)
+            if not stat_.S_ISREG(st.st_mode):
+                continue
+            if len(blobs) >= SRC_MAX_FILES:
+                raise ValueError("more than %d files under %s" % (SRC_MAX_FILES, SRC_TOP))
+            h = hashlib.sha1(b"blob %d\0" % st.st_size)
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            blobs[os.path.relpath(path, base)] = h.hexdigest()
+    return {"format": 1, "ok": True, "op": "src-blobs", "blobs": blobs}
+
+
 def fsync_dir(path):
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -8587,7 +8963,8 @@ def op_write_record(req):
     return {"format": 1, "ok": True, "op": "write-record"}
 
 
-OPS = {"facts": op_facts, "image-info": op_image_info, "write-record": op_write_record}
+OPS = {"facts": op_facts, "image-info": op_image_info, "write-record": op_write_record,
+       "src-blobs": op_src_blobs}
 # Phase 1b's framed ops (the state engine), when its source came first.
 OPS.update(globals().get("STATE_OPS") or {})
 # Phase 2's archive ops (the archive engine), printed between the two.
@@ -8711,7 +9088,8 @@ lc_state_path() {
 # lc_inst — this installer as the operator types it in messages.
 lc_inst() {
     if [ "${LC_INSTALLER:-release}" = quickstart ]; then
-        printf 'scripts/quickstart.sh'
+        # The state dir's copy of quickstart.sh when that copy runs (8.3).
+        printf '%s' "${LC_QS_PROG:-scripts/quickstart.sh}"
     else
         printf 'bash install-release.sh'
     fi
@@ -9220,6 +9598,17 @@ lc_journal_state() {
     lc_tool journal-state . "$1" "${2:-}" </dev/null
 }
 
+# lc_undo_cmd — the rollback of the journal's upgrade to its restore
+# point, as the operator types it here (a source install's checks out the
+# commit it ran before first: lc_qs_undo_cmd).
+lc_undo_cmd() {
+    if [ "${LC_INSTALLER:-release}" = quickstart ]; then
+        lc_qs_undo_cmd
+    else
+        lc_in_here bash install-release.sh --rollback
+    fi
+}
+
 # lc_here_cmd ARGS — --status, --resume or --abort for this install, as
 # the operator types it: in place, or, from the folder they ran this from,
 # with this installer and the install folder named (the install folder may
@@ -9228,7 +9617,7 @@ lc_here_cmd() {
     local here
     here=$(pwd -P)
     if [ "${LC_INSTALLER:-release}" = quickstart ]; then
-        printf 'scripts/quickstart.sh %s' "$*"
+        printf '%s %s' "${LC_QS_PROG:-scripts/quickstart.sh}" "$*"
     elif [ -z "${LC_CALLER_DIR:-}" ] || [ "$LC_CALLER_DIR" = "$here" ]; then
         printf 'bash install-release.sh %s' "$*"
     elif [ -z "${LC_SELF_DIR:-}" ] || [ "$LC_SELF_DIR" = "$LC_CALLER_DIR" ]; then
@@ -9845,7 +10234,7 @@ lc_verify_upgrade() {
         echo "" >&2
         echo "The upgrade to ${VERSION} is up, but a check failed: ${out}. The journal records it; nothing was rolled back." >&2
         if [ -n "$rp" ]; then
-            echo "  Undo it (discards what arrived since $(lc_tool journal-get . prechecks_at </dev/null)): $(lc_in_here bash install-release.sh --rollback)" >&2
+            echo "  Undo it (discards what arrived since $(lc_tool journal-get . prechecks_at </dev/null)): $(lc_undo_cmd)" >&2
         fi
         echo "Next: $(lc_here_cmd --status)" >&2
         exit "$LC_EXIT_STOPPED"
@@ -10049,7 +10438,7 @@ lc_abort() {
     rp=$(lc_tool journal-get . restore_point </dev/null)
     if [ -n "$started" ]; then
         if [ -n "$rp" ]; then
-            lc_refuse "$(lc_in_here bash install-release.sh --rollback)" \
+            lc_refuse "$(lc_undo_cmd)" \
                 "the new bridge started at ${started} and may have migrated the database, which ${from} cannot read; --abort only undoes an upgrade that stopped before that. Its restore point ${rp} can."
         fi
         lc_refuse "$(lc_here_cmd --resume)" \
@@ -10342,9 +10731,29 @@ def same_path(a, b):
         return False
 
 
+def qs_prog():
+    """quickstart.sh as the operator runs it (lc_tool's qs_prog): the copy in
+    the state dir when that copy runs (LC_QS_PROG), else scripts/quickstart.sh."""
+    return os.environ.get("LC_QS_PROG") or "scripts/quickstart.sh"
+
+
+def qs_rollback_prog():
+    """What rolls a source install back once the checkout is at the point's
+    commit (8.3): the copy of quickstart.sh a guarded upgrade keeps in the
+    state dir (a commit's own quickstart.sh may have no --rollback), else
+    scripts/quickstart.sh."""
+    sd = os.environ.get("LC_STATE_DIR") or ""
+    if sd and os.path.isfile(os.path.join(sd, "quickstart.sh")):
+        return "bash " + q(os.path.join(sd, "quickstart.sh"))
+    return qs_prog()
+
+
 def lifecycle_cmd(args, d=None):
-    """`bash install-release.sh ARGS` for the install in D, as typed."""
+    """`bash install-release.sh ARGS` for the install in D, as typed (a source
+    install's: quickstart's, qs_prog)."""
     d = os.path.realpath(d or os.getcwd())
+    if os.environ.get("LC_INSTALLER") == "quickstart":
+        return qs_prog() + " " + args
     caller = os.environ.get("LC_CALLER_DIR") or ""
     if not caller or same_path(caller, d):
         return "bash install-release.sh " + args
@@ -12313,8 +12722,9 @@ def space_refusal(d, kind, plan, cmd=None):
     nxt = None
     for o in plan["operator_options"]:
         if o["kind"] == "finish":
-            line = "bash install-release.sh --rollback --finish frees %s" % human(o["bytes"])
             full = lifecycle_cmd("--rollback --finish", d)
+            line = "%s frees %s" % ("bash install-release.sh --rollback --finish" if os.environ.get(
+                "LC_INSTALLER") != "quickstart" else full, human(o["bytes"]))
         elif o["kind"] == "exclude":
             line = ("--exclude iq,pcap leaves %s of captures out of the restore point (they "
                     "stay in place)" % human(o["bytes"]))
@@ -12756,14 +13166,23 @@ def point_entry(d, p, dt, protect_journal, newest_full, verify):
     elif p.id == newest_full:
         protected = "newest"
     captures = (m.get("captures") or {}).get("mode") if p.kind == "full" else None
+    commit = m.get("git_commit") if isinstance(m.get("git_commit"), str) else None
+    rb = None
+    if p.kind == "full" and status == "COMPLETE":
+        if m.get("install_type") == "source" or os.environ.get("LC_INSTALLER") == "quickstart":
+            # 8.3: HEAD at the point's commit first; a point without one
+            # (a first guarded run without evidence) needs --commit.
+            rb = ("git -C %s checkout %s && %s --rollback %s" % (
+                q(d), commit[:12], qs_rollback_prog(), p.id)) if commit else None
+        else:
+            rb = "bash install-release.sh --rollback %s" % p.id
     return {"id": p.id, "kind": p.kind, "reason": m.get("reason"),
             "complete": status == "COMPLETE", "status": status, "damaged": status == "damaged",
             "verified": verified, "from_version": m.get("from_version"),
             "to_version": m.get("to_version"), "created_at": m.get("created_at"),
-            "bytes": p.bytes(), "captures": captures,
+            "bytes": p.bytes(), "captures": captures, "git_commit": commit,
             "root": p.root, "default_target": p.id == dt, "protected": protected,
-            "rollback_cmd": ("bash install-release.sh --rollback %s" % p.id)
-            if p.kind == "full" and status == "COMPLETE" else None}
+            "rollback_cmd": rb}
 
 
 def list_snapshots_json(d, verify=None):
@@ -12791,7 +13210,7 @@ def list_snapshots_json(d, verify=None):
                  "bytes": r.get("bytes")}
                 for r in ((facts.get("lifecycle") or {}).get("replaced") or [])]
     fp = [{"id": x.get("id"), "bytes": x.get("bytes"),
-           "finish_cmd": "bash install-release.sh --rollback --finish"}
+           "finish_cmd": lifecycle_cmd("--rollback --finish", d)}
           for x in (host_record(d) or {}).get("finish_pending") or [] if isinstance(x, dict)]
     return {"format": 1, "restore_points": rps, "incomplete_restore_points": inc,
             "replaced": replaced, "finish_pending": fp,
@@ -12822,8 +13241,9 @@ def cmd_rp_list(a):
         for r in out["incomplete_restore_points"]:
             say("%-36s incomplete  %s" % (r["id"], r["path"]))
         for r in out["replaced"]:
-            say("replaced %s in %s (phase %s, %s): bash install-release.sh --rollback --finish"
-                % (r["id"], r["volume"], r["phase"], human(r["bytes"])))
+            say("replaced %s in %s (phase %s, %s): %s"
+                % (r["id"], r["volume"], r["phase"], human(r["bytes"]),
+                   lifecycle_cmd("--rollback --finish", d)))
     if verify and any(r["status"] == "damaged" for r in out["restore_points"]):
         sys.exit(1)
 
@@ -13101,6 +13521,8 @@ def cmd_audit_append(a):
     env = dict((k, v) for k, v in env_effective(planned or rp_text).items()
                if k in AUDIT_KEYS + ("BRIDGE_MASTER_KEY",) and v)
     req = {"env": env, "rb_id": a["rb_id"], "restore_point": p.id,
+           "operator": a.get("operator") if a.get("operator") in (
+               "install-release.sh", "quickstart.sh") else "install-release.sh",
            "from_version": a.get("from") or (journal_load(d) or {}).get("current_version"),
            "to_version": m.get("from_version"),
            "discarded": {"first_id": (exp or {}).get("first_id"),
@@ -13495,6 +13917,9 @@ KEY_CLASSES = {
     "BRIDGE_LOCAL_NODE_KEY": "regenerable",
     "BRIDGE_ADMIN_USER": "bootstrap", "BRIDGE_ADMIN_PASSWORD": "bootstrap",
     "COMPOSE_FILE": "compose", "COMPOSE_PROFILES": "compose",
+    # quickstart.sh sets it for its builds only (the image label
+    # org.sigrift.build-inputs, docker-compose.yml); never a setting.
+    "SIGRIFT_BUILD_INPUTS": "compose",
 }
 # The keys the release template interpolates (a test derives this list
 # from release_write_compose's heredoc, 14.2 #8): on a switch to release a
@@ -19080,12 +19505,14 @@ def st_op_audit_append(req, out):
                     "why": "the restored bridge's audit code cannot be imported (%s)"
                            % type(e).__name__}
         operator = "install-release.sh"
+        # The installer that runs it (a source install's rollback or import:
+        # quickstart.sh); any other value is not taken.
+        if req.get("operator") in ("install-release.sh", "quickstart.sh"):
+            operator = req["operator"]
         if action == "installer_import":
             given = req.get("details") if isinstance(req.get("details"), dict) else {}
             details = dict((k, given.get(k)) for k in ("import_id", "archive_id", "relation",
                                                        "carried"))
-            if req.get("operator") in ("install-release.sh", "quickstart.sh"):
-                operator = req["operator"]
         else:
             details = dict((k, req.get(k)) for k in ("restore_point", "from_version",
                                                      "to_version"))
@@ -19620,8 +20047,10 @@ lc_check_installer_release() {
 # lc_rb_cmd — the rollback command as the operator typed it, without
 # --confirm and --dry-run (for Next: lines).
 lc_rb_cmd() {
-    local cmd="bash install-release.sh --rollback"
+    local cmd
+    cmd="$(lc_inst) --rollback"
     [ -z "${LC_RB_ID:-}" ] || cmd+=" ${LC_RB_ID}"
+    [ -z "${LC_QS_RB_COMMIT_ARG:-}" ] || cmd+=" --commit ${LC_QS_RB_COMMIT_ARG}"
     [ "${LC_ACCEPT_SUMMARY_RESET:-0}" = 0 ] || cmd+=" --accept-summary-reset"
     [ "${LC_NO_CARRY:-0}" = 0 ] || cmd+=" --no-carry-revocations"
     [ "${LC_ACCEPT_UNVERIFIED:-0}" = 0 ] || cmd+=" --accept-unverified"
@@ -19809,6 +20238,7 @@ lc_step_restore_point() {
     rp=$(lc_jget restore_point)
     partial=$(lc_jget rp_partial.id)
     if [ -n "$rp" ] && lc_st rp-verify --dir . --id "$rp" >/dev/null 2>&1; then
+        [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_tag_point "$rp"
         lc_op_line "$((6 + LC_STEP_OFFSET))" "restore point ${rp} (COMPLETE; taken before this run stopped)"
         return 0
     fi
@@ -19849,6 +20279,8 @@ lc_step_restore_point() {
         lc_rp_failed restore-point "$(grep -v '^Nothing was changed\.$' <<<"$LC_ST_ERR" | sed 's/^kind=[a-z]*: //' | head -1)"
     fi
     rp=$(lc_st_get id)
+    # Quickstart (review fix round): the point's images keep its own tag.
+    [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_tag_point "$rp"
     lc_op_line "$((6 + LC_STEP_OFFSET))" "restore point ${rp} ($(lc_tool json-get bytes <<<"$LC_ST_JSON" | lc_human), files sha256-verified, fsynced, COMPLETE)"
 }
 
@@ -19979,7 +20411,7 @@ print(" ".join(x.get("id", "") for x in (json.loads(t) if t else []) if isinstan
                 --finish-pending-clear "$id" </dev/null >/dev/null || true
             echo "==> Removed the copy kept by the rollback of ${id} ($(lc_human <<<"${bytes:-0}")): this upgrade replaces it."
         else
-            echo "WARNING: could not remove the copy kept by the rollback of ${id}; bash install-release.sh --rollback --finish removes it." >&2
+            echo "WARNING: could not remove the copy kept by the rollback of ${id}; $(lc_inst) --rollback --finish removes it." >&2
         fi
     done
     rp=$(lc_jget restore_point)
@@ -20328,7 +20760,7 @@ lc_step_rb_guard() {
                 --rp "$rp" --rb-id "$rb" || [ "$(lc_st_get ok)" != 1 ]; then
             lc_rb_late_refuse M-RB-STAGING-CHANGED \
                 "the staged copy of restore point ${rp} changed while $(lc_jget current_version) kept serving ($(lc_st_get mismatches)); something in the running stack wrote into it, so it was removed and the rollback did not go on." \
-                "$(lc_in_here bash install-release.sh --rollback --dry-run)"
+                "$(lc_in_here "$(lc_inst)" --rollback --dry-run)"
         fi
     fi
     if ! LC_ST_QUIET=1 lc_st compare --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rp "$rp" --dir .; then
@@ -20379,6 +20811,7 @@ lc_step_rb_audit() {
     f="${LC_STATE_DIRNAME}/logs/rollback-${rb}/export.json"
     args=(audit-append --dir . --project "$LC_PROJECT" --rp-image "$(lc_jget rp_image)" --rp "$(lc_rb_rp)"
         --rb-id "$rb" --from "$(lc_jget current_version)")
+    [ "${LC_INSTALLER:-release}" != quickstart ] || args+=(--operator quickstart.sh)
     [ ! -s "$f" ] || args+=(--export "$f")
     if ! LC_ST_QUIET=1 lc_st "${args[@]}"; then
         why=$(grep -v '^Nothing was changed\.$' <<<"$LC_ST_ERR" | sed 's/^kind=[a-z]*: //' | head -1)
@@ -20553,6 +20986,9 @@ lc_step_rb_record() {
     volrec=$(mktemp "${TMPDIR:-/tmp}/sigrift-record.XXXXXX")
     # A rollback to a pre-import point restores the identity (1.2 rp-resolve).
     lc_mv_rb_identity_args
+    # Quickstart (8.3): the host record's commit is the one rolled back to
+    # (the next run's prev tags and its "same install" test read it).
+    [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_rb_record_args
     lc_tool write-host-record --dir . --op rollback --project "$LC_PROJECT" --install-type "$LC_INSTALL_TYPE" \
         "${LC_MV_RB_ARGS[@]}" \
         --from "$cur" --to "$v" --installer "${LC_RUN_SCRIPT:-$(pwd -P)/install-release.sh}" \
@@ -20676,6 +21112,9 @@ lc_step_ab_unhold() {
 }
 
 lc_step_ab_start() {
+    # Quickstart: the compose tags name the images of before the rollback
+    # again (rb-qs-images moved them to the restore point's).
+    [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_retag_current
     echo "==> Starting $(lc_jget from_version) again"
     if [ "$(lc_jget cause)" = auto ]; then
         docker compose up -d --pull never --force-recreate --remove-orphans >/dev/null 2>&1 \
@@ -20694,7 +21133,7 @@ lc_step_ab_record() {
     v=$(lc_jget to_version)
     cause=$(lc_jget cause)
     if [ -e "${LC_STATE_DIRNAME}/install.json" ]; then
-        lc_tool write-host-record --dir . --op abort --project "$LC_PROJECT" --install-type release \
+        lc_tool write-host-record --dir . --op abort --project "$LC_PROJECT" --install-type "${LC_INSTALL_TYPE:-release}" \
             --from "$v" --to "$cur" --result aborted --cause "$cause" --restore-point "$(lc_rb_rp)" \
             --snapshot "$(lc_jget files_snapshot)" </dev/null >/dev/null 2>&1 || true
     fi
@@ -20720,9 +21159,9 @@ lc_abort_rollback() {
             # names another version is refused either way (2.3 rule 1).
             LC_CONFIRM_WHAT="abort brings back"
             LC_CONFIRM_TEXT="the rolled-back $(lc_jget to_version) bridge started at ${started} and may have written data; --abort discards it and brings back ${cur}."
-            LC_CONFIRM_DETAIL="See what it would do: $(lc_in_here bash install-release.sh --abort --dry-run)"
+            LC_CONFIRM_DETAIL="See what it would do: $(lc_in_here "$(lc_inst)" --abort --dry-run)"
             LC_CONFIRM_DECLINED="Not undone: you did not type ${cur}. Nothing was changed."
-            lc_confirm "$cur" "undo the rollback" "$(lc_in_here bash install-release.sh --abort)"
+            lc_confirm "$cur" "undo the rollback" "$(lc_in_here "$(lc_inst)" --abort)"
         fi
         lc_tool journal-abort-begin . --confirmed "$([ -n "$started" ] && [ "$LC_CONFIRMED" = 1 ] && echo 1 || echo 0)" \
             --steps "${LC_ABORT_ROLLBACK_STEPS// /,}" </dev/null
@@ -20764,7 +21203,7 @@ lc_abort_finish() {
         return 0
     fi
     lc_journal_state aborted
-    echo "==> Closed the interrupted --rollback --finish; what it removed cannot be brought back, and $(lc_in_here bash install-release.sh --rollback --finish) completes it."
+    echo "==> Closed the interrupted --rollback --finish; what it removed cannot be brought back, and $(lc_in_here "$(lc_inst)" --rollback --finish) completes it."
 }
 
 # ── --rollback [ID] (6.3), the parent ────────────────────────────────
@@ -20778,7 +21217,7 @@ lc_rb_main() {
     LC_RB_TMP=$(mktemp -d "${TMPDIR:-/tmp}/sigrift-rb.XXXXXX")
     trap 'rm -rf -- "$LC_RB_TMP"' EXIT
     if [ ! -e .env ] && ! lc_is_held; then
-        lc_refuse "$(lc_here_cmd --status)" "$(pwd -P) holds no SigRift release install, so there is nothing to roll back here."
+        lc_refuse "$(lc_here_cmd --status)" "$(pwd -P) holds no SigRift ${LC_INSTALL_TYPE:-release} install, so there is nothing to roll back here."
     fi
     lc_identity "${LC_INSTALLER:-release}"
     cmd=$(lc_rb_cmd)
@@ -20792,6 +21231,8 @@ lc_rb_main() {
             lc_refuse "$(lc_here_cmd --status)" "$(pwd -P)/docker-compose.yml is the hold stub, but no upgrade is in progress there, so this run does not guess which files are real."
         fi
         cur=${LC_FROM_VERSION:-$VERSION}
+        # A source install's version is the commit of its last successful run.
+        [ "${LC_INSTALLER:-release}" != quickstart ] || cur=$(lc_qs_recorded_c12)
         was=${LC_WAS_RUNNING:-0}
     fi
     [ "${LC_DRY_RUN:-0}" = 1 ] || lc_st lc-clean --project "$LC_PROJECT" --dir . >/dev/null || true
@@ -20823,10 +21264,10 @@ lc_rb_main() {
     [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_head_gate "$resf"
     lc_tool volumes-check --project "$LC_PROJECT" </dev/null
     # 6. the images, pulled by digest when missing (a dry run only checks;
-    # quickstart rebuilds a missing one from the checkout, 8.3)
+    # quickstart rebuilds a missing one from the checkout, 8.3, once the
+    # rollback is confirmed: lc_qs_rb_images_apply below)
     if [ "${LC_INSTALLER:-release}" = quickstart ]; then
-        lc_qs_rb_images "$resf"
-        LC_ST_JSON='{}'
+        lc_qs_rb_images "$resf" "$take"
     elif [ "${LC_DRY_RUN:-0}" = 1 ]; then
         lc_st images-ensure --rp "$rp" --dir . --check || true
     else
@@ -20877,6 +21318,9 @@ lc_rb_main() {
         LC_CONFIRM_WHAT="rollback restores"
         lc_confirm "$rpv" "roll back to it" "$cmd"
     fi
+    # Quickstart: the images held, and the gone ones rebuilt (review fix
+    # round: only now, so a refusal before has built nothing).
+    [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_rb_images_apply "$resf" "$take"
     # 11. F': the files as they are now (the logical view under a hold)
     fprime=""
     [ "$take" != takeover ] || fprime=$(lc_jget auto_rollback.files_snapshot)
@@ -20909,6 +21353,9 @@ print(json.dumps({"restore_point": res.get("id"), "rp_root": res.get("root"),
                   "replaced": res.get("replaced")}))
 PY
 )
+    # Quickstart (8.3): the images that run now (the undo starts them
+    # again) and the commit the rollback goes to (its host record).
+    [ "${LC_INSTALLER:-release}" != quickstart ] || extra=$(lc_qs_rb_extra "$extra")
     local rbsteps=$LC_ROLLBACK_STEPS
     [ "${LC_INSTALLER:-release}" != quickstart ] || rbsteps=${rbsteps/rb-images/rb-qs-images}
     if [ "$take" = takeover ]; then
@@ -20987,10 +21434,10 @@ for r in lc.get("replaced") or []:
 # ── --snapshot (6.5) ─────────────────────────────────────────────────
 
 lc_snapshot_main() {
-    local engine was steps done="snapshot" rc=0 excl=""
+    local engine was steps done="snapshot" rc=0 excl="" extra
     lc_lock_acquire . snapshot
     if [ ! -e .env ]; then
-        lc_refuse "$(lc_here_cmd --status)" "$(pwd -P) holds no SigRift release install."
+        lc_refuse "$(lc_here_cmd --status)" "$(pwd -P) holds no SigRift ${LC_INSTALL_TYPE:-release} install."
     fi
     lc_identity "${LC_INSTALLER:-release}"
     if [ "$LC_KIND" = held ]; then
@@ -21007,10 +21454,10 @@ lc_snapshot_main() {
     # M-SNAPSHOT-DIR-UNSAFE before anything stops (the upgrade's preflight
     # check, on the root rp-create will use).
     lc_tool snapshot-dir-check . --project "$LC_PROJECT" \
-        --cmd "$(lc_in_here bash install-release.sh --snapshot)" </dev/null
+        --cmd "$(lc_in_here "$(lc_inst)" --snapshot)" </dev/null
     excl=${LC_EXCLUDE:-}
     lc_st space-plan --dir . --project "$LC_PROJECT" --image "$engine" --kind snapshot \
-        ${excl:+--exclude "$excl"} --cmd "$(lc_in_here bash install-release.sh --snapshot)" || exit "$?"
+        ${excl:+--exclude "$excl"} --cmd "$(lc_in_here "$(lc_inst)" --snapshot)" || exit "$?"
     echo "==> Restore point plan$([ "${LC_DRY_RUN:-0}" = 1 ] && echo " (--dry-run: nothing was changed)")"
     echo "  restore   ~$(lc_st_get rp | lc_human) in $(lc_st_get root); the stack stops while it is taken, then starts again unchanged"
     [ "${LC_DRY_RUN:-0}" = 0 ] || exit 0
@@ -21022,12 +21469,15 @@ lc_snapshot_main() {
     [ "$was" = 1 ] || done+=",start-bridge,start-rest"
     steps=${LC_SNAPSHOT_STEPS// /,}
     LC_TO_VERSION=${LC_FROM_VERSION:-$VERSION}
+    extra="{\"flags\": {\"exclude\": $(lc_json_str "$excl")}, \"snapshot_dir\": $(lc_json_str "$(lc_st_get root)")}"
+    # A source install's point records its commit and images (review fix
+    # round: a --snapshot point once recorded neither).
+    [ "${LC_INSTALLER:-release}" != quickstart ] || extra=$(lc_qs_op_extra "$extra")
     lc_journal_vars | lc_tool journal-new --dir . --op snapshot --steps "$steps" --done "$done" \
         --from "$LC_TO_VERSION" --to "$LC_TO_VERSION" --owner "$OWNER" --project "$LC_PROJECT" \
         --snapshot "$LC_SNAPSHOT_ID" --was-running "$was" --bridge "${LC_BRIDGE_CONTAINER:-}" \
         --gateway "${LC_GATEWAY_CONTAINER:-}" --pin "${LC_PIN:-0}" \
-        --project-how "${LC_PROJECT_HOW:-}" \
-        --extra "{\"flags\": {\"exclude\": $(lc_json_str "$excl")}, \"snapshot_dir\": $(lc_json_str "$(lc_st_get root)")}" >/dev/null
+        --project-how "${LC_PROJECT_HOW:-}" --extra "$extra" >/dev/null
     lc_tool lock-owner . --op snapshot --log "$(lc_jget log)" --pid "$$" </dev/null
     lc_run_detached || rc=$?
     exit "$rc"
@@ -21049,10 +21499,13 @@ lc_step_snap_record() {
     rp=$(lc_jget restore_point)
     lc_tool write-host-record --dir . --op snapshot --project "$LC_PROJECT" --install-type "$LC_INSTALL_TYPE" \
         --from "$(lc_jget from_version)" --to "$(lc_jget to_version)" \
-        --installer "$(pwd -P)/install-release.sh" --installer-version "${INSTALLER_RELEASE:-dev}" \
+        --installer "$([ "${LC_INSTALLER:-release}" = quickstart ] && printf '%s' "${LC_RUN_SCRIPT:-}" || printf '%s' "$(pwd -P)/install-release.sh")" \
+        --installer-version "${INSTALLER_RELEASE:-dev}" \
         --snapshot "$(lc_jget snapshot)" --with-journal --restore-point "$rp" </dev/null >/dev/null || true
     lc_st rp-prune --dir . --protect "$rp" >/dev/null || true
     lc_tool prune-snapshots . --keep 10 --protect "$(lc_jget snapshot)" </dev/null >/dev/null || true
+    # Quickstart: the tags of the points retention removed go too.
+    [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_prune_prev
     lc_op_progress "records written"
 }
 
@@ -21062,7 +21515,7 @@ lc_finish_main() {
     local engine ids rc=0 total
     lc_lock_acquire . finish
     if [ ! -e .env ]; then
-        lc_refuse "$(lc_here_cmd --status)" "$(pwd -P) holds no SigRift release install."
+        lc_refuse "$(lc_here_cmd --status)" "$(pwd -P) holds no SigRift ${LC_INSTALL_TYPE:-release} install."
     fi
     lc_identity "${LC_INSTALLER:-release}"
     lc_tool journal-busy . --finish </dev/null
@@ -22495,6 +22948,8 @@ print(json.dumps({"archive_id": a[1], "file": a[2], "flags": {"move": a[3] == "1
                          "port": a[12] or "8444"},
                   "kept_out": json.loads(a[13] or "{}")}))' "$aid" "$file" "${LC_MOVE:-0}" "$excl" \
         "$(pwd -P)" "$moved_folder" "$engine" "$fs" "$tool" "$sv" "$bridge_rel" "${port:-}" "${kept:-}")
+    # A source install's restore point records its commit and images.
+    [ "${LC_INSTALLER:-release}" != quickstart ] || extra=$(lc_qs_op_extra "$extra")
     jid=$(lc_tool journal-new-id . --op export </dev/null)
     lc_st ops-adopt --from "$LC_MV_PENDING" --dir . --jid "$jid" >/dev/null || exit "$?"
     LC_MV_PENDING=""
@@ -22587,6 +23042,8 @@ lc_step_ar_drop_rp() {
     local rp
     rp=$(lc_jget restore_point)
     [ -z "$rp" ] || lc_st rp-prune --dir . --id "$rp" >/dev/null || true
+    # Quickstart: and the tags that held its images.
+    [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_prune_prev
     lc_op_progress "the export's restore point ${rp:-?} was deleted (the archive holds it)"
 }
 
@@ -22875,6 +23332,10 @@ lc_import_main() {
         img=${LC_PULLED_ID_bridge:-}
         tt=release
     else
+        # The images that run now are held before the build (on a
+        # containerd image store an image no name holds is gone), and the
+        # pre-import restore point records them (review fix round).
+        lc_qs_op_hold
         lc_qs_build_or_refuse
         img=$(lc_qs_image_id bridge)
         tt=source
@@ -23091,6 +23552,9 @@ print(json.dumps({"archive_id": meta.get("archive_id"), "file": a[3],
 PY
 )
     rm -f -- "$planf"
+    # A source install's pre-import restore point records its commit and
+    # images (lc_qs_op_hold took them before the build).
+    [ "${LC_INSTALLER:-release}" != quickstart ] || extra=$(lc_qs_op_extra "$extra")
     jid=$(lc_tool journal-new-id . --op import </dev/null)
     lc_st ops-adopt --from "$pending" --dir . --jid "$jid" >/dev/null || exit "$?"
     LC_MV_PENDING=""
@@ -24160,17 +24624,22 @@ lc_qs_image_id() {
 
 lc_qs_build_or_refuse() {
     # Under the import's project (the image names are <project>-<service>),
-    # and every service: the start and im-volumes need them all.
-    if ! docker compose -p "$LC_PROJECT" build >/dev/null; then
+    # and every service: the start and im-volumes need them all. The images
+    # carry this checkout's build inputs (lc_qs_build_inputs).
+    if ! SIGRIFT_BUILD_INPUTS=$(lc_qs_build_inputs) docker compose -p "$LC_PROJECT" build >/dev/null; then
         lc_refuse "docker compose build" "docker compose build failed; the running stack was not touched."
     fi
 }
 
-# lc_qs_tag_prev — 8.2 step 1: every image a container of this project
-# runs (scanners and stopped ones included) gets the tag
-# sigrift-prev-<c12> of the recorded commit (unknown without one).
+# lc_qs_tag_prev C12 [PROTECT] — 8.2 step 1: every image a container of
+# this project runs (scanners and stopped ones included) gets the tag
+# sigrift-prev-<c12> of the recorded commit (unknown without one). A tag
+# that names one of the image ids PROTECT lists (a restore point's) is
+# never moved: the image that runs then gets sigrift-prev-<c12>-held
+# instead (a rollback's undo starts it again; the next successful upgrade
+# removes that tag).
 lc_qs_tag_prev() {
-    local c12="$1" cid row id ref base
+    local c12="$1" protect=" ${2:-} " cid row id ref base held tag
     while IFS= read -r cid; do
         [ -n "$cid" ] || continue
         row=$(docker inspect --format '{{.Image}} {{.Config.Image}}' "$cid" 2>/dev/null) || continue
@@ -24179,15 +24648,100 @@ lc_qs_tag_prev() {
         base=${ref%:*}
         [ "$base" != "$ref" ] || base=$ref
         [ -n "$id" ] && [ -n "$base" ] || continue
-        docker tag "$id" "${base}:sigrift-prev-${c12}" >/dev/null 2>&1 || true
+        tag="${base}:sigrift-prev-${c12}"
+        if [ "$protect" != "  " ]; then
+            held=$(docker image inspect --format '{{.Id}}' "$tag" 2>/dev/null) || held=""
+            [ -z "$held" ] || [ "$held" = "$id" ] || case "$protect" in *" $held "*) tag+=-held ;; esac
+        fi
+        docker tag "$id" "$tag" >/dev/null 2>&1 || true
     done < <(docker ps -a -q --filter "label=com.docker.compose.project=${LC_PROJECT}" 2>/dev/null)
 }
 
+# lc_qs_image_ident IMAGE — what IMAGE holds, alike on the overlay2 and the
+# containerd image stores: a hash of its layers' diff ids and its config.
+# Its .Id is not: on a containerd store that is the digest of the manifest
+# list, which BuildKit's provenance attestation changes at every build
+# (fix round). Prints nothing when the image is not there.
+lc_qs_image_ident() {
+    local raw
+    [ -n "$1" ] || return 0
+    raw=$(docker image inspect --format '{{json .RootFS.Layers}} {{json .Config}}' "$1" 2>/dev/null) || return 0
+    [ -n "$raw" ] || return 0
+    printf '%s' "$raw" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+}
+
+# lc_qs_build_inputs — what a build of this checkout reads, as one hash
+# (lc_tool qs-build-inputs: HEAD, its local changes and the untracked files
+# the build context holds; nothing when git cannot tell). Quickstart's
+# builds pass it as SIGRIFT_BUILD_INPUTS, which docker-compose.yml makes
+# each image's label org.sigrift.build-inputs (review fix round: the
+# layers of a rebuild of the same inputs differ once the build cache is
+# gone, its label does not).
+lc_qs_build_inputs() {
+    lc_tool qs-build-inputs --checkout . </dev/null 2>/dev/null || true
+}
+
+# lc_qs_image_label IMAGE — IMAGE's org.sigrift.build-inputs label, or
+# nothing (no such image, an image built without it: v0.1.x, or a
+# `docker compose build` by hand).
+lc_qs_image_label() {
+    local v
+    [ -n "$1" ] || return 0
+    v=$(docker image inspect --format '{{index .Config.Labels "org.sigrift.build-inputs"}}' "$1" 2>/dev/null) || return 0
+    case "$v" in ""|"<no value>") return 0 ;; esac
+    printf '%s' "$v"
+}
+
+# lc_qs_recorded — the host record's git_commit (the commit of this
+# install's last successful run), or nothing; lc_qs_recorded_c12 its first
+# 12 characters, or "unknown".
+lc_qs_recorded() {
+    [ -f "$(lc_state_path)/install.json" ] || return 0
+    lc_tool json-get git_commit <"$(lc_state_path)/install.json" 2>/dev/null || true
+}
+
+lc_qs_recorded_c12() {
+    local c
+    c=$(lc_qs_recorded)
+    if [ -n "$c" ]; then printf '%s' "${c:0:12}"; else printf 'unknown'; fi
+}
+
+# lc_qs_prev_commit — 8.2 (fix round): LC_QS_PREV_COMMIT, the commit the
+# running images came from: the host record's, else, at an install's first
+# guarded run, the one the evidence agrees on (lc_tool qs-commit-evidence:
+# git's reflog names it and the running bridge image's source files are
+# exactly that commit's), else none. LC_QS_PREV_HOW says how it is known,
+# LC_QS_PREV_WHY why none is.
+lc_qs_prev_commit() {
+    local img out bridge
+    LC_QS_PREV_COMMIT=$(lc_qs_recorded)
+    LC_QS_PREV_HOW=recorded
+    LC_QS_PREV_WHY=""
+    LC_QS_PREV_SET=1
+    [ -z "$LC_QS_PREV_COMMIT" ] || return 0
+    LC_QS_PREV_HOW=""
+    bridge=${LC_BRIDGE_CONTAINER:-}
+    [ -n "$bridge" ] || bridge=$(lc_tool project-bridge "$LC_PROJECT" </dev/null 2>/dev/null) || bridge=""
+    img=""
+    [ -z "$bridge" ] || img=$(docker inspect --format '{{.Image}}' "$bridge" 2>/dev/null) || img=""
+    out=$(lc_engine_source | lc_tool qs-commit-evidence --checkout . --image "$img" 2>/dev/null) || out='{}'
+    LC_QS_PREV_COMMIT=$(lc_tool json-get commit <<<"$out" 2>/dev/null) || LC_QS_PREV_COMMIT=""
+    LC_QS_PREV_HOW=$(lc_tool json-get how <<<"$out" 2>/dev/null) || LC_QS_PREV_HOW=""
+    LC_QS_PREV_WHY=$(lc_tool json-get why <<<"$out" 2>/dev/null) || LC_QS_PREV_WHY=""
+    [ -n "$LC_QS_PREV_COMMIT" ] || [ -n "$LC_QS_PREV_WHY" ] || LC_QS_PREV_WHY="the evidence could not be read"
+}
+
 # lc_qs_decide — 8.2 step 3: 0 when this run is a re-run (HEAD is the
-# recorded commit and every built image is the one its container runs),
+# recorded commit and every container runs an image of the same inputs),
 # 1 for a guarded upgrade. LC_QS_IMAGES gets {service: {ref, id, prev_tag}}.
+# "The same inputs": the running image's build-inputs label is this
+# build's (SIGRIFT_BUILD_INPUTS; review fix round: what the images hold
+# changes when a lost build cache rebuilds their layers); an image without
+# the label (v0.1.x's, or one built by hand) holds what its newly built
+# image holds (lc_qs_image_ident). Never the image ids (fix round: a
+# containerd store gives every build a new id).
 lc_qs_decide() {
-    local rec="$1" head="$2" cid row id ref svc built same=1 json="{" c12
+    local rec="$1" head="$2" cid row id ref svc built run same=1 json="{" c12 lab
     c12=${rec:0:12}
     [ -n "$c12" ] || c12=unknown
     while IFS= read -r cid; do
@@ -24196,8 +24750,16 @@ lc_qs_decide() {
         read -r id ref svc <<<"$row"
         [ -n "$svc" ] || svc=${ref##*-}
         svc=${svc%%:*}
-        built=$(lc_image_id "${ref%:*}")
-        [ -z "$built" ] || [ "$built" = "$id" ] || same=0
+        lab=$(lc_qs_image_label "$id")
+        if [ -n "$lab" ] && [ -n "${SIGRIFT_BUILD_INPUTS:-}" ]; then
+            [ "$lab" = "$SIGRIFT_BUILD_INPUTS" ] || same=0
+        else
+            built=$(lc_qs_image_ident "${ref%:*}")
+            if [ -n "$built" ]; then
+                run=$(lc_qs_image_ident "$id")
+                [ "$built" = "$run" ] || same=0
+            fi
+        fi
         json+="$(lc_json_str "$svc"): {\"ref\": $(lc_json_str "${ref%:*}"), \"id\": $(lc_json_str "$id"), \"prev_tag\": $(lc_json_str "sigrift-prev-${c12}")},"
     done < <(docker ps -a -q --filter "label=com.docker.compose.project=${LC_PROJECT}" 2>/dev/null)
     LC_QS_IMAGES="${json%,}}"
@@ -24205,11 +24767,42 @@ lc_qs_decide() {
     [ -n "$rec" ] && [ "$rec" = "$head" ] && [ "$same" = 1 ]
 }
 
+# lc_qs_rb_prog — what rolls this checkout back once it is at a point's
+# commit: the state dir's copy of quickstart.sh when there is one (that
+# commit's own quickstart.sh may have no --rollback: v0.1.x), else
+# scripts/quickstart.sh.
+lc_qs_rb_prog() {
+    if [ -f "$(lc_state_path)/quickstart.sh" ]; then
+        printf 'bash %q' "$(lc_state_path)/quickstart.sh"
+    else
+        printf '%s' "${LC_QS_PROG:-scripts/quickstart.sh}"
+    fi
+}
+
+# lc_qs_keep_copy — 8.3 (fix round): this quickstart.sh kept in the state
+# dir as quickstart.sh (0700), as a release install keeps its installer:
+# after `git checkout <older commit>` the checkout's own quickstart.sh may
+# have no --rollback, and `bash <state>/quickstart.sh --rollback` run in
+# the checkout rolls it back. Not when that copy is what runs.
+lc_qs_keep_copy() {
+    local dst tmp
+    [ -z "${LC_QS_COPY:-}" ] || return 0
+    [ -f "${LC_RUN_SCRIPT:-}" ] || return 0
+    dst="$(lc_state_path)/quickstart.sh"
+    tmp="$(lc_state_path)/.quickstart.sh.tmp.$$"
+    if (umask 077 && cp -- "$LC_RUN_SCRIPT" "$tmp") 2>/dev/null && chmod 0700 "$tmp" \
+            && mv -f -- "$tmp" "$dst"; then
+        return 0
+    fi
+    rm -f -- "$tmp"
+    lc_note "could not keep a copy of quickstart.sh in $(lc_state_path); at an older commit, that commit's own scripts/quickstart.sh has to roll back."
+}
+
 # lc_qs_upgrade_main — 8.2: after quickstart's file writes and its build,
 # before any `up`: a re-run returns 0 (quickstart's own path follows);
 # otherwise the guarded upgrade runs detached and this exits with its code.
 lc_qs_upgrade_main() {
-    local rec head rc=0 done="snapshot" was extra
+    local rec head rc=0 done="snapshot" was extra here
     [ "${LC_HAS_DATA:-0}" = 1 ] || return 0
     head=$(lc_qs_head)
     if [ -z "$head" ]; then
@@ -24217,15 +24810,21 @@ lc_qs_upgrade_main() {
         return 0
     fi
     LC_QS_HEAD=$head
-    rec=""
-    [ ! -f "$(lc_state_path)/install.json" ] || rec=$(lc_tool json-get git_commit <"$(lc_state_path)/install.json") || rec=""
+    [ -n "${LC_QS_PREV_SET:-}" ] || lc_qs_prev_commit
+    rec=$LC_QS_PREV_COMMIT
     if lc_qs_decide "$rec" "$head"; then
         return 0
     fi
     lc_qs_state_init
+    lc_qs_keep_copy
+    here=$(printf %q "$(pwd -P)")
     echo "==> Guarded upgrade of ${LC_PROJECT}: ${rec:0:12}${rec:+ -> }${head:0:12}"
-    if [ -z "$rec" ]; then
-        echo "  NOTE      no commit is recorded for this install yet (its first guarded run): this run cannot be rolled back by --rollback."
+    if [ "${LC_NO_SNAPSHOT:-0}" = 1 ]; then
+        echo "  NOTE      --no-snapshot: no restore point is taken, so --rollback cannot undo this run. Its way back: $(lc_qs_no_rp_way_back "$rec")"
+    elif [ -z "$rec" ]; then
+        echo "  NOTE      no commit is recorded for this install yet (its first guarded run), and the running images could not be matched to one (${LC_QS_PREV_WHY:-no evidence}): this run cannot be rolled back by --rollback alone. Its way back: git -C ${here} checkout <the commit it ran before> && $(lc_qs_rb_prog) --rollback --commit <that commit>"
+    elif [ "${LC_QS_PREV_HOW:-recorded}" != recorded ]; then
+        echo "  NOTE      no commit was recorded for this install yet (its first guarded run): the running images were built from ${rec:0:12} (${LC_QS_PREV_HOW}; the bridge image's source files are that commit's), so --rollback can go back to it: git -C ${here} checkout ${rec:0:12} && $(lc_qs_rb_prog) --rollback"
     fi
     if [ "${LC_NO_SNAPSHOT:-0}" = 0 ]; then
         lc_st space-plan --dir . --project "$LC_PROJECT" --image "$(lc_mv_engine_image)" --kind upgrade \
@@ -24235,10 +24834,11 @@ lc_qs_upgrade_main() {
     was=${LC_WAS_RUNNING:-0}
     extra=$(python3 -I -c 'import json, sys
 print(json.dumps({"images": json.loads(sys.argv[1] or "{}"), "git_commit_from": sys.argv[2] or None,
+                  "git_commit_from_how": sys.argv[7] or None,
                   "git_commit_to": sys.argv[3], "flags": {"exclude": sys.argv[4], "no_snapshot": sys.argv[5] == "1",
                                                           "no_auto_rollback": True},
                   "rp_plan": json.loads(sys.argv[6] or "null")}))' "${LC_QS_IMAGES:-{\}}" "$rec" "$head" \
-        "${LC_EXCLUDE:-}" "${LC_NO_SNAPSHOT:-0}" "${LC_SPACE_JSON:-}")
+        "${LC_EXCLUDE:-}" "${LC_NO_SNAPSHOT:-0}" "${LC_SPACE_JSON:-}" "$([ -n "$rec" ] && printf '%s' "${LC_QS_PREV_HOW:-recorded}")")
     local steps=$LC_QS_UPGRADE_STEPS
     [ "${LC_NO_SNAPSHOT:-0}" = 0 ] || steps=${steps/ restore-point/}
     lc_journal_vars | lc_tool journal-new --dir . --op upgrade --steps "${steps// /,}" --done "$done" \
@@ -24263,8 +24863,38 @@ lc_step_qs_switch() {
 lc_qs_not_rolled_back() {
     local c12
     c12=$(lc_jget git_commit_from | cut -c1-12)
-    echo "Quickstart does not roll back by itself. To go back to ${c12:-the previous commit}: git -C $(printf %q "$(pwd -P)") checkout ${c12:-<commit>} && scripts/quickstart.sh --rollback" >&2
+    if [ -z "$(lc_jget restore_point)" ]; then
+        echo "Quickstart does not roll back by itself, and this upgrade took no restore point (--no-snapshot): $(lc_qs_no_rp_way_back "$(lc_jget git_commit_from)")" >&2
+    elif [ -n "$c12" ]; then
+        echo "Quickstart does not roll back by itself. To go back to ${c12}: $(lc_qs_undo_cmd)" >&2
+    else
+        echo "Quickstart does not roll back by itself. To go back to the commit this install ran before (none is recorded): $(lc_qs_undo_cmd)" >&2
+    fi
     echo "Next: $(lc_here_cmd --status)" >&2
+}
+
+# lc_qs_no_rp_way_back [COMMIT] — the way back from an upgrade that took no
+# restore point (--no-snapshot): the backup, or the commit before (COMMIT;
+# its own quickstart.sh) on the data as the new version leaves it.
+lc_qs_no_rp_way_back() {
+    local c12=${1:0:12}
+    printf 'restore your backup; or, only while the new bridge has not migrated the database (--status shows its schema), git -C %s checkout %s && scripts/quickstart.sh (that commit'"'"'s own, on the data as it is now)' \
+        "$(printf %q "$(pwd -P)")" "${c12:-<the commit it ran before>}"
+}
+
+# lc_qs_undo_cmd — the rollback of this upgrade as the operator types it:
+# the checkout goes to the commit it ran before (the journal's
+# git_commit_from), then the state dir's copy of quickstart.sh rolls back
+# (8.3); without a recorded commit, the operator names it (--commit).
+lc_qs_undo_cmd() {
+    local c12 here
+    c12=$(lc_jget git_commit_from | cut -c1-12)
+    here=$(printf %q "$(pwd -P)")
+    if [ -n "$c12" ]; then
+        printf 'git -C %s checkout %s && %s --rollback' "$here" "$c12" "$(lc_qs_rb_prog)"
+    else
+        printf 'git -C %s checkout <that commit> && %s --rollback --commit <that commit>' "$here" "$(lc_qs_rb_prog)"
+    fi
 }
 
 # lc_qs_rp_args — rp-create's arguments for a source install (G11).
@@ -24279,18 +24909,85 @@ lc_qs_rp_args() {
         vols+=",pki"
     fi
     LC_QS_RP_ARGS+=(--volumes "$vols")
-    commit=$(lc_jget git_commit_from)
+    # The commit of the images the point holds: the upgrade's
+    # git_commit_from; a snapshot's, an export's or an import's qs_commit
+    # (lc_qs_op_extra; review fix round: those points once recorded none).
+    if [ "$(lc_jget op)" = upgrade ]; then
+        commit=$(lc_jget git_commit_from)
+    else
+        commit=$(lc_jget qs_commit)
+    fi
     [ -z "$commit" ] || LC_QS_RP_ARGS+=(--git-commit "$commit")
 }
 
+# lc_qs_op_extra EXTRA — a source install's --snapshot, --export or
+# --import (review fix round, as its upgrade does): EXTRA with qs_commit,
+# the commit the running images came from (lc_qs_prev_commit: the host
+# record's, or at an install's first lifecycle run the evidence's), and
+# images, those images ({service: {ref, id}}; LC_QS_OP_IMAGES when the
+# caller took them before a build). The restore point records both
+# (lc_qs_rp_args, lc_step_prechecks) and holds the images by its own tag
+# (lc_qs_tag_point), so --rollback to it starts them, never the current
+# ones on its data.
+lc_qs_op_extra() {
+    [ -n "${LC_QS_PREV_SET:-}" ] || lc_qs_prev_commit
+    python3 -I -c 'import json, sys
+e = json.loads(sys.argv[1] or "{}")
+e["qs_commit"] = sys.argv[2] or None
+e["qs_commit_how"] = sys.argv[3] or None
+e["images"] = json.loads(sys.argv[4] or "{}")
+print(json.dumps(e))' "$1" "${LC_QS_PREV_COMMIT:-}" "$([ -n "${LC_QS_PREV_COMMIT:-}" ] && printf '%s' "${LC_QS_PREV_HOW:-}")" \
+        "${LC_QS_OP_IMAGES:-$(lc_qs_current_images)}"
+}
+
+# lc_qs_op_hold — before an --import builds this checkout's images (the
+# build moves the compose tags): the images that run now
+# (LC_QS_OP_IMAGES, which the pre-import restore point records) keep a
+# sigrift-prev-<commit> tag, and every listed point's images their own.
+lc_qs_op_hold() {
+    lc_qs_prev_commit
+    LC_QS_OP_IMAGES=$(lc_qs_current_images)
+    lc_qs_hold_points
+    lc_qs_tag_prev "$([ -n "$LC_QS_PREV_COMMIT" ] && printf '%s' "${LC_QS_PREV_COMMIT:0:12}" || printf unknown)"
+}
+
 # lc_qs_rb_token RESOLVE — the rollback's confirmation token (2.3): the
-# point's git_commit[:12].
+# point's git_commit[:12]. A point that records none takes the commit the
+# operator names with --commit (fix round: the first guarded run of an
+# install whose images no evidence matched); a point that records one
+# refuses --commit; a point that names no bridge image is refused.
 lc_qs_rb_token() {
-    local c
+    local c id bimg
+    id=$(lc_tool json-get id <"$1")
+    # A point that names no bridge image (a --snapshot, --export or
+    # --import point taken before the review fix round) cannot be rolled
+    # back: up --no-build would start the images the compose tags name now,
+    # the newer ones, on its older data (review fix round).
+    bimg=$(lc_tool json-get images.bridge.id <"$1" 2>/dev/null) || bimg=""
+    [ -n "$bimg" ] || bimg=$(lc_qs_rp_manifest_get "$1" images.bridge.id)
+    if [ -z "$bimg" ]; then
+        lc_refuse "$(lc_here_cmd --list-snapshots)" \
+            "restore point ${id} records no images of the version it holds (it was taken $(lc_qs_rp_how "$1")), so a rollback to it would start this checkout's current images on its data; --rollback does not use it (choose another point, or restore a backup)."
+    fi
     c=$(lc_tool json-get git_commit <"$1" 2>/dev/null) || c=""
     [ -n "$c" ] || c=$(lc_qs_rp_manifest_get "$1" git_commit)
+    LC_QS_RB_GIVEN=0
+    if [ -n "${LC_QS_RB_COMMIT_ARG:-}" ]; then
+        if [ -n "$c" ]; then
+            lc_refuse "$(lc_qs_rb_prog) --rollback ${id}" \
+                "restore point ${id} records its commit (${c:0:12}); --commit is only for a restore point that records none."
+        fi
+        c=$(git -C . rev-parse --verify -q "${LC_QS_RB_COMMIT_ARG}^{commit}" 2>/dev/null) || c=""
+        if [ -z "$c" ]; then
+            lc_refuse "git -C $(printf %q "$(pwd -P)") log --oneline" \
+                "--commit ${LC_QS_RB_COMMIT_ARG}: this checkout has no such commit."
+        fi
+        LC_QS_RB_GIVEN=1
+    fi
     LC_QS_RB_COMMIT=$c
     LC_QS_RB_TOKEN=${c:0:12}
+    # M-QS-RB-NO-COMMIT before any --confirm is weighed (its token is the commit).
+    [ -n "$c" ] || lc_qs_head_gate "$1"
 }
 
 lc_qs_rp_manifest_get() {
@@ -24300,17 +24997,37 @@ lc_qs_rp_manifest_get() {
     lc_tool json-get "$2" <"${root}/${id}/manifest.json" 2>/dev/null || true
 }
 
+# lc_qs_rp_how RESOLVE — how the point was taken, by its manifest's reason.
+lc_qs_rp_how() {
+    case "$(lc_qs_rp_manifest_get "$1" reason)" in
+        upgrade) printf 'by a guarded upgrade' ;;
+        manual) printf 'by --snapshot' ;;
+        pre-import) printf 'before an --import --replace' ;;
+        export) printf 'by an --export' ;;
+        *) printf 'by an operation of an older quickstart.sh' ;;
+    esac
+}
+
 # lc_qs_head_gate RESOLVE — 8.3: HEAD must be the point's commit and the
 # tracked compose files unmodified (M-QS-RB-HEAD, -NO-COMMIT, -DIRTY).
 lc_qs_head_gate() {
-    local head c12 files=() f dirty=""
+    local head c12 files=() f dirty="" id here given="" why
+    id=$(lc_tool json-get id <"$1")
+    here=$(printf %q "$(pwd -P)")
     if [ -z "${LC_QS_RB_COMMIT:-}" ]; then
-        lc_refuse "scripts/quickstart.sh --list-snapshots" "that restore point does not know the commit its images came from."
+        if [ "$(lc_qs_rp_manifest_get "$1" reason)" = upgrade ]; then
+            why="the install's first guarded run took it, and git's reflog and the running images did not agree on a commit"
+        else
+            why="it was taken $(lc_qs_rp_how "$1") while no commit was recorded for this install, and git's reflog and the running images did not agree on one"
+        fi
+        lc_refuse "git -C ${here} checkout <the commit it ran before> && $(lc_qs_rb_prog) --rollback ${id} --commit <that commit>" \
+            "that restore point does not know the commit its images came from (${why})."
     fi
     c12=${LC_QS_RB_COMMIT:0:12}
+    [ "${LC_QS_RB_GIVEN:-0}" = 0 ] || given=" --commit ${c12}"
     head=$(lc_qs_head)
     if [ "$head" != "$LC_QS_RB_COMMIT" ]; then
-        lc_refuse "git -C $(printf %q "$(pwd -P)") checkout ${c12} && scripts/quickstart.sh --rollback $(lc_tool json-get id <"$1")" \
+        lc_refuse "git -C ${here} checkout ${c12} && $(lc_qs_rb_prog) --rollback ${id}${given}" \
             "the checkout is at ${head:0:12}, the restore point at ${c12}."
     fi
     for f in docker-compose.yml docker-compose.pki.yml docker-compose.staging.yml; do
@@ -24318,59 +25035,360 @@ lc_qs_head_gate() {
     done
     if [ "${#files[@]}" -gt 0 ] && ! git -C . diff --quiet HEAD -- "${files[@]}" 2>/dev/null; then
         dirty="${files[*]}"
-        lc_refuse "git -C $(printf %q "$(pwd -P)") stash" "${dirty} differ from commit ${c12}."
+        lc_refuse "git -C ${here} stash" "${dirty} differ from commit ${c12}."
     fi
 }
 
-# lc_qs_rb_images RESOLVE — 8.3 parent step 6: each kept image present, or
-# rebuilt from the checkout (HEAD is the point's commit) before any change.
+# lc_qs_current_images — {service: {ref, id}} of the images this project's
+# containers run now (the undo of a rollback starts them again).
+lc_qs_current_images() {
+    local cid row id ref svc json="{"
+    while IFS= read -r cid; do
+        [ -n "$cid" ] || continue
+        row=$(docker inspect --format '{{.Image}} {{.Config.Image}} {{index .Config.Labels "com.docker.compose.service"}}' "$cid" 2>/dev/null) || continue
+        read -r id ref svc <<<"$row"
+        [ -n "$id" ] && [ -n "$ref" ] && [ -n "$svc" ] || continue
+        json+="$(lc_json_str "$svc"): {\"ref\": $(lc_json_str "${ref%:*}"), \"id\": $(lc_json_str "$id")},"
+    done < <(docker ps -a -q --filter "label=com.docker.compose.project=${LC_PROJECT}" 2>/dev/null)
+    if [ "$json" = "{" ]; then printf '{}'; else printf '%s}' "${json%,}"; fi
+}
+
+# lc_qs_rb_images RESOLVE — 8.3 parent step 6, which changes nothing: per
+# service of the point's images, "present" (its id is here, or the point's
+# own tag sigrift-rp-<id> names an image: one an earlier attempt rebuilt,
+# taken instead of another build) or "rebuild" (built from the checkout,
+# which the HEAD gate made the point's commit, once the rollback is
+# confirmed: lc_qs_rb_images_apply; review fix round). A rebuild needs the
+# build inputs as HEAD has them (no local change, no untracked file:
+# lc_tool qs-build-inputs --changed), so what it builds is that commit's.
+# LC_ST_JSON says per service "present" or "rebuild"; LC_QS_RB_TODO lists
+# "<service> <ref>" to rebuild, LC_QS_RB_KEPT "<service> <id>" to take
+# from the point's tag.
 lc_qs_rb_images() {
-    local svc id
-    while read -r svc id; do
+    local resf="$1" svc ref id c12 tag kid ch state="{"
+    c12=${LC_QS_RB_COMMIT:0:12}
+    tag=$(lc_qs_rp_tag "$(lc_tool json-get id <"$resf")")
+    LC_QS_RB_TODO=()
+    LC_QS_RB_KEPT=()
+    while read -r svc ref id; do
         [ -n "$svc" ] || continue
-        if [ -z "$(docker image inspect --format '{{.Id}}' "$id" 2>/dev/null)" ]; then
-            [ "${LC_DRY_RUN:-0}" = 0 ] || continue
-            if ! docker compose build "$svc" >/dev/null; then
-                lc_refuse "docker compose build" "the images of ${LC_QS_RB_COMMIT:0:12} are gone and building them failed."
-            fi
-            lc_note "rebuilt ${svc} from ${LC_QS_RB_COMMIT:0:12}: its kept image was gone"
+        if [ -n "$(docker image inspect --format '{{.Id}}' "$id" 2>/dev/null)" ]; then
+            state+="$(lc_json_str "$svc"): \"present\","
+            continue
         fi
+        kid=""
+        [ "$ref" = - ] || kid=$(docker image inspect --format '{{.Id}}' "${ref}:${tag}" 2>/dev/null) || kid=""
+        if [ -n "$kid" ]; then
+            LC_QS_RB_KEPT+=("${svc} ${kid}")
+            state+="$(lc_json_str "$svc"): \"present\","
+            continue
+        fi
+        if [ "$ref" = - ] && [ "${LC_DRY_RUN:-0}" != 1 ]; then
+            lc_refuse "$(lc_here_cmd --list-snapshots)" "the image of ${svc} of ${c12} is gone, and the restore point does not name its compose image."
+        fi
+        state+="$(lc_json_str "$svc"): \"rebuild\","
+        LC_QS_RB_TODO+=("${svc} ${ref}")
     done < <(python3 -I -c 'import json, sys
 for s, x in sorted((json.load(open(sys.argv[1])).get("images") or {}).items()):
     if isinstance(x, dict) and x.get("id"):
-        print(s, x["id"])' "$1" 2>/dev/null)
+        print(s, x.get("ref") or "-", x["id"])' "$resf" 2>/dev/null)
+    if [ "${#LC_QS_RB_TODO[@]}" -gt 0 ]; then
+        ch=$(lc_tool qs-build-inputs --checkout . --changed </dev/null 2>/dev/null) || ch="git status failed"
+        if [ -n "$ch" ]; then
+            lc_refuse "git -C $(printf %q "$(pwd -P)") stash -u" \
+                "the images of ${c12} are gone, and this checkout's build inputs differ from commit ${c12} (${ch}), so a rebuild would not be ${c12}'s images: stash or commit the changes, then roll back again."
+        fi
+    fi
+    if [ "$state" = "{" ]; then LC_ST_JSON='{}'; else LC_ST_JSON="${state%,}}"; fi
+}
+
+# lc_qs_rb_images_apply RESOLVE [TAKE] — after the confirmation, before the
+# journal (review fix round: nothing is built for a run that is refused).
+# The images that run now are held by their sigrift-prev-<commit> tag
+# first (the recorded commit's; TAKE "takeover": the interrupted upgrade's
+# target, whose images run while the record still names the commit before
+# it), never moving a tag that names one of the point's own images, and
+# every listed point's images by its own tag (lc_qs_hold_points): a build,
+# and the child's re-tag, move the compose tags, and on a containerd image
+# store an image that no name holds is gone (the engine runs in the
+# current bridge image; --abort starts these again). Then the images of
+# LC_QS_RB_KEPT replace the gone ids, and each of LC_QS_RB_TODO is built
+# from the checkout and kept by the point's tag. Every compose tag (a
+# build of one service may build another's image too) is held while the
+# builds run and names what it named before afterwards, so a refusal
+# from here on has changed nothing (an image a build made stays, under the
+# point's tag: the next attempt takes it). RESOLVE's images get the new
+# ids (the journal's rp_images: the child tags them, and runs the restore
+# point's engine ops in them).
+lc_qs_rb_images_apply() {
+    local resf="$1" svc ref c12 tag new line failed="" fix="{" run12 ids inputs tags=()
+    c12=${LC_QS_RB_COMMIT:0:12}
+    tag=$(lc_qs_rp_tag "$(lc_tool json-get id <"$resf")")
+    LC_QS_CURRENT_IMAGES=$(lc_qs_current_images)
+    run12=$(lc_qs_recorded_c12)
+    if [ "${2:-}" = takeover ]; then
+        run12=$(lc_jget git_commit_to | cut -c1-12)
+        [ -n "$run12" ] || run12=unknown
+    fi
+    ids=$(python3 -I -c 'import json, sys
+print(" ".join(x["id"] for x in (json.load(open(sys.argv[1])).get("images") or {}).values()
+               if isinstance(x, dict) and x.get("id")))' "$resf" 2>/dev/null) || ids=""
+    lc_qs_hold_points
+    lc_qs_tag_prev "$run12" "${ids:-none}"
+    for line in ${LC_QS_RB_KEPT[@]+"${LC_QS_RB_KEPT[@]}"}; do
+        fix+="$(lc_json_str "${line%% *}"): {\"id\": $(lc_json_str "${line#* }"), \"rebuilt\": false},"
+    done
+    if [ "${#LC_QS_RB_TODO[@]}" -gt 0 ]; then
+        while IFS= read -r ref; do
+            [ -z "$ref" ] || tags+=("$ref")
+        done < <(python3 -I -c 'import json, sys
+refs = set()
+for m in (json.load(open(sys.argv[1])).get("images") or {}, json.loads(sys.argv[2] or "{}")):
+    refs.update(x["ref"] for x in m.values() if isinstance(x, dict) and x.get("ref"))
+print("\n".join(sorted(refs)))' "$resf" "${LC_QS_CURRENT_IMAGES:-{\}}" 2>/dev/null)
+        lc_qs_hold_tags "${tags[@]}"
+        inputs=$(lc_qs_build_inputs)
+        for line in "${LC_QS_RB_TODO[@]}"; do
+            svc=${line%% *}
+            ref=${line#* }
+            new=""
+            if SIGRIFT_BUILD_INPUTS=$inputs docker compose build "$svc" >/dev/null </dev/null; then
+                new=$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || new=""
+            fi
+            if [ -z "$new" ] || ! docker tag "$new" "${ref}:${tag}" >/dev/null 2>&1; then
+                failed=$svc
+                break
+            fi
+            lc_note "rebuilt ${svc} from ${c12}: its kept image was gone"
+            fix+="$(lc_json_str "$svc"): {\"id\": $(lc_json_str "$new"), \"rebuilt\": true},"
+        done
+        # The compose tags name what they named before the builds.
+        lc_qs_release_tags
+        if [ -n "$failed" ]; then
+            lc_refuse "$(lc_in_here docker compose build "$failed")" \
+                "the images of ${c12} are gone, and building ${failed} from this checkout failed; nothing was changed."
+        fi
+    fi
+    [ "$fix" != "{" ] || return 0
+    python3 -I -c 'import json, os, sys
+path, new, tag = sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+res = json.load(open(path))
+for s, v in new.items():
+    res["images"][s].update(id=v["id"], rebuilt=v["rebuilt"], prev_tag=tag)
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(res, f)
+os.replace(tmp, path)' "$resf" "${fix%,}}" "$tag"
+}
+
+# lc_qs_hold_tags TAG... — each TAG that names an image now is held by a
+# second name, <repository>:sigrift-rb-keep-<n>, while a build may move it
+# (on a containerd image store, the image a moved tag named is gone unless
+# another name holds it). LC_QS_HELD lists "TAG HOLD" (HOLD "-" for a TAG
+# that named nothing); lc_qs_release_tags undoes it.
+lc_qs_hold_tags() {
+    local t n=0 hold
+    LC_QS_HELD=()
+    for t in "$@"; do
+        hold=-
+        if [ -n "$(docker image inspect --format '{{.Id}}' "$t" 2>/dev/null)" ]; then
+            n=$((n + 1))
+            hold="${t%%:*}:sigrift-rb-keep-${n}"
+            docker tag "$t" "$hold" >/dev/null 2>&1 || hold=-
+        fi
+        LC_QS_HELD+=("$t $hold")
+    done
+}
+
+# lc_qs_release_tags — after the builds: each held tag names what it named
+# before again (a tag that named nothing is removed); the holds go.
+lc_qs_release_tags() {
+    local line t hold
+    for line in ${LC_QS_HELD[@]+"${LC_QS_HELD[@]}"}; do
+        t=${line%% *}
+        hold=${line#* }
+        if [ "$hold" != - ]; then
+            docker tag "$hold" "$t" >/dev/null 2>&1 || true
+            docker rmi "$hold" >/dev/null 2>&1 || true
+        else
+            docker rmi "$t" >/dev/null 2>&1 || true
+        fi
+    done
+    LC_QS_HELD=()
+}
+
+# lc_qs_rp_tag ID — the tag that holds restore point ID's images (review
+# fix round): sigrift-rp-<ID>, or sigrift-rp-<hash of ID> when ID is not a
+# valid tag.
+lc_qs_rp_tag() {
+    if [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,116}$ ]]; then
+        printf 'sigrift-rp-%s' "$1"
+    else
+        printf 'sigrift-rp-%s' "$(printf '%s' "$1" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:32])')"
+    fi
+}
+
+# lc_qs_point_rows — per full restore point rp-list lists, "P <id>
+# <commit or ->", and per image its manifest names "I <id> <service> <ref>
+# <image id>"; 1 when the listing cannot be read (rp-list's result file:
+# fix round, its result once went to /dev/null, where it cannot be
+# written).
+lc_qs_point_rows() {
+    local f rc=0
+    f=$(mktemp "$(lc_state_path)/logs/.rp-list.XXXXXX" 2>/dev/null) || return 1
+    lc_rp_list_into "$f"
+    python3 -I -c 'import json, os, sys
+try:
+    rps = json.load(open(sys.argv[1]))["restore_points"]
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+for p in rps:
+    if not isinstance(p, dict) or p.get("kind") != "full" or not p.get("id"):
+        continue
+    print("P %s %s" % (p["id"], p.get("git_commit") or "-"))
+    try:
+        m = json.load(open(os.path.join(p.get("root") or "", p["id"], "manifest.json")))
+    except (OSError, ValueError):
+        m = {}
+    for s, x in sorted((m.get("images") or {}).items() if isinstance(m.get("images"), dict) else ()):
+        if isinstance(x, dict) and x.get("id") and x.get("ref"):
+            print("I %s %s %s %s" % (p["id"], s, x["ref"], x["id"]))' "$f" || rc=1
+    rm -f -- "$f"
+    return "$rc"
+}
+
+# lc_qs_hold_points — every image a listed full restore point names that
+# is still here carries that point's own tag, <ref>:sigrift-rp-<id>
+# (review fix round): one tag per point, which no other point, build or
+# re-tag moves, holds it on a containerd image store (one
+# sigrift-prev-<commit> tag cannot hold the images of two points of the
+# same commit); a point taken before these tags gets its own here.
+lc_qs_hold_points() {
+    local rows k pid svc ref id
+    rows=$(lc_qs_point_rows) || return 0
+    while read -r k pid svc ref id; do
+        [ "$k" = I ] || continue
+        docker tag "$id" "${ref}:$(lc_qs_rp_tag "$pid")" >/dev/null 2>&1 || true
+    done <<<"$rows"
+}
+
+# lc_qs_tag_point ID — restore-point step of a source install: the images
+# the new point ID records (the journal's rp_images) get its own tag.
+lc_qs_tag_point() {
+    local tag svc ref id gone=""
+    tag=$(lc_qs_rp_tag "$1")
+    while read -r svc ref id; do
+        [ -n "$id" ] || continue
+        docker tag "$id" "${ref}:${tag}" >/dev/null 2>&1 || gone+="${gone:+, }${svc}"
+    done < <(lc_tool journal-get . rp_images </dev/null | python3 -I -c 'import json, sys
+try:
+    m = json.loads(sys.stdin.read() or "{}") or {}
+except ValueError:
+    m = {}
+for s, x in sorted(m.items() if isinstance(m, dict) else ()):
+    if isinstance(x, dict) and x.get("id") and x.get("ref"):
+        print(s, x["ref"], x["id"])' 2>/dev/null)
+    [ -z "$gone" ] || lc_note "the ${gone} image of restore point ${1} is gone already; --rollback to it rebuilds it from its commit."
+}
+
+# lc_qs_rb_extra EXTRA — the rollback journal's extra with quickstart's
+# own: the images that run now (qs_current_images, for --abort) and the
+# commit it goes to (rb_git_commit, for the host record).
+lc_qs_rb_extra() {
+    python3 -I -c 'import json, sys
+e = json.loads(sys.argv[1])
+e["qs_current_images"] = json.loads(sys.argv[2] or "{}")
+e["rb_git_commit"] = sys.argv[3] or None
+e["rb_commit_given"] = sys.argv[4] == "1"
+print(json.dumps(e))' "$1" "${LC_QS_CURRENT_IMAGES:-{\}}" "${LC_QS_RB_COMMIT:-}" "${LC_QS_RB_GIVEN:-0}"
 }
 
 # lc_qs_retag_images — rb-qs-images: `docker tag <id> <ref>` per service of
-# the point (a rebuilt one is already tagged).
+# the journal's rp_images (the point's images, with the ids of the ones the
+# parent rebuilt), else from the point's own tag, else its kept tag. Nothing is built here: the
+# compose file is the hold stub (drill 2026-11-29: "no such service").
 lc_qs_retag_images() {
+    local svc ref id tag bad="" own
+    own=$(lc_qs_rp_tag "$(lc_jget restore_point)")
+    while read -r svc ref id tag; do
+        [ -n "$id" ] || continue
+        docker tag "$id" "$ref" >/dev/null 2>&1 && continue
+        docker tag "${ref}:${own}" "$ref" >/dev/null 2>&1 && continue
+        [ "$tag" != - ] && docker tag "${ref}:${tag}" "$ref" >/dev/null 2>&1 && continue
+        bad+="${bad:+, }${svc}"
+    done < <(lc_tool journal-get . rp_images </dev/null | python3 -I -c 'import json, sys
+try:
+    m = json.loads(sys.stdin.read() or "{}") or {}
+except ValueError:
+    m = {}
+for s, x in sorted(m.items()):
+    if isinstance(x, dict) and x.get("id") and x.get("ref"):
+        print(s, x["ref"], x["id"], x.get("prev_tag") or "-")' 2>/dev/null)
+    if [ -n "$bad" ]; then
+        echo "Error: the restore point's image of ${bad} is gone (it was there when the rollback began): tag it back, then resume, or undo the rollback." >&2
+        echo "Next: $(lc_here_cmd --resume) (or $(lc_here_cmd --abort))" >&2
+        exit "$LC_EXIT_FAILED"
+    fi
+}
+
+# lc_qs_retag_current — ab-start of a quickstart rollback: the compose tags
+# name the images that ran before the rollback again (qs_current_images;
+# the parent held them by tag).
+lc_qs_retag_current() {
     local svc ref id
     while read -r svc ref id; do
         [ -n "$id" ] || continue
-        docker tag "$id" "$ref" >/dev/null 2>&1 || docker compose build "$svc" >/dev/null
-    done < <(python3 -I -c 'import json, sys
-m = json.load(open(sys.argv[1]))
-for s, x in sorted((m.get("images") or {}).items()):
+        docker tag "$id" "$ref" >/dev/null 2>&1 || \
+            echo "WARNING: the ${svc} image that ran before the rollback (${id#sha256:}) is gone; $(lc_in_here docker compose build "$svc") builds it again." >&2
+    done < <(lc_tool journal-get . qs_current_images </dev/null | python3 -I -c 'import json, sys
+try:
+    m = json.loads(sys.stdin.read() or "{}") or {}
+except ValueError:
+    m = {}
+for s, x in sorted(m.items()):
     if isinstance(x, dict) and x.get("id") and x.get("ref"):
-        print(s, x["ref"], x["id"])' "$(lc_rb_manifest_path)" 2>/dev/null)
+        print(s, x["ref"], x["id"])' 2>/dev/null)
 }
 
-# lc_qs_prune_prev — record (8.2): prev tags of commits no COMPLETE full
-# point of this install names are untagged.
+# lc_qs_rb_record_args — rb-record: the host record's git_commit becomes
+# the commit rolled back to (merged into LC_MV_RB_ARGS' --record-extra).
+lc_qs_rb_record_args() {
+    local c i=0
+    c=$(lc_jget rb_git_commit)
+    [ -n "$c" ] || c=$(lc_tool json-get git_commit <"$(lc_rb_manifest_path)" 2>/dev/null) || c=""
+    [ -n "$c" ] || return 0
+    while [ "$i" -lt "${#LC_MV_RB_ARGS[@]}" ]; do
+        if [ "${LC_MV_RB_ARGS[$i]}" = --record-extra ]; then
+            LC_MV_RB_ARGS[i + 1]=$(python3 -I -c 'import json, sys
+e = json.loads(sys.argv[1] or "{}"); e["git_commit"] = sys.argv[2]; print(json.dumps(e))' \
+                "${LC_MV_RB_ARGS[i + 1]}" "$c")
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    LC_MV_RB_ARGS+=(--record-extra "{\"git_commit\": $(lc_json_str "$c")}")
+}
+
+# lc_qs_prune_prev — record (8.2): the tags that no restore point of this
+# install still needs are untagged. Each listed full point keeps its own
+# sigrift-rp-<id> (review fix round: what holds its images) and
+# sigrift-prev-<its commit> (sigrift-prev-unknown for one that records
+# none); the sigrift-rp-, sigrift-prev- and sigrift-rb-keep- tags of
+# anything else go (a point retention removed, a hold an interrupted
+# rollback left). A listing that cannot be read removes nothing.
 lc_qs_prune_prev() {
-    local keep tag
-    keep=$(LC_FACTS_JSON='{}' lc_state_tool rp-list --dir . --json --result /dev/null </dev/null 2>/dev/null | python3 -I -c 'import json, sys
-try:
-    rps = json.loads(sys.stdin.read() or "{}").get("restore_points") or []
-except ValueError:
-    rps = []
-print(" ".join(sorted(set("sigrift-prev-" + (p.get("git_commit") or "")[:12] for p in rps
-                         if p.get("kind") == "full" and p.get("complete") and p.get("git_commit")))))') || keep=""
+    local rows keep=" " k pid c tag
+    rows=$(lc_qs_point_rows) || return 0
+    while read -r k pid c _; do
+        [ "$k" = P ] || continue
+        keep+="$(lc_qs_rp_tag "$pid") "
+        if [ "$c" = - ]; then keep+="sigrift-prev-unknown "; else keep+="sigrift-prev-${c:0:12} "; fi
+    done <<<"$rows"
     while IFS= read -r tag; do
         [ -n "$tag" ] || continue
-        case " $keep " in *" ${tag##*:} "*) continue ;; esac
+        case "$keep" in *" ${tag##*:} "*) continue ;; esac
         docker rmi "$tag" >/dev/null 2>&1 || true
-    done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep "^${LC_PROJECT}-[a-z-]*:sigrift-prev-" || true)
+    done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E "^${LC_PROJECT}-[a-z-]*:sigrift-(prev|rb-keep|rp)-" || true)
 }
 
 # lc_mv_rb_identity_args — rb-record of a rollback to a pre-import point

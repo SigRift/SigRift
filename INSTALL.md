@@ -1198,6 +1198,46 @@ Back up `data/detections.db` before upgrading a production install.
 A release install (one made with `install-release.sh`) upgrades with the
 new release's installer instead: see the next section.
 
+### Rolling back a source install
+
+A quickstart checkout with data takes a full restore point before each
+upgrade (`git pull` or `git checkout`, then `scripts/quickstart.sh`), and
+keeps a copy of the `quickstart.sh` that took it in its state directory.
+To go back, check out the restore point's commit and run that copy in the
+checkout (QUICKSTART.md, "Rolling back a source install"):
+
+```bash
+scripts/quickstart.sh --list-snapshots          # each full point and its commit
+git checkout <commit>
+bash ~/.local/state/sigrift/<project>/quickstart.sh --rollback --confirm <its first 12 characters>
+```
+
+- **Upgraded from v0.1.0**: v0.1.0 recorded no commit, so the first run of
+  a newer `quickstart.sh` takes it from git's reflog when the running
+  bridge image's source files are that commit's (and no other commit
+  there with those sources has other build inputs), and says so. v0.1.0's
+  own `scripts/quickstart.sh` has no `--rollback`: after
+  `git checkout v0.1.0`, the copy in the state directory rolls back, and
+  runs `--status` and `--rollback --finish` afterwards.
+- **No commit recorded** (the upgrade said "could not be matched to
+  one"): add `--commit <the commit it ran before>` to `--rollback`.
+- **Later versions**: at a commit of v0.2.0 or later,
+  `scripts/quickstart.sh --rollback` works as well.
+- **A `--snapshot` point** records its commit and images too: roll back
+  to it by its ID (`--rollback <ID>`). One an older `quickstart.sh` took
+  records neither, and `--rollback` refuses it (it would start the current
+  images on its older data).
+- **Kept images pruned**: the rollback rebuilds them from the checkout
+  once confirmed; stash local changes under the build inputs first
+  (`git stash -u`), or it refuses.
+- **No restore point** (an upgrade run with `--no-snapshot`, which says
+  so): no rollback; restore your backup, or check out the old commit and
+  run its own `scripts/quickstart.sh` while the newer version has not
+  migrated the database.
+
+The refusals and what to do: TROUBLESHOOTING.md, "A source install's
+rollback refuses".
+
 ### Upgrading a release install
 
 Download and check the new release as in

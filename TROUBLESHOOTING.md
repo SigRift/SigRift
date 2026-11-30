@@ -487,6 +487,35 @@ up`) by hand: either would start a container on half-restored data.
 
 ---
 
+## A source install's rollback refuses
+
+`scripts/quickstart.sh --rollback` (or the copy a guarded upgrade keeps in
+the state directory, `bash ~/.local/state/sigrift/<project>/quickstart.sh`)
+checks the checkout before anything changes. Each refusal ends with
+`Nothing was changed.`:
+
+| It says | What to do |
+|---|---|
+| `the checkout is at <A>, the restore point at <B>` | `git checkout <B>` (its `Next:` line has the command), then the same `--rollback` again |
+| `docker-compose.yml ... differ from commit <B>` | `git stash` the local change to the tracked compose files, then roll back |
+| `that restore point does not know the commit its images came from` | the upgrade (or `--snapshot`) that took it ran while no commit was recorded for the install, and nothing proved which commit ran before (v0.1.x built from a modified checkout; another commit of git's reflog with the same bridge sources but other build inputs; a reflog that does not reach back to it). Check out the commit it ran before and add `--commit <that commit>` |
+| `restore point <ID> records no images of the version it holds` | an older `quickstart.sh` took it (`--snapshot`, or before an import) without recording its images, so a rollback would start the current images on its older data: `--rollback` does not use it. Choose another point (`--list-snapshots`) or restore your backup |
+| `restore point <ID> records its commit (<B>); --commit is only for a restore point that records none` | leave `--commit` out |
+| `usage: scripts/quickstart.sh [--dashboard-only ...` (exit 2) right after `git checkout` of an old commit | that commit's quickstart.sh has no `--rollback` (v0.1.x): run the copy in the state directory instead |
+| `this copy of quickstart.sh acts on the checkout whose .sigrift-state names ...` | run the copy in its checkout (`cd` there first); it runs only `--rollback`, `--rollback --finish`, `--status`, `--resume`, `--abort` and `--list-snapshots` |
+| `the images of <B> are gone, and this checkout's build inputs differ from commit <B> (...)` | the kept images were pruned, and a rebuild from a checkout with local changes or untracked files under `src/` (or the compose files) would not be `<B>`'s images: `git stash -u`, roll back, then `git stash pop` |
+| `the images of <B> are gone, and building <service> from this checkout failed; nothing was changed` | the kept images were pruned and the rebuild failed (no network for the base images, a full disk): fix that and roll back again; the compose tags still name the images that run |
+
+One stop comes after the data was swapped (exit 4, `--status` says the
+rollback stopped at step `rb-qs-images`): `the restore point's image of
+<service> is gone (it was there when the rollback began)`. Something
+removed the image while the rollback ran: tag it back
+(`docker tag <its id> <project>-<service>`) and `--resume`, or `--abort`,
+which puts the data of before the rollback back and starts the images
+that ran then.
+
+---
+
 ## A rollback cannot read keys.json, the registry or webhooks.json
 
 To keep the revocations made since the restore point (revoked API keys and
@@ -523,7 +552,8 @@ the plan showed.
 `.sigrift-replaced-<id>/` holds the data a rollback replaced (the version
 before it, or the failed upgrade's), kept so you can still get it back by
 hand. It doubles that disk use until `bash install-release.sh --rollback
---finish` or the next upgrade that succeeds removes it; the bridge's
+--finish` (`scripts/quickstart.sh --rollback --finish` in a source checkout)
+or the next upgrade that succeeds removes it; the bridge's
 disk-usage warning may count it meanwhile. `.sigrift-restore-<id>/` is a
 restore point being staged by a rollback; a leftover one belongs to an
 interrupted rollback (`--status`). An upgrade or rollback refuses while a

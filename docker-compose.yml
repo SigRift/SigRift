@@ -3,6 +3,11 @@ services:
     build:
       context: .
       dockerfile: src/sigrift/bridge/Dockerfile
+      # scripts/quickstart.sh sets SIGRIFT_BUILD_INPUTS to a hash of what
+      # the build reads from the checkout; a re-run whose inputs are the
+      # running images' is not an upgrade, whatever the build cache held.
+      labels:
+        org.sigrift.build-inputs: "${SIGRIFT_BUILD_INPUTS:-}"
     expose:
       - "8001"
     # Only on the `backend` network, which only the gateway shares: no
@@ -96,6 +101,8 @@ services:
     build:
       context: .
       dockerfile: src/gateway/Dockerfile
+      labels:
+        org.sigrift.build-inputs: "${SIGRIFT_BUILD_INPUTS:-}"
     # Published on the host's loopback interface only, unless the
     # operator opts in to LAN exposure with SIGRIFT_BIND=0.0.0.0 (every
     # interface) in .env. The host-network scanners (wifi-scan, bt-scan)
@@ -173,6 +180,8 @@ services:
     build:
       context: .
       dockerfile: src/sigrift/edge/Dockerfile
+      labels:
+        org.sigrift.build-inputs: "${SIGRIFT_BUILD_INPUTS:-}"
     environment:
       # Gateway terminates TLS on 8444 (UC_TLS_CERT/UC_TLS_KEY). The
       # edge agents (edge, scan, wifi-scan, bt-scan) VERIFY that cert:
@@ -206,6 +215,8 @@ services:
     build:
       context: .
       dockerfile: src/sigrift/edge/Dockerfile
+      labels:
+        org.sigrift.build-inputs: "${SIGRIFT_BUILD_INPUTS:-}"
     entrypoint: []
     command: ["python3", "-m", "sigrift.edge.rtl_tcp_supervisor"]
     expose:
@@ -242,6 +253,8 @@ services:
     build:
       context: .
       dockerfile: src/sigrift/edge/Dockerfile
+      labels:
+        org.sigrift.build-inputs: "${SIGRIFT_BUILD_INPUTS:-}"
     entrypoint: []
     command: ["python3", "-m", "sigrift.edge.rf_scan"]
     environment:
@@ -304,6 +317,8 @@ services:
     build:
       context: .
       dockerfile: src/sigrift/edge/Dockerfile
+      labels:
+        org.sigrift.build-inputs: "${SIGRIFT_BUILD_INPUTS:-}"
     entrypoint: []
     command: ["python3", "/app/src/sigrift/edge/wifi_scan.py"]
     network_mode: host
@@ -361,6 +376,8 @@ services:
     build:
       context: .
       dockerfile: src/sigrift/edge/Dockerfile
+      labels:
+        org.sigrift.build-inputs: "${SIGRIFT_BUILD_INPUTS:-}"
     entrypoint: []
     command: ["python3", "-m", "sigrift.lib.bt_scanner"]
     network_mode: host
