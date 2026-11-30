@@ -516,6 +516,86 @@ that ran then.
 
 ---
 
+## After `--abort` of a source install's rollback
+
+`--abort` of a quickstart rollback starts the images that ran before it
+(the newer commit's) while the checkout is still at the commit you rolled
+back to. It starts them with the newer commit's compose files, which the
+rollback kept in `<state>/logs/rollback-<id>/compose-from/` when it began
+(the older commit's `docker-compose.yml` may not pass on what the newer
+images need, such as `BRIDGE_KEYSTORE_KEY`), and ends with:
+
+```text
+    <newer> runs with its own compose files, but the checkout is still at <older> ...
+Next: git -C <checkout> checkout <newer>
+```
+
+Run that `git checkout` before you run `quickstart.sh` there again: the
+older commit's `scripts/quickstart.sh` (v0.1.0's has no guard) would
+build and start the older images on the newer data. Only another
+`--rollback` to the older commit runs from where the checkout is.
+
+`--status` shows the same `git -C <checkout> checkout <newer>` on its
+`next` line until the checkout is there. When the rollback had stopped
+before it stopped the stack (it failed while it staged the restore
+point), `--abort` says `The rollback stopped before it stopped the stack,
+so the containers of <newer> are as they were` and gives the same advice.
+
+When it says `<newer> runs, but with the compose files of <older> ...
+(its own could not be kept)`, git could not give the newer commit's
+compose files when the rollback began. Then `/api/health` may report
+`"crypto_key_persistence": "disabled"` and imported protocol decryption
+keys `not_loaded` (Admin -> Crypto Keys) until the newer images start with
+their own files: `cd <checkout> && git checkout <newer> &&
+scripts/quickstart.sh` (its `Next:` line), a re-run that starts them as
+they are. When it says `<newer> did not start again (see the WARNING
+above)`, fix what the `WARNING` and `docker compose logs` show, then run
+that same command. When the rollback took an interrupted upgrade over,
+the command ends in `scripts/quickstart.sh --resume`: the upgrade's
+journal is back, and `--resume` goes on with it.
+
+A rollback refused after the stack stopped (`the staged copy of restore
+point ... changed while <newer> kept serving`) starts the newer images
+again the same way and prints the same `git checkout` advice; a new
+`--rollback` needs the checkout where it is. When that start fails, the
+run says `This rollback was refused before it changed anything (...)` and
+its `Then:` line is the `cd <checkout> && git checkout <newer> &&
+scripts/quickstart.sh` command, not a `docker compose up -d` in the older
+checkout.
+
+`--resume` of an upgrade or a rollback refuses while the checkout is at
+another commit than the one whose images its next steps start (`... goes
+on with the images of <commit> and the checkout's compose files, but the
+checkout is at <other>`): run its `Next:` line, which checks that commit
+out and resumes there.
+
+---
+
+## quickstart.sh: "startup verification failed" with two-factor sign-in
+
+The closing check of `scripts/quickstart.sh` logs in with the admin
+password from `.env`. When the admin account has two-factor sign-in
+(TOTP), the password step answers with a two-factor challenge and no
+session, and the check has no code to give. Since the source-path fixes it
+counts that challenge (for that account) as a working login and prints:
+
+```text
+    OK   POST /api/auth/login (password accepted; the account asks for its second factor)
+    OK   /api/auth/me refuses a request without a session (401)
+    OK   bridge /api/ready (its database)
+    NOTE the admin account signs in with a second factor, so the checks that need a session ... were not run
+```
+
+An older `quickstart.sh` failed `/api/auth/me` and `/api/detections/recent`
+there and exited 1 although the stack was fine. A `FAIL` now means what it
+says: `POST /api/auth/login` (a wrong password in `.env`, or a challenge for
+another account), `/api/auth/me refuses ...` (the gateway answered a
+request without a session with something other than 401), or
+`bridge /api/ready` (the bridge's database does not answer:
+`docker compose logs --tail=60 bridge`).
+
+---
+
 ## A rollback cannot read keys.json, the registry or webhooks.json
 
 To keep the revocations made since the restore point (revoked API keys and

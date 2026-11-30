@@ -316,7 +316,30 @@ same one); keep it in the same backup class as your secrets.
   the checkout's build inputs have local changes or untracked files
   (`git stash -u` first), since it would not build that commit's images.
   It asks for the commit's first 12 characters (`--confirm`). `--abort` of
-  an unfinished rollback starts the images of before it again.
+  an unfinished rollback starts the images of before it again (see
+  "Undoing a rollback" below).
+- A source install's version is its commit: restore points are named
+  `<time>-<commit>-files` and `<time>-<commit>-full` after the commit that
+  ran when they were taken, and `--list-snapshots`, `--status` and the
+  history in `<state>/install.json` show each commit by its first 12
+  characters (points an older `quickstart.sh` took say `unknown` or `main`
+  there). Where a release tag names the commit, `--status` and
+  `--list-snapshots` show it too, as in `c8402371ba68 (v0.1.0)`, by the
+  checkout's tags when they run. When the checkout is not at the commit
+  that runs, `--status` says what to do: check that commit out again, or
+  move the install with `scripts/quickstart.sh` (to a newer commit) or
+  `--rollback` (to an older one). A re-run takes a files-only point only when `.env`,
+  `docker-compose.yml`, the override, `tls/` or the scanner files changed
+  since the newest one; the 10 newest files-only points are kept (and the
+  one the last operation's journal names), and each run that records its
+  result removes older ones.
+- When the admin account has two-factor sign-in (TOTP), the closing check
+  of a run cannot log in fully (it has no code to give): it counts the
+  password step's two-factor challenge for that account as a working
+  login, checks that `/api/auth/me` refuses a request without a session and
+  that the bridge's own readiness probe (`/api/ready`, its database)
+  answers, and says that the checks that need a session were not run. A
+  wrong password, or a bridge that is not ready, still fails the run.
 - While an operation runs, `docker-compose.yml` is a placeholder (the
   hold) and `git status` shows it modified; do not `git checkout --` it
   until `--status` says the operation is done.
@@ -397,6 +420,41 @@ own backup; or check out the old commit and run its own
 `scripts/quickstart.sh`, which starts the old version on the data as it is
 now. Do that only when the newer version did not migrate the database
 (`--status` shows its schema; the old bridge must know it).
+
+#### Undoing a rollback
+
+`bash ~/.local/state/sigrift/<project>/quickstart.sh --abort` undoes a
+rollback that did not finish (its bridge did not start, say): the data and
+files of before it come back, and the images that ran before it start
+again. The checkout stays where the rollback needed it, at the older
+commit, so when the rollback began it kept the compose files of the newer
+commit (in `<state>/logs/rollback-<id>/compose-from/`), and `--abort`
+starts the newer images with those, with the checkout as the project
+folder (its `.env`, override and `tls/`). The older commit's
+`docker-compose.yml` may lack what the newer images need: v0.1.0's does not
+pass `BRIDGE_KEYSTORE_KEY` on, so the newer bridge would keep imported
+protocol decryption keys in memory only.
+
+`--abort` then says which commit runs and ends with
+`Next: git -C <checkout> checkout <that commit>`, and `--status` says the
+same until you have. Do that before you run `quickstart.sh` there again:
+the older commit's own `scripts/quickstart.sh` (v0.1.0's has no guard)
+would build and start the older images on the newer data. Only another
+`--rollback` to the older commit runs from where the checkout is. A
+rollback that stopped before it stopped the stack leaves the newer
+containers as they were, and `--abort` says that, with the same `Next:`.
+When the compose files could not be kept (git could not give them), or
+the newer images did not start again, `--abort` says so and ends with
+`Next: cd <checkout> && git checkout <newer> && scripts/quickstart.sh`
+(`... --resume` when the rollback took an interrupted upgrade over), which
+starts them with their own files. A rollback refused after the stack
+stopped (something wrote into its staging) starts the newer images again
+the same way; if that start fails, its `Then:` line is that command.
+
+`--resume` of an upgrade or a rollback goes on only from the checkout of
+the commit whose images its next steps start (the upgrade's newer commit,
+the rollback's older one): elsewhere it refuses, changes nothing, and
+names the `git checkout` to run first. `--status` says the same.
 
 ---
 

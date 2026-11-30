@@ -1001,7 +1001,14 @@ if cmd == "compose":
                 out("%s=%s\n" % (k, v))
             sys.exit(0)
         imgs = images_of(files[0] if files else "docker-compose.yml")
-        out(json.dumps({"name": project, "services": dict((s, {"image": i}) for s, i in imgs.items())}) + "\n")
+        services = dict((s, {"image": i}) for s, i in imgs.items())
+        if st.get("config_bridge_env"):
+            # What quickstart's smoke reads to log in: the bridge's admin
+            # user and password as Compose resolves them from .env.
+            vals = dotenv(env_file or ".env")
+            services.setdefault("bridge", {})["environment"] = dict(
+                (k, vals[k]) for k in ("BRIDGE_ADMIN_USER", "BRIDGE_ADMIN_PASSWORD") if k in vals)
+        out(json.dumps({"name": project, "services": services}) + "\n")
         sys.exit(0)
     if verb == "pull":
         sys.exit(int(st.get("compose_pull_rc", 0)))
@@ -1040,8 +1047,23 @@ if cmd == "compose":
                 # An existing container starts as it was (its image and env).
                 c.update(state="exited" if exits.get(svc) else "running", started_at=time.time())
                 continue
+            # The compose files the container was made with (-f, else the
+            # project folder's docker-compose.yml): the first one's sha256,
+            # and with compose_env_passthrough a .env key reaches the
+            # container only when that file passes it on (${KEY...}), as
+            # Compose does (v0.1.0's had no BRIDGE_KEYSTORE_KEY).
+            main = os.path.join(pdir, files[0]) if files else os.path.join(pdir, "docker-compose.yml")
+            try:
+                main_text = open(main).read()
+            except OSError:
+                main_text = ""
+            cenv = dotenv(".env")
+            if st.get("compose_env_passthrough"):
+                cenv = dict((k, v) for k, v in cenv.items() if "${%s" % k in main_text)
             c.update(state="exited" if exits.get(svc) else "running", working_dir=os.getcwd(),
-                     image=imgs.get(svc, c.get("image", "")), env=dotenv(".env"), started_at=time.time())
+                     image=imgs.get(svc, c.get("image", "")), env=cenv, started_at=time.time(),
+                     compose_files=[os.path.join(pdir, f) for f in files] or [main],
+                     compose_sha=hashlib.sha256(main_text.encode()).hexdigest())
             c.pop("image_id", None)
             if (st.get("images") or {}).get(c["image"], {}).get("id"):
                 c["image_id"] = st["images"][c["image"]]["id"]
@@ -1109,6 +1131,11 @@ if cmd == "compose":
         sys.exit(0)
     if verb == "port":
         out("127.0.0.1:%s\n" % st.get("published_port", "8444")); sys.exit(0)
+    if "exec" in rest:
+        # `compose exec SERVICE CMD...`: exec_rc (0 by default) is CMD's exit.
+        with open(LOG + ".exec", "a") as f:
+            f.write(json.dumps(rest[rest.index("exec") + 1:]) + "\n")
+        sys.exit(int(st.get("exec_rc", 0)))
     if verb == "create" and st.get("compose_create_volumes", True):
         # Phase 2 (14.6): `compose create` makes the services' volumes, with
         # the Compose labels, and never-started containers.
@@ -1541,11 +1568,19 @@ if cmd == "ls-tree":
                                      for p_, h in sorted(files(c).items())
                                      if p_.startswith(prefix)))
     sys.exit(0)
+if cmd == "for-each-ref":
+    # The release tags (lightweight: "%(objectname) %(*objectname) %(refname:strip=2)").
+    for name, c in sorted((meta.get("tags") or {}).items()):
+        print("%s  %s" % (c, name))
+    sys.exit(0)
 if cmd == "show":
     c, _, f = (args[1] if len(args) > 1 else "").partition(":")
     c = resolve(c)
     if f == ".dockerignore" and c in commits and commits[c].get("dockerignore") is not None:
         sys.stdout.write(commits[c]["dockerignore"])
+        sys.exit(0)
+    if c in commits and f in (commits[c].get("contents") or {}):
+        sys.stdout.write(commits[c]["contents"][f])
         sys.exit(0)
     sys.exit(128)
 sys.exit(0)
@@ -1556,8 +1591,8 @@ class FakeGit:
     """`git` on the fake host's PATH (FAKE_GIT): .at() moves HEAD (git's
     reflog records each move) and sets the local changes, .add_commit()
     makes a commit's src/sigrift tree and its other files known (ls-tree,
-    show, rev-parse ^{tree}, diff C1 C2). Runs need FAKE_GIT_HEAD=<.head>
-    in their environment."""
+    show, rev-parse ^{tree}, diff C1 C2), .tag() names one (for-each-ref).
+    Runs need FAKE_GIT_HEAD=<.head> in their environment."""
 
     def __init__(self, host, tmp_path):
         self.head = tmp_path / "git-head"
@@ -1571,11 +1606,21 @@ class FakeGit:
     def _save(self):
         self.meta_path.write_text(json.dumps(self.meta))
 
-    def add_commit(self, sha, tree, dockerignore="", extra=None):
+    def add_commit(self, sha, tree, dockerignore="", extra=None, contents=None):
         """EXTRA: {path: blob} of the commit's files outside src/sigrift
-        (the compose files, the gateway's sources, ...)."""
+        (the compose files, the gateway's sources, ...). CONTENTS: {path:
+        text} of files `git show <sha>:<path>` gives (each also in EXTRA,
+        by its blob)."""
+        extra = dict(extra or {})
+        for path, text in (contents or {}).items():
+            extra[path] = hashlib.sha1(("blob:" + text).encode()).hexdigest()
         self.meta["commits"][sha] = {"tree": dict(tree), "dockerignore": dockerignore,
-                                     "extra": dict(extra or {})}
+                                     "extra": extra, "contents": dict(contents or {})}
+        self._save()
+
+    def tag(self, name, commit):
+        """`git tag NAME COMMIT` (a lightweight tag)."""
+        self.meta.setdefault("tags", {})[name] = commit
         self._save()
 
     def at(self, commit, dirty=False):

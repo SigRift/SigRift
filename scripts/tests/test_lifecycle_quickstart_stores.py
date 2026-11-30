@@ -19,8 +19,14 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import shutil
 import sqlite3
+import ssl
 import subprocess
+import threading
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -32,6 +38,7 @@ from lifecycle_fakes import (
     FakeDockerHost,
     FakeGit,
     load_lifecycle_tool,
+    load_state_tool,
     run_installer,
     seed_volume,
     source_checkout,
@@ -764,3 +771,540 @@ def test_a_second_attempt_takes_the_image_the_first_rebuilt(w):
     assert r.returncode == 0, text
     assert "rebuilt" not in text and len(w.builds()) == n, text
     assert w.running()["bridge"] == rebuilt
+
+
+# ── recheck fix A: the undo of a rollback starts the newer images with
+#    their own commit's compose files ──────────────────────────────────
+
+# The checkout's docker-compose.yml at B, and at V010 (v0.1.0's: it does
+# not pass BRIDGE_KEYSTORE_KEY on, so a newer bridge started with it keeps
+# its imported protocol keys in memory only: the VM recheck of 2026-11-30).
+COMPOSE_NEW = (ROOT / "docker-compose.yml").read_text()
+COMPOSE_OLD = "".join(line for line in COMPOSE_NEW.splitlines(keepends=True)
+                      if "BRIDGE_KEYSTORE_KEY=${BRIDGE_KEYSTORE_KEY" not in line)
+
+
+def sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def checkout(w, commit, compose, dirty=False):
+    """`git checkout COMMIT`: HEAD and the checkout's docker-compose.yml."""
+    w.git.at(commit, dirty=dirty)
+    (w.d / "docker-compose.yml").write_text(compose)
+
+
+def bridge_container(w):
+    return [c for c in w.host.load()["containers"]
+            if c["project"] == "sigrift" and c["service"] == "bridge"][0]
+
+
+def upgraded_from_v010_to_b(w, b_compose=COMPOSE_NEW, dirty=False):
+    """v0.1.0 (V010, its own compose file) -> B by a guarded run, with
+    Compose passing on only what the compose file names; then back at V010
+    as QUICKSTART.md says (its quickstart.sh has no --rollback)."""
+    w.git.add_commit(V010, tree("v010"), DOCKERIGNORE, contents={"docker-compose.yml": COMPOSE_OLD})
+    w.git.add_commit(B, tree("b"), DOCKERIGNORE, contents={"docker-compose.yml": COMPOSE_NEW})
+    w.host.update(compose_env_passthrough=True)
+    checkout(w, V010, COMPOSE_OLD)
+    checkout(w, B, b_compose, dirty=dirty)
+    r = w.run()
+    assert r.returncode == 0 and "==> Guarded upgrade of sigrift" in r.stdout, r.stdout + r.stderr
+    b = bridge_container(w)
+    assert b["compose_sha"] == sha(b_compose) and b["env"].get("BRIDGE_KEYSTORE_KEY") == KEY_A
+    checkout(w, V010, COMPOSE_OLD)
+    (w.d / "scripts" / "quickstart.sh").write_text(V010_QUICKSTART)
+    return w.running()
+
+
+def assert_b_runs_with(w, b_images, compose):
+    b = bridge_container(w)
+    assert b["state"] == "running" and b["image_id"] == b_images["bridge"]
+    assert b["compose_sha"] == sha(compose), b["compose_files"]
+    assert b["env"].get("BRIDGE_KEYSTORE_KEY") == KEY_A, sorted(b["env"])
+    assert w.running()["gateway"] == b_images["gateway"]
+    # The checkout itself is left as it is (HEAD and its compose file).
+    assert (w.d / "docker-compose.yml").read_text() == COMPOSE_OLD
+    assert w.git.head.read_text().strip() == V010
+
+
+def test_abort_of_a_rollback_starts_the_newer_images_with_their_compose_files(w):
+    """S6a/S6b: --abort of a rollback to v0.1.0 while the checkout is at
+    v0.1.0 starts B's images with B's docker-compose.yml (kept when the
+    rollback began), and says to check out B before quickstart.sh runs."""
+    b_images = upgraded_from_v010_to_b(w)
+    w.host.update(exit_on_up={"bridge": True})
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    assert r.returncode == 4, r.stdout + r.stderr
+    rb = w.journal()["rb_id"]
+    kept = w.sd / "logs" / ("rollback-" + rb) / "compose-from" / "docker-compose.yml"
+    assert kept.read_text() == COMPOSE_NEW and oct(kept.stat().st_mode & 0o777) == "0o600"
+    w.host.update(exit_on_up={})
+    r = w.run("--abort", "--confirm", B[:12], script=str(w.copy))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert_b_runs_with(w, b_images, COMPOSE_NEW)
+    assert w.journal()["qs_started_with"] == "commit"
+    assert "bbbbbbbbbbbb runs with its own compose files, but the checkout is still at " \
+           "cccccccccccc (the commit of the rollback). Before you run quickstart.sh here " \
+           "again, check out bbbbbbbbbbbb: cccccccccccc's scripts/quickstart.sh would build " \
+           "and start cccccccccccc's images on bbbbbbbbbbbb's data." in out, out
+    assert out.rstrip().endswith("Next: git -C %s checkout bbbbbbbbbbbb" % w.d), out
+    # --status says it too, should the abort's output be lost (recheck fix
+    # round: it once said "nothing to do").
+    status = w.run("--status", script=str(w.copy)).stdout
+    assert "next      git -C %s checkout bbbbbbbbbbbb (bbbbbbbbbbbb runs here: the rollback to " \
+           "cccccccccccc did not finish; cccccccccccc's scripts/quickstart.sh would build and " \
+           "start cccccccccccc's images on bbbbbbbbbbbb's data" % w.d in status, status
+    # Once at B, its own quickstart.sh re-runs it as it is.
+    checkout(w, B, COMPOSE_NEW)
+    (w.d / "scripts" / "quickstart.sh").write_bytes(QUICKSTART_PATH.read_bytes())
+    r = w.run()
+    assert "Guarded upgrade" not in r.stdout, r.stdout + r.stderr
+    assert w.running() == b_images
+
+
+def test_abort_of_a_rollback_that_took_a_failed_upgrade_over(w):
+    """The upgrade A -> B did not start, the rollback to A that took it
+    over did not either: --abort starts B's images (the failed upgrade's,
+    which ran) with B's compose files and names B for the checkout."""
+    w.git.add_commit(A, tree("a"), DOCKERIGNORE, contents={"docker-compose.yml": COMPOSE_OLD})
+    w.git.add_commit(B, tree("b"), DOCKERIGNORE, contents={"docker-compose.yml": COMPOSE_NEW})
+    w.host.update(compose_env_passthrough=True)
+    (w.d / "docker-compose.yml").write_text(COMPOSE_OLD)
+    w.upgrade_to(A)
+    checkout(w, B, COMPOSE_NEW)
+    w.host.update(exit_on_up={"bridge": True})
+    r = w.run()
+    assert r.returncode == 4, r.stdout + r.stderr
+    failed = bridge_container(w)["image_id"]
+    checkout(w, A, COMPOSE_OLD)
+    r = w.run("--rollback", "--confirm", A[:12])
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert w.journal()["cause"] == "interrupted-upgrade"
+    w.host.update(exit_on_up={})
+    r = w.run("--abort", "--confirm", B[:12])
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    b = bridge_container(w)
+    assert b["state"] == "running" and b["image_id"] == failed
+    assert b["compose_sha"] == sha(COMPOSE_NEW) and b["env"].get("BRIDGE_KEYSTORE_KEY") == KEY_A
+    assert w.journal()["op"] == "upgrade"
+    assert out.rstrip().endswith("Next: git -C %s checkout bbbbbbbbbbbb" % w.d), out
+
+
+def test_a_late_refusal_starts_the_newer_images_with_their_compose_files(w):
+    """A rollback refused after the stop (something wrote into its staging):
+    B starts again with B's compose files, not the checkout's v0.1.0 ones."""
+    b_images = upgraded_from_v010_to_b(w)
+    w.host.update(on_call=[{"match": r"^compose stop$", "write": {
+        str(w.host.volume("sigrift_bridge_data") / ".sigrift-restore-*" / "stray.txt"): "x"}}])
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    assert r.returncode == 3, r.stdout + r.stderr
+    out = r.stdout + r.stderr
+    assert "changed while bbbbbbbbbbbb kept serving" in out, out
+    assert_b_runs_with(w, b_images, COMPOSE_NEW)
+    assert "To keep bbbbbbbbbbbb, run git -C %s checkout bbbbbbbbbbbb before you run " \
+           "quickstart.sh here again" % w.d in out, out
+
+
+def test_the_undo_takes_the_compose_file_b_ran_with_not_its_commits(w):
+    """B ran with a local change to docker-compose.yml: the undo takes the
+    bytes that ran (the files-only point of B's run holds them), not
+    `git show B:docker-compose.yml`."""
+    local = COMPOSE_NEW + "# a local change\n"
+    b_images = upgraded_from_v010_to_b(w, b_compose=local, dirty={"docker-compose.yml": "local"})
+    w.host.update(exit_on_up={"bridge": True})
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert "ran with a docker-compose.yml that differs" not in r.stdout + r.stderr
+    w.host.update(exit_on_up={})
+    r = w.run("--abort", "--confirm", B[:12], script=str(w.copy))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert_b_runs_with(w, b_images, local)
+
+
+# ── the fix round of recheck fix A: every way back names B's own files ──
+
+
+def own_start(w, resume=False):
+    """The command that starts B with B's own files from anywhere."""
+    return "cd %s && git checkout bbbbbbbbbbbb && scripts/quickstart.sh%s" % (
+        w.d, " --resume" if resume else "")
+
+
+def up_calls(w):
+    """The argv of every `docker compose ... up` the fake saw."""
+    return [c["argv"] for c in w.host.calls() if c["argv"][:1] == ["compose"] and "up" in c["argv"]]
+
+
+def test_an_abort_whose_start_fails_names_bs_checkout_not_the_older_compose_file(w):
+    """--abort's start of B fails: the WARNING and the closing advice point
+    at B's checkout and quickstart.sh (the older checkout's `docker compose
+    up -d` would start B without BRIDGE_KEYSTORE_KEY), and nothing says B
+    runs."""
+    upgraded_from_v010_to_b(w)
+    w.host.update(exit_on_up={"bridge": True})
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    assert r.returncode == 4, r.stdout + r.stderr
+    w.host.update(exit_on_up={}, fail_at={r"^compose -p sigrift --project-directory \S+ .* up -d": 1})
+    r = w.run("--abort", "--confirm", B[:12], script=str(w.copy))
+    out = r.stdout + r.stderr
+    assert "WARNING: bbbbbbbbbbbb did not start; once this undo has finished, %s starts it with " \
+           "its own files." % own_start(w) in out, out
+    assert "docker compose up -d starts it" not in out
+    assert "bbbbbbbbbbbb did not start (see the WARNING above)" in out
+    assert "bbbbbbbbbbbb started" not in out and "runs with its own compose files" not in out
+    assert "bbbbbbbbbbbb did not start again (see the WARNING above), and the checkout is still " \
+           "at cccccccccccc" in out
+    assert w.journal()["qs_started_with"] == "failed"
+    assert out.rstrip().endswith("Next: " + own_start(w)), out
+
+
+def test_a_late_refusal_whose_restart_fails_names_bs_checkout(w):
+    """A rollback refused at rb-guard whose restart of B fails: `Then:`
+    names B's checkout and quickstart.sh, not the older checkout's `docker
+    compose up -d`; the reason is said; the restart never builds (B's
+    compose files with the older checkout as the build context)."""
+    upgraded_from_v010_to_b(w)
+    n = len(up_calls(w))
+    w.host.update(exit_on_up={"bridge": True}, on_call=[{"match": r"^compose stop$", "write": {
+        str(w.host.volume("sigrift_bridge_data") / ".sigrift-restore-*" / "stray.txt"): "x"}}])
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    out = r.stdout + r.stderr
+    assert r.returncode == 4, out
+    assert "This rollback was refused before it changed anything (" in out, out
+    assert "Then: " + own_start(w) in out, out
+    assert "Then: docker compose up -d" not in out
+    restart = [a for a in up_calls(w)[n:] if "--project-directory" in a]
+    assert restart and all("--no-build" in a for a in restart), restart
+
+
+def test_the_abort_of_a_rollback_that_never_stopped_the_stack(w):
+    """The rollback failed in rb-stage (B was never stopped): --abort says
+    B is as it was and names its checkout, not 'could not be kept'."""
+    upgraded_from_v010_to_b(w)
+    before = bridge_container(w)
+    w.host.update(engine_faults={"stage": {"rc": 1, "once": True}})
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    assert r.returncode != 0 and w.journal()["done"] == ["snapshot"], r.stdout + r.stderr
+    r = w.run("--abort", script=str(w.copy))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "could not be kept" not in out and "BRIDGE_KEYSTORE_KEY" not in out
+    assert "The rollback stopped before it stopped the stack, so the containers of bbbbbbbbbbbb " \
+           "are as they were, with their own compose files, but the checkout is still at " \
+           "cccccccccccc" in out, out
+    assert out.rstrip().endswith("Next: git -C %s checkout bbbbbbbbbbbb" % w.d), out
+    after = bridge_container(w)
+    assert (after["started_at"], after["compose_sha"]) == (before["started_at"], sha(COMPOSE_NEW))
+
+
+def test_an_abort_without_bs_compose_files_names_bs_checkout_in_full(w):
+    """git could not give B's compose files when the rollback began: the
+    undo starts B with the checkout's and its Next line is one command that
+    works from any folder (cd, not git -C plus a relative path)."""
+    upgraded_from_v010_to_b(w)
+    w.git.add_commit(B, tree("b"), DOCKERIGNORE)  # `git show B:docker-compose.yml` fails now
+    w.host.update(exit_on_up={"bridge": True})
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    assert r.returncode == 4 and "git could not give the compose files of bbbbbbbbbbbb" in r.stderr
+    w.host.update(exit_on_up={})
+    r = w.run("--abort", "--confirm", B[:12], script=str(w.copy))
+    out = r.stdout + r.stderr
+    assert r.returncode == 0, out
+    assert "(its own could not be kept)" in out and w.journal()["qs_started_with"] == "checkout"
+    assert out.rstrip().endswith("Next: " + own_start(w)), out
+
+
+def takeover_aborted(w):
+    """The upgrade A -> B did not start, the rollback to A that took it
+    over did not either, and --abort undid that rollback (HEAD is A)."""
+    w.git.add_commit(A, tree("a"), DOCKERIGNORE, contents={"docker-compose.yml": COMPOSE_OLD})
+    w.git.add_commit(B, tree("b"), DOCKERIGNORE, contents={"docker-compose.yml": COMPOSE_NEW})
+    w.host.update(compose_env_passthrough=True)
+    (w.d / "docker-compose.yml").write_text(COMPOSE_OLD)
+    w.upgrade_to(A)
+    checkout(w, B, COMPOSE_NEW)
+    w.host.update(exit_on_up={"bridge": True})
+    assert w.run().returncode == 4
+    checkout(w, A, COMPOSE_OLD)
+    assert w.run("--rollback", "--confirm", A[:12]).returncode == 4
+    w.host.update(exit_on_up={})
+    r = w.run("--abort", "--confirm", B[:12])
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert w.journal()["op"] == "upgrade" and w.journal()["state"] == "failed"
+
+
+def test_after_the_undo_of_a_takeover_resume_needs_the_upgrades_checkout(w):
+    """With the upgrade's journal back and HEAD at A, --status names B's
+    checkout for --resume (and no marker or kept copy the undo removed),
+    and --resume refuses there (it would start B with A's compose file);
+    at B it goes on, with B's."""
+    takeover_aborted(w)
+    status = w.run("--status").stdout
+    assert "next      cd %s && git checkout bbbbbbbbbbbb && scripts/quickstart.sh --resume; or " \
+           "roll it back from here: bash %s --rollback" % (w.d, w.copy) in status, status
+    assert "upgrade aaaaaaaaaaaa -> bbbbbbbbbbbb FAILED at step start-bridge: its rollback was " \
+           "undone (--abort); the checkout is at aaaaaaaaaaaa, not bbbbbbbbbbbb: --resume needs " \
+           "bbbbbbbbbbbb; log " in status, status
+    assert "RESTORE INCOMPLETE" not in status and ".sigrift-replaced-" not in status, status
+    before = bridge_container(w)
+    r = w.run("--resume")
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "Error: the upgrade aaaaaaaaaaaa -> bbbbbbbbbbbb goes on with the images of " \
+           "bbbbbbbbbbbb and the checkout's compose files, but the checkout is at aaaaaaaaaaaa" \
+           in r.stderr, r.stderr
+    assert "Next: " + own_start(w, resume=True) in r.stderr, r.stderr
+    assert bridge_container(w)["started_at"] == before["started_at"]
+    assert w.journal()["state"] == "failed"
+    checkout(w, B, COMPOSE_NEW)
+    r = w.run("--resume")
+    assert r.returncode == 0, r.stdout + r.stderr
+    b = bridge_container(w)
+    assert b["state"] == "running" and b["compose_sha"] == sha(COMPOSE_NEW)
+    assert b["env"].get("BRIDGE_KEYSTORE_KEY") == KEY_A
+    assert w.journal()["state"] == "done" and w.record()["git_commit"] == B
+
+
+def test_resume_of_a_rollback_needs_its_commits_checkout(w):
+    """A rollback to v0.1.0 stopped at its start; the checkout went back to
+    B: --resume refuses (it would start v0.1.0's images with B's compose
+    file, and rebuild gone ones from B's sources) and names v0.1.0's
+    checkout with the state dir's quickstart.sh; there it goes on."""
+    upgraded_from_v010_to_b(w)
+    w.host.update(exit_on_up={"bridge": True})
+    r = w.run("--rollback", "--confirm", V010[:12], script=str(w.copy))
+    assert r.returncode == 4, r.stdout + r.stderr
+    w.host.update(exit_on_up={})
+    checkout(w, B, COMPOSE_NEW)
+    n = len(up_calls(w))
+    r = w.run("--resume", script=str(w.copy))
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "Next: cd %s && git checkout cccccccccccc && bash %s --resume" % (w.d, w.copy) \
+        in r.stderr, r.stderr
+    assert len(up_calls(w)) == n
+    status = w.run("--status", script=str(w.copy)).stdout
+    assert "next      cd %s && git checkout cccccccccccc && bash %s --resume; or undo it: bash " \
+           "%s --abort" % (w.d, w.copy, w.copy) in status, status
+    checkout(w, V010, COMPOSE_OLD)
+    r = w.run("--resume", script=str(w.copy))
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert w.record()["git_commit"] == V010
+
+
+def test_status_and_listing_name_release_tags(w):
+    """Where a release tag names a commit, --status and --list-snapshots
+    show it beside the commit (a final release before its candidates), and
+    --status says what each way does while the checkout is elsewhere."""
+    w.git.tag("v0.1.0", V010)
+    w.git.tag("v0.1.1-rc1", A)
+    w.git.tag("v0.1.1", A)
+    w.upgrade_to(A)
+    status = w.run("--status").stdout
+    assert "version   commit aaaaaaaaaaaa (v0.1.1);" in status, status
+    listing = w.run("--list-snapshots").stdout
+    assert "cccccccccccc (v0.1.0) -> aaaaaaaaaaaa (v0.1.1)" in listing, listing
+    w.git.at(B)  # git pull, not run yet
+    status = w.run("--status").stdout
+    assert "version   commit aaaaaaaaaaaa (v0.1.1; the checkout is at bbbbbbbbbbbb);" in status
+    assert "next      git -C %s checkout aaaaaaaaaaaa (aaaaaaaaaaaa (v0.1.1) runs here), or " \
+           "move this install to bbbbbbbbbbbb: scripts/quickstart.sh to a newer commit (a " \
+           "guarded upgrade), bash %s --rollback to an older one" % (w.d, w.copy) in status, status
+
+
+# ── recheck fix B: a re-run of an install whose admin signs in with a
+#    second factor ─────────────────────────────────────────────────────
+
+
+def real_curl():
+    """The smoke needs curl itself (the Linux test image may only have a
+    stand-in that exits 0)."""
+    path = shutil.which("curl")
+    if not path:
+        return False
+    r = subprocess.run([path, "--version"], capture_output=True, text=True)
+    return r.returncode == 0 and r.stdout.startswith("curl ")
+
+
+@pytest.fixture(scope="module")
+def tls_pair(tmp_path_factory):
+    d = tmp_path_factory.mktemp("gateway-cert")
+    cert, key = d / "cert.pem", d / "key.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
+                    "-out", str(cert), "-days", "1", "-subj", "/CN=localhost"],
+                   check=True, capture_output=True, timeout=30)
+    return cert, key
+
+
+@contextmanager
+def mfa_gateway(tls_pair, password="correct-horse-battery"):
+    """The gateway of an install whose admin has TOTP enrolled (S3b/S3c):
+    the right password gets a challenge and no session, any other a 401;
+    /api/auth/me without a session is refused."""
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self):
+            route = self.path.partition("?")[0]
+            body = {}
+            if self.command == "POST":
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+            seen.append((route, self.headers.get("Cookie")))
+            code, reply = 200, {"status": "ok"}
+            if route == "/api/auth/login":
+                if body.get("username") == "admin" and body.get("password") == password:
+                    reply = {"mfa_required": True, "mfa_token": "a-challenge-token",
+                             "session_token": "", "expires_at": "", "mfa_setup_required": False,
+                             "user": {"username": "admin", "role": "admin", "display_name": ""}}
+                else:
+                    code, reply = 401, {"detail": "Invalid username or password"}
+            elif route.startswith("/api/") and route != "/api/version":
+                code, reply = 401, {"detail": "Not authenticated"}
+            data = json.dumps(reply).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = do_POST = respond
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(*map(str, tls_pair))
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, seen
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def plain(text):
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+@pytest.mark.skipif(not real_curl(), reason="the smoke needs a real curl")
+def test_a_rerun_with_a_two_factor_admin_passes_its_smoke(w, tls_pair):
+    """S3b/S3c: a plain re-run (quickstart's own path since the source-path
+    fixes) of an install whose admin has TOTP enrolled exits 0: the
+    password step answers with a challenge, which proves the login path,
+    and what needs no session is checked instead. A wrong password still
+    fails, and so does a bridge whose readiness probe fails."""
+    w.upgrade_to(A)
+    w.host.update(config_bridge_env=True)
+    exec_log = w.host.dir / "docker-log.jsonl.exec"
+    with mfa_gateway(tls_pair) as (port, seen):
+        w.host.update(published_port=str(port))
+        r = w.run()
+    out = plain(r.stdout + r.stderr)
+    assert "Guarded upgrade" not in out, out
+    assert r.returncode == 0, out
+    assert "OK   POST /api/auth/login (password accepted; the account asks for its second " \
+           "factor)" in out, out
+    assert "OK   /api/auth/me refuses a request without a session (401)" in out
+    assert "OK   bridge /api/ready (its database)" in out
+    assert "NOTE the admin account signs in with a second factor" in out
+    assert "SigRift is up." in out and "startup verification failed" not in out
+    assert [x for x in seen if x[0] == "/api/auth/me"] == [("/api/auth/me", None)]
+    assert not [x for x in seen if x[0] == "/api/detections/recent"]
+    assert any(json.loads(line)[:2] == ["-T", "bridge"] and "/api/ready" in line
+               for line in exec_log.read_text().splitlines())
+    assert "a-challenge-token" not in out and "correct-horse-battery" not in out
+    # The bridge's readiness probe fails: not ready.
+    w.host.update(exec_rc=1)
+    with mfa_gateway(tls_pair) as (port, seen):
+        w.host.update(published_port=str(port))
+        r = w.run()
+    out = plain(r.stdout + r.stderr)
+    assert r.returncode == 1 and "FAIL bridge /api/ready (its database)" in out, out
+    assert "startup verification failed" in out
+    # A wrong password is a failure, two-factor or not.
+    w.host.update(exec_rc=0)
+    with mfa_gateway(tls_pair, password="another-password") as (port, seen):
+        w.host.update(published_port=str(port))
+        r = w.run()
+    out = plain(r.stdout + r.stderr)
+    assert r.returncode == 1 and "FAIL POST /api/auth/login" in out, out
+    assert "startup verification failed" in out and "SigRift is up." not in out
+
+
+# ── recheck fix C: a source install names its commits ───────────────────
+
+
+def test_points_listing_and_history_name_the_commits(w):
+    """Files-only points, full points, the listing, --status and the
+    host record name a source install's commits by their 12 characters:
+    no "<ts>-unknown-files", no "-> main", no rerun "unknown" -> "main"."""
+    w.upgrade_to(A)
+    with open(w.d / ".env", "a") as f:
+        f.write("# a change before a re-run\n")
+    r = w.run()
+    assert "Guarded upgrade" not in r.stdout, r.stdout + r.stderr
+    names = sorted(p.name for p in (w.sd / "snapshots").iterdir())
+    assert [n.split("-", 1)[1] for n in names] == [
+        "cccccccccccc-files", "cccccccccccc-full", "aaaaaaaaaaaa-files"], names
+    ms = [json.loads((w.sd / "snapshots" / n / "manifest.json").read_text()) for n in names]
+    assert [(m["from_version"], m["to_version"]) for m in ms] == [
+        ("cccccccccccc", "aaaaaaaaaaaa"), ("cccccccccccc", "aaaaaaaaaaaa"),
+        ("aaaaaaaaaaaa", "aaaaaaaaaaaa")]
+    rec = w.record()
+    assert (rec["first_version"], rec["version"], rec["git_commit"]) == (
+        "cccccccccccc", "aaaaaaaaaaaa", A)
+    assert [(h["op"], h["from"], h["to"]) for h in rec["history"]] == [
+        ("upgrade", "cccccccccccc", "aaaaaaaaaaaa"), ("rerun", "aaaaaaaaaaaa", "aaaaaaaaaaaa")]
+    listing = w.run("--list-snapshots").stdout
+    # Each row's "<from> -> <to>" (newest first; no "unknown", no "main").
+    assert re.findall(r"^\S+ +\S+ +(\S+) -> (\S+) ", listing, re.M) == [
+        ("aaaaaaaaaaaa", "aaaaaaaaaaaa"), ("cccccccccccc", "aaaaaaaaaaaa"),
+        ("cccccccccccc", "aaaaaaaaaaaa")], listing
+    # A point an older quickstart.sh took names a commit whole: shown short.
+    st = load_state_tool(QUICKSTART_PATH)
+    assert [st.short_version(v) for v in (V010, "v0.1.0", "main", None)] == [
+        "cccccccccccc", "v0.1.0", "main", "-"]
+    status = w.run("--status").stdout
+    assert "journal   upgrade cccccccccccc -> aaaaaaaaaaaa done" in status, status
+    # Through an upgrade to B and a rollback to A (its own files-only point:
+    # the commit that runs -> the point's), every point names commits.
+    w.upgrade_to(B)
+    w.git.at(A)
+    with open(w.d / ".env", "a") as f:
+        f.write("# a change before the rollback\n")
+    r = w.run("--rollback", "--confirm", A[:12])
+    assert r.returncode == 0, r.stdout + r.stderr
+    last = w.record()["history"][-1]
+    assert (last["op"], last["from"], last["to"]) == ("rollback", "bbbbbbbbbbbb", "aaaaaaaaaaaa")
+    rb = json.loads((w.sd / "snapshots" / last["snapshot"] / "manifest.json").read_text())
+    assert (rb["reason"], rb["from_version"], rb["to_version"]) == (
+        "rollback", "bbbbbbbbbbbb", "aaaaaaaaaaaa")
+    for n in sorted(p.name for p in (w.sd / "snapshots").iterdir()):
+        m = json.loads((w.sd / "snapshots" / n / "manifest.json").read_text())
+        assert re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}-(files|full)", n), n
+        assert re.fullmatch(r"[0-9a-f]{12}", m["from_version"]), (n, m["from_version"])
+        assert re.fullmatch(r"[0-9a-f]{12}", m["to_version"]), (n, m["to_version"])
+
+
+def test_rerun_files_points_are_bounded_by_retention(w):
+    """Each re-run whose files changed takes a files-only point; retention
+    keeps the 10 newest (the full point is not one of them)."""
+    if w.store == "containerd":
+        pytest.skip("the image store plays no part in files-only points")
+    w.upgrade_to(A)
+    for i in range(11):
+        with open(w.d / ".env", "a") as f:
+            f.write("# re-run %d\n" % i)
+        r = w.run()
+        assert "Guarded upgrade" not in r.stdout, r.stdout + r.stderr
+    files = sorted(p.name for p in (w.sd / "snapshots").iterdir() if p.name.endswith("-files"))
+    # The 10 newest, and the one the last journal (the upgrade's) names.
+    assert len(files) == 11, files
+    assert files[0] == w.journal()["snapshot"] and files[0].endswith("-cccccccccccc-files")
+    assert all(n.endswith("-aaaaaaaaaaaa-files") for n in files[1:]), files
+    assert len(w.full_points()) == 1

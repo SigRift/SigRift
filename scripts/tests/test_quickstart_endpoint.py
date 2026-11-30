@@ -130,7 +130,7 @@ def endpoint_server(tls_pair, binding, status=200):
         assert not thread.is_alive()
 
 
-def environment(tmp_path, published, *, port_status=0):
+def environment(tmp_path, published, *, port_status=0, exec_status=None):
     home, binpath = tmp_path / "home", tmp_path / "bin"
     home.mkdir()
     binpath.mkdir()
@@ -149,7 +149,13 @@ def environment(tmp_path, published, *, port_status=0):
         "if args==['compose','--env-file','.env','config','--format','json']:\n"
         ' print(\'{"services":{"bridge":{"environment":{"BRIDGE_ADMIN_USER":"admin","BRIDGE_ADMIN_PASSWORD":"private-endpoint-password"}}}}\')\n'
         " sys.exit(0)\n"
-        "sys.exit(97)\n"
+        + (
+            "if args[:4]==['compose','exec','-T','bridge'] and '/api/ready' in args[-1]:\n"
+            f" sys.exit({exec_status})\n"
+            if exec_status is not None
+            else ""
+        )
+        + "sys.exit(97)\n"
     )
     docker.chmod(0o700)
     return {
@@ -496,3 +502,120 @@ def test_local_gateway_requests_never_use_ambient_http_proxy(tmp_path, tls_pair)
         proxy.server_close()
         thread.join(timeout=5)
         assert not thread.is_alive()
+
+
+# Recheck fix B: an admin with two-factor sign-in gets a challenge, not a
+# session, from the password step. Only an answer that is this account's
+# challenge counts, and the checks that need no session must pass.
+MFA_REPLY = {
+    "mfa_required": True,
+    "mfa_token": "private-mfa-challenge",
+    "session_token": "",
+    "expires_at": "",
+    "user": {"username": "admin", "role": "admin", "display_name": ""},
+    "mfa_setup_required": False,
+}
+
+
+@contextmanager
+def mfa_server(tls_pair, reply, anonymous_me=401):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self):
+            if self.command == "POST":
+                self.rfile.read(int(self.headers["Content-Length"]))
+            route = self.path.partition("?")[0]
+            requests.append((route, self.headers.get("Cookie")))
+            code, data = 200, b'{"status":"ok"}'
+            if route == "/api/auth/login":
+                data = json.dumps(reply).encode()
+            elif route in ("/api/auth/me", "/api/detections/recent"):
+                code = 200 if self.headers.get("Cookie") else anonymous_me
+                data = b'{"detail":"Not authenticated"}'
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = respond
+        do_POST = respond
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*map(str, tls_pair))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def mfa_smoke(tmp_path, tls_pair, reply, anonymous_me=401, exec_status=0):
+    with mfa_server(tls_pair, reply, anonymous_me) as (port, requests):
+        env = environment(tmp_path, f"127.0.0.1:{port}\n", exec_status=exec_status)
+        (tmp_path / ".env").write_text(f"UC_PORT={port}\n")
+        result = smoke(tmp_path, env, port)
+    assert not list((tmp_path / "scratch").iterdir())
+    assert "private-mfa-challenge" not in result.stdout + result.stderr
+    assert "private-endpoint-password" not in result.stdout + result.stderr
+    return result, requests
+
+
+def test_a_two_factor_admin_passes_on_the_checks_that_need_no_session(
+    tmp_path, tls_pair
+):
+    result, requests = mfa_smoke(tmp_path, tls_pair, MFA_REPLY)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SigRift is up." in out
+    assert (
+        "OK   POST /api/auth/login (password accepted; the account asks for its "
+        "second factor)" in out
+    )
+    assert "OK   /api/auth/me refuses a request without a session (401)" in out
+    assert "OK   bridge /api/ready (its database)" in out
+    assert "/api/detections/recent" not in [r[0] for r in requests]
+    assert requests[-1] == ("/api/auth/me", None)
+    commands = (tmp_path / "commands").read_text()
+    assert "'compose', 'exec', '-T', 'bridge'" in commands
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"user": {"username": "someone-else", "role": "admin", "display_name": ""}},
+        {"mfa_token": ""},
+        {"mfa_token": None},
+        {"session_token": "a-session-after-all"},
+        {"user": None},
+    ],
+)
+def test_a_two_factor_answer_that_is_not_this_accounts_challenge_fails(
+    tmp_path, tls_pair, change
+):
+    result, _ = mfa_smoke(tmp_path, tls_pair, dict(MFA_REPLY, **change))
+    assert result.returncode == 1
+    assert "SigRift is up." not in result.stdout
+    assert "startup verification failed" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "anonymous_me,exec_status", [(200, 0), (500, 0), (401, 1), (401, 97)]
+)
+def test_a_two_factor_admin_still_needs_auth_enforced_and_a_ready_bridge(
+    tmp_path, tls_pair, anonymous_me, exec_status
+):
+    result, _ = mfa_smoke(tmp_path, tls_pair, MFA_REPLY, anonymous_me, exec_status)
+    assert result.returncode == 1
+    assert "SigRift is up." not in result.stdout
+    assert "startup verification failed" in result.stderr
