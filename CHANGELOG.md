@@ -323,6 +323,40 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   MiB, 3 passes) derives from the passphrase. An export at a terminal can
   generate a 120-bit passphrase, and refuses passphrases that are easy to
   guess. See SECURITY.md, "Data Security".
+- **Aircraft positions (GHSA-wh7r-c77f-pw6v).** `POST /api/aircraft/`
+  accepted aircraft (ADS-B) positions from any credential of NODE role or
+  above, a read-only VIEWER key or session included (SENSOR keys were
+  refused), stored them under whatever node they named, and stored them
+  without checking them. The ADS-B messages in an edge's detection batch
+  were not checked either, so a SENSOR key could store unchecked positions,
+  as its own node, through its batches. One position with text where a
+  number belongs emptied the dashboard's ADS-B table for every user, and a
+  far-future date kept that row current for good: nothing in the product
+  removed it. No data was disclosed. Now the route has the rule of the other
+  node ingest routes: the credential must be allowed to act as the request's
+  `node_id` (a VIEWER key not bound to a node, or a non-admin session, gets
+  403 `Node endpoints require a node API key`, a node's key writes only as
+  its own node), and every position is stored as that node's. Both paths
+  check every position: a 6-hex-digit ICAO address, JSON numbers within
+  range for position, altitude, speed, heading and RSSI, a time at most 5
+  minutes ahead of the bridge's clock, and at most 500 positions per
+  request. A malformed request is a 400, 413 or 422 that stores nothing; an
+  invalid ADS-B message in a batch is dropped on its own and the rest of the
+  batch is stored. For installs that already hold such rows: the reads skip
+  a row dated ahead of the clock or holding a non-number, the ADS-B tab
+  shows a value it cannot format as a blank instead of emptying the table,
+  and the periodic cleanup now deletes those rows and every position older
+  than 24 hours. An admin can do that at once through the API:
+  `POST /api/admin/maintenance` with
+  `{"task": "purge_aircraft_tracks", "retention_hours": 24}` (without
+  `retention_hours`, the task deletes those rows but keeps positions for
+  `retention_days`, 7 by default). The reads are bounded too: `max_age` of
+  `GET /api/aircraft/` and `hours` of the trail are capped at 24 hours (422
+  beyond; larger values used to be served, and very large ones gave a 500),
+  and `GET /api/aircraft/` returns at most the 1000 most recently heard
+  aircraft and a trail its 5000 newest positions, so a node that sends many
+  made-up aircraft cannot make the ADS-B tab too large to load.
+  Reported by [@courier6](https://github.com/courier6).
 
 ### Upgrade notes
 - **Upgrade with this release's installer.** Unpack the release anywhere
@@ -382,6 +416,21 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
 - A webhook created without a `name` is named after its masked address
   (`https://hooks.example.com/***`) instead of its full address. Existing
   webhooks keep their names.
+- `POST /api/aircraft/` needs a `node_id` (at the top of the body, or the
+  same one in every position) that the credential may act as, and refuses
+  the whole request with 422 when a position is invalid; numbers sent as
+  strings are refused. SENSOR keys may now use it (it required NODE). The
+  edge's own ADS-B decoder sends its positions in its detection batches,
+  which now keep their coordinates and speed (its `latitude`, `longitude`
+  and `ground_speed_kt` were dropped). Aircraft positions older than 24
+  hours are deleted by the first periodic cleanup after the upgrade.
+- `GET /api/aircraft/` returns at most 1000 aircraft, the most recently
+  heard (new `limit`, 1 to 1000, default 1000), and
+  `GET /api/aircraft/{icao}/trail` at most the 5000 newest positions; both
+  answers carry `truncated`, true when more were left out. `max_age`
+  outside 1 to 86400 seconds and the trail's `hours` outside 1 to 24 are
+  now 422 (larger values used to be served); positions older than 24 hours
+  are no longer kept.
 
 ### Known limits
 - **RF scores in the shipped deployment.** The gateway scores live SDR
@@ -1478,8 +1527,10 @@ These changes shipped in the first public release, v0.1.0, on 2026-11-23.
   messages, and the ADS-B aircraft tracks they feed, are now stored under
   the bridge's own tenant: the decoded-message and aircraft stores ignore
   a record's `tenant_id` (for `POST /api/aircraft/` positions too). An
-  ADS-B track is now attributed to the batch's node, not to a node its
-  metadata names.
+  ADS-B track from an edge's detection batch is now attributed to the
+  batch's node, not to a node its metadata names. (`POST /api/aircraft/`
+  still stored a position under the node it named until v0.2.0, which
+  fixes that: GHSA-wh7r-c77f-pw6v.)
 - Bridge: the 10 MB request-body limit checked only `Content-Length`, so
   a chunked body of any size reached the route, which buffered and parsed
   it before authenticating (an unauthenticated client got a 422, not a

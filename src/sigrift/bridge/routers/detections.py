@@ -29,6 +29,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from pydantic import ValidationError
 
 from sigrift.bridge.dependencies import (
     Role,
@@ -52,6 +53,7 @@ from sigrift.bridge.class_map import normalize_class, normalize_family
 from sigrift.bridge.classification_refiner import refine_classification
 from sigrift.bridge.rf_utils import estimate_bandwidth
 from sigrift.bridge.state import AppState
+from sigrift.bridge.storage.aircraft import rejection_summary
 from sigrift.bridge.utils import get_detection_store, utcnow
 
 # Re-export request models for backward compatibility
@@ -283,13 +285,21 @@ def _store_edge_decoded(
             "Failed to store %d edge-decoded messages", len(records), exc_info=True
         )
     if aircraft_store is not None:
-        # ADS-B: also feed the aircraft track store for the ADS-B tab
+        # ADS-B: also feed the aircraft track store for the ADS-B tab.  The
+        # store checks each position; one it refuses is dropped on its own,
+        # and the rest of the batch is stored.
         for dm in records:
             if dm.get("protocol") == "adsb" and isinstance(dm.get("metadata"), dict):
                 track = {**dm["metadata"], "node_id": dm["node_id"]}
                 track.pop("tenant_id", None)
                 try:
                     aircraft_store.insert_position(track)
+                except ValidationError as exc:
+                    logger.debug(
+                        "Dropped an invalid ADS-B position from node %s: %s",
+                        dm["node_id"],
+                        rejection_summary(exc),
+                    )
                 except Exception:
                     logger.debug("Failed to insert aircraft track", exc_info=True)
     return stored
@@ -819,6 +829,12 @@ async def ingest_batch(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid JSON: {exc}",
+        )
+    except RecursionError:
+        # Arrays or objects nested deeper than the parser's recursion limit.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON: nested too deeply",
         )
 
     # Extract edge-decoded messages before pydantic strips extra fields
@@ -1534,6 +1550,12 @@ async def ingest_detection_summary(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid JSON: {exc}",
+        )
+    except RecursionError:
+        # Arrays or objects nested deeper than the parser's recursion limit.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON: nested too deeply",
         )
 
     versioned = isinstance(payload, dict) and "protocol" in payload

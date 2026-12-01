@@ -61,6 +61,8 @@
   `BRIDGE_RETENTION_DAYS`). At ~180K rows/day a 90-day window holds
   ~16M rows / ~1.5 GB; lower it on disk-constrained hosts. Without a
   retention policy this table grows unbounded.
+- Aircraft (ADS-B) positions are kept 24 hours, whatever
+  `BRIDGE_RETENTION_DAYS` says: the periodic cleanup deletes older ones.
 - IQ captures (optional) are 10-100 KB each, stored on filesystem.
 
 ### Sizing Table
