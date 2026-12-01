@@ -253,6 +253,42 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   disassociation frames counted".
 
 ### Security
+- **GHSA-cw6m-jh4x-mh3g: a viewer could read the whole audit log.**
+  `GET /api/detections/anomalies/audit`, documented as listing anomaly
+  operations, returned every audit entry to any signed-in user or API key
+  with the read-only viewer role or above: admin activity, the usernames
+  typed at failed sign-ins with the client address, and the full address of
+  every webhook an admin created or changed. For Slack-, Teams- or
+  Discord-style webhooks that address is itself the credential.
+  `GET /api/export/report` put the newest audit entries of the chosen
+  period in its operator actions for the same roles. Nothing could be
+  changed through either route. Now the anomaly route returns only anomaly
+  operations (dismissing, snoozing and escalating RF, Wi-Fi and Bluetooth
+  anomalies, operator feedback and known RF pattern changes) and refuses
+  any other `action` with 422; the whole log stays at
+  `GET /api/admin/audit`, for admins only. The report lists the whole audit
+  log for an admin and only anomaly operations for other roles
+  (`operator_actions.scope` says which). New `admin_create_webhook` and
+  `admin_update_webhook` entries record a webhook address, and a webhook
+  name that is an address, as its scheme, host and port with the rest
+  masked, followed by a short fingerprint keyed with the audit key, as in
+  `https://hooks.example.com/*** (#1a2b3c4d)`. Two addresses on the same
+  host get different fingerprints, and an address cannot be read back from
+  one. The host name is kept, so a service that puts its token in the host
+  name is not masked. A webhook created without a name used to be named
+  after its full address, which then reached the audit log, the delivery
+  log and the bridge log; it is now named after the masked form, and the
+  bridge log's delivery warnings write the masked form too. Entries
+  written before this release are not rewritten (the audit chain signs
+  them) and still hold full addresses, readable by admins in the audit
+  log, its exports and backups. If an account you do not trust had the
+  viewer role, replace the webhook addresses at the chat service.
+  Reported by [@courier6](https://github.com/courier6).
+- An anomaly feedback note (`POST /api/detections/anomalies/{id}/feedback`)
+  is limited to 500 characters, like a known RF pattern note, and a longer
+  one is refused with 422. An analyst could store a note of up to the
+  10 MB request limit; the audit log kept it, and every viewer's anomaly
+  audit list, report and dashboard activity feed carried it.
 - cookie 0.18.1 → 0.18.3 (RUSTSEC-2026-0594) and url 2.5.8 → 2.5.9
   (RUSTSEC-2026-0592, with form_urlencoded 1.2.3), as the v0.1.0 release
   notes promised. Neither advisory was reachable: the gateway builds no
@@ -333,6 +369,19 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
 - A critical RF source that persists can now raise an alert, and send a
   webhook, once a minute per node and frequency bucket instead of once every
   5 minutes.
+- `GET /api/detections/anomalies/audit` lists only anomaly operations, for
+  every role, admin keys included, and answers 422 to an `action` outside
+  them (the accepted names are in the API reference and `/openapi.json`).
+  A script that read admin, sign-in, IQ, investigation or alert-rule
+  entries there must use `GET /api/admin/audit` with an admin key. In
+  `GET /api/export/report` for viewer and analyst keys, the operator
+  actions (`total`, `by_action`, `recent`) count only anomaly operations;
+  `operator_actions.scope` says `anomaly_operations` or `all`.
+- `POST /api/detections/anomalies/{id}/feedback` answers 422 to a `note`
+  longer than 500 characters.
+- A webhook created without a `name` is named after its masked address
+  (`https://hooks.example.com/***`) instead of its full address. Existing
+  webhooks keep their names.
 
 ### Known limits
 - **RF scores in the shipped deployment.** The gateway scores live SDR

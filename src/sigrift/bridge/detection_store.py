@@ -23,7 +23,7 @@ database access, write locking, and caching.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -328,6 +328,7 @@ class DetectionStore:
         start: str | None = None,
         end: str | None = None,
         severity: str | None = None,
+        actions: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
         return self._audit.get_audit_log(
             limit=limit,
@@ -340,6 +341,7 @@ class DetectionStore:
             start=start,
             end=end,
             severity=severity,
+            actions=actions,
         )
 
     def count_audit_log(self, **kwargs: Any) -> int:

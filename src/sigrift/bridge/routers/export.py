@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from sigrift.bridge.dependencies import Role, require_role
 from sigrift.bridge.models import ExportFormat, ExportReport
 from sigrift.bridge.state import AppState
+from sigrift.bridge.storage.audit import ANOMALY_AUDIT_ACTIONS
 from sigrift.bridge.utils import get_detection_store, utcnow
 
 logger = logging.getLogger(__name__)
@@ -701,8 +702,14 @@ def _collect_report_data(
     request: Request,
     start_dt: datetime,
     end_dt: datetime,
+    full_audit: bool = False,
 ) -> dict[str, Any]:
-    """Gather all report sections from stores and persistence."""
+    """Gather all report sections from stores and persistence.
+
+    *full_audit* (ADMIN callers) lists every audit entry under operator
+    actions; otherwise only anomaly operations (``ANOMALY_AUDIT_ACTIONS``),
+    the entries ``GET /api/detections/anomalies/audit`` also returns.
+    """
 
     store = get_detection_store(request)
     persistence = request.app.state.persistence
@@ -764,7 +771,9 @@ def _collect_report_data(
     top_signals = sorted(signal_counts.items(), key=lambda x: x[1], reverse=True)[:10]
 
     # --- Operator actions (audit log) ---
-    audit_entries = store.get_audit_log(limit=5000)
+    audit_entries = store.get_audit_log(
+        limit=5000, actions=None if full_audit else ANOMALY_AUDIT_ACTIONS
+    )
     audit_in_range = [e for e in audit_entries if _in_range(e.get("timestamp"))]
     # Count by action type
     action_counts: dict[str, int] = {}
@@ -772,6 +781,7 @@ def _collect_report_data(
         act = e.get("action", "unknown")
         action_counts[act] = action_counts.get(act, 0) + 1
     operator_actions = {
+        "scope": "all" if full_audit else "anomaly_operations",
         "total": len(audit_in_range),
         "by_action": dict(
             sorted(action_counts.items(), key=lambda x: x[1], reverse=True)
@@ -876,6 +886,11 @@ def _render_report_html(data: dict[str, Any]) -> str:
     # -- Operator Actions --
     ops = data["operator_actions"]
     lines.append("<h2>Operator Actions</h2>")
+    if ops.get("scope") == "anomaly_operations":
+        lines.append(
+            "<p>Anomaly operations only. The full audit log requires the "
+            "admin role.</p>"
+        )
     lines.append(f"<p>Total audit events: <strong>{ops['total']}</strong></p>")
     if ops["by_action"]:
         lines.append("<table><tr><th>Action</th><th>Count</th></tr>")
@@ -958,7 +973,9 @@ async def export_compliance_report(
     """Generate a compliance/incident report for a time range.
 
     Includes anomaly summary, top signals, operator actions,
-    alert history, and node status.
+    alert history, and node status.  Operator actions cover the whole
+    audit log for ADMIN callers and only anomaly operations for other
+    roles (``operator_actions.scope`` says which).
     """
     import asyncio
 
@@ -971,7 +988,10 @@ async def export_compliance_report(
             detail="end must be after start",
         )
 
-    data = await asyncio.to_thread(_collect_report_data, request, start_dt, end_dt)
+    full_audit = getattr(request.state, "key_role", Role.VIEWER) >= Role.ADMIN
+    data = await asyncio.to_thread(
+        _collect_report_data, request, start_dt, end_dt, full_audit
+    )
 
     if format == ExportFormat.html:
         html_content = _render_report_html(data)

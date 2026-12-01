@@ -53,7 +53,7 @@ from datetime import datetime, timezone
 from ipaddress import ip_address
 from typing import Any, Callable
 import urllib.request
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit
 
 from sigrift.bridge.storage.webhook_retries import WebhookRetryStore
 
@@ -407,6 +407,57 @@ class WebhookHTTPError(Exception):
         self.status = status
 
 
+def redact_webhook_url(url: Any) -> str:
+    """A webhook URL with everything after the host and port masked.
+
+    Keeps the scheme, host and port, and replaces any path, query or
+    fragment with ``/***``; user information is dropped.  Chat webhooks
+    (Slack, Teams, Discord and the like) carry their token in the path, so
+    the full URL is a credential: it is kept only in the webhook
+    configuration, and the audit log, the bridge log and a webhook's
+    default name use this form.  The host name is kept as it is.  A value
+    that does not parse as an http(s) URL with a host gives ``[redacted]``.
+    """
+    if not isinstance(url, str):
+        return "[redacted]"
+    try:
+        parts = urlsplit(url.strip())
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        return "[redacted]"
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https") or not host:
+        return "[redacted]"
+    if ":" in host:
+        host = f"[{host}]"
+    netloc = host if port is None else f"{host}:{port}"
+    has_rest = parts.path not in ("", "/") or parts.query or parts.fragment
+    return f"{scheme}://{netloc}{'/***' if has_rest else ''}"
+
+
+def is_http_url(value: Any) -> bool:
+    """Whether *value* is a string whose URL scheme is http or https."""
+    if not isinstance(value, str):
+        return False
+    try:
+        scheme = urlsplit(value.strip()).scheme
+    except ValueError:
+        return False
+    return scheme.lower() in ("http", "https")
+
+
+def webhook_log_name(webhook: dict[str, Any]) -> str:
+    """A webhook's name for log lines.
+
+    Before 0.2.0 a webhook created without a name was named after its full
+    URL, and such names are still stored; a name that is an http(s) URL is
+    written in its ``redact_webhook_url`` form.
+    """
+    name = webhook.get("name") or webhook.get("id") or ""
+    return redact_webhook_url(name) if is_http_url(name) else str(name)
+
+
 def _retry_queue_max() -> int:
     raw = os.environ.get("BRIDGE_WEBHOOK_RETRY_QUEUE_MAX", "").strip()
     if not raw:
@@ -738,7 +789,7 @@ class NotificationManager:
         webhook = {
             "id": secrets.token_hex(6),
             "url": url,
-            "name": name or url,
+            "name": name or redact_webhook_url(url),
             "enabled": True,
             "severity_filter": severity_filter or ["critical", "warning"],
             "signing_secret": secrets.token_hex(32),
@@ -996,9 +1047,7 @@ class NotificationManager:
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception(
-                "Webhook delivery to %s failed", webhook.get("name", webhook.get("id"))
-            )
+            logger.exception("Webhook delivery to %s failed", webhook_log_name(webhook))
 
     def _delivery_done(self, task: asyncio.Task) -> None:
         self._pending.discard(task)
@@ -1174,8 +1223,8 @@ class NotificationManager:
             self._log_delivery(webhook, alert, success=False, error=str(exc))
             logger.warning(
                 "Webhook DNS/port check failed: %s → %s: %s",
-                webhook["name"],
-                url,
+                webhook_log_name(webhook),
+                redact_webhook_url(url),
                 exc,
             )
             await self._queue_current_initial_failure(
@@ -1212,8 +1261,8 @@ class NotificationManager:
                 self._log_delivery(webhook, alert, success=False, error=str(exc))
                 logger.warning(
                     "Webhook delivery failed: %s → %s: %s",
-                    webhook["name"],
-                    url,
+                    webhook_log_name(webhook),
+                    redact_webhook_url(url),
                     exc,
                 )
                 await self._queue_current_initial_failure(
