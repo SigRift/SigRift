@@ -1771,8 +1771,14 @@ class FakeDockerHost:
         return [p.read_bytes() for p in sorted(self.dir.glob("engine-stdin.*"))]
 
     def env(self, **extra) -> dict:
+        # COVERAGE_PROCESS_*: under CI's --cov (.coveragerc patch=subprocess)
+        # every python3 an installer run starts would load coverage, walk the
+        # whole source tree at exit and write a ~160 KB data file, though the
+        # installers' python is embedded and measures no file. Thousands of
+        # such runs pushed the scripts job past its time limit.
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("COMPOSE_", "BRIDGE_", "SIGRIFT_", "UC_", "DOCKER_"))}
+               if not k.startswith(("COMPOSE_", "BRIDGE_", "SIGRIFT_", "UC_", "DOCKER_",
+                                    "COVERAGE_PROCESS_"))}
         env.update({"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "LC_ALL": "C",
                     "HOME": str(self.tmp), "FAKE_DOCKER_STATE": str(self.state_path),
                     "SIGRIFT_UPGRADE_PROMPT_SECONDS": "0"})
