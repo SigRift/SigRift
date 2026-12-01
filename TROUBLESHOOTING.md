@@ -487,6 +487,115 @@ up`) by hand: either would start a container on half-restored data.
 
 ---
 
+## A source install's rollback refuses
+
+`scripts/quickstart.sh --rollback` (or the copy a guarded upgrade keeps in
+the state directory, `bash ~/.local/state/sigrift/<project>/quickstart.sh`)
+checks the checkout before anything changes. Each refusal ends with
+`Nothing was changed.`:
+
+| It says | What to do |
+|---|---|
+| `the checkout is at <A>, the restore point at <B>` | `git checkout <B>` (its `Next:` line has the command), then the same `--rollback` again |
+| `docker-compose.yml ... differ from commit <B>` | `git stash` the local change to the tracked compose files, then roll back |
+| `that restore point does not know the commit its images came from` | the upgrade (or `--snapshot`) that took it ran while no commit was recorded for the install, and nothing proved which commit ran before (v0.1.x built from a modified checkout; another commit of git's reflog with the same bridge sources but other build inputs; a reflog that does not reach back to it). Check out the commit it ran before and add `--commit <that commit>` |
+| `restore point <ID> records no images of the version it holds` | an older `quickstart.sh` took it (`--snapshot`, or before an import) without recording its images, so a rollback would start the current images on its older data: `--rollback` does not use it. Choose another point (`--list-snapshots`) or restore your backup |
+| `restore point <ID> records its commit (<B>); --commit is only for a restore point that records none` | leave `--commit` out |
+| `usage: scripts/quickstart.sh [--dashboard-only ...` (exit 2) right after `git checkout` of an old commit | that commit's quickstart.sh has no `--rollback` (v0.1.x): run the copy in the state directory instead |
+| `this copy of quickstart.sh acts on the checkout whose .sigrift-state names ...` | run the copy in its checkout (`cd` there first); it runs only `--rollback`, `--rollback --finish`, `--status`, `--resume`, `--abort` and `--list-snapshots` |
+| `the images of <B> are gone, and this checkout's build inputs differ from commit <B> (...)` | the kept images were pruned, and a rebuild from a checkout with local changes or untracked files under `src/` (or the compose files) would not be `<B>`'s images: `git stash -u`, roll back, then `git stash pop` |
+| `the images of <B> are gone, and building <service> from this checkout failed; nothing was changed` | the kept images were pruned and the rebuild failed (no network for the base images, a full disk): fix that and roll back again; the compose tags still name the images that run |
+
+One stop comes after the data was swapped (exit 4, `--status` says the
+rollback stopped at step `rb-qs-images`): `the restore point's image of
+<service> is gone (it was there when the rollback began)`. Something
+removed the image while the rollback ran: tag it back
+(`docker tag <its id> <project>-<service>`) and `--resume`, or `--abort`,
+which puts the data of before the rollback back and starts the images
+that ran then.
+
+---
+
+## After `--abort` of a source install's rollback
+
+`--abort` of a quickstart rollback starts the images that ran before it
+(the newer commit's) while the checkout is still at the commit you rolled
+back to. It starts them with the newer commit's compose files, which the
+rollback kept in `<state>/logs/rollback-<id>/compose-from/` when it began
+(the older commit's `docker-compose.yml` may not pass on what the newer
+images need, such as `BRIDGE_KEYSTORE_KEY`), and ends with:
+
+```text
+    <newer> runs with its own compose files, but the checkout is still at <older> ...
+Next: git -C <checkout> checkout <newer>
+```
+
+Run that `git checkout` before you run `quickstart.sh` there again: the
+older commit's `scripts/quickstart.sh` (v0.1.0's has no guard) would
+build and start the older images on the newer data. Only another
+`--rollback` to the older commit runs from where the checkout is.
+
+`--status` shows the same `git -C <checkout> checkout <newer>` on its
+`next` line until the checkout is there. When the rollback had stopped
+before it stopped the stack (it failed while it staged the restore
+point), `--abort` says `The rollback stopped before it stopped the stack,
+so the containers of <newer> are as they were` and gives the same advice.
+
+When it says `<newer> runs, but with the compose files of <older> ...
+(its own could not be kept)`, git could not give the newer commit's
+compose files when the rollback began. Then `/api/health` may report
+`"crypto_key_persistence": "disabled"` and imported protocol decryption
+keys `not_loaded` (Admin -> Crypto Keys) until the newer images start with
+their own files: `cd <checkout> && git checkout <newer> &&
+scripts/quickstart.sh` (its `Next:` line), a re-run that starts them as
+they are. When it says `<newer> did not start again (see the WARNING
+above)`, fix what the `WARNING` and `docker compose logs` show, then run
+that same command. When the rollback took an interrupted upgrade over,
+the command ends in `scripts/quickstart.sh --resume`: the upgrade's
+journal is back, and `--resume` goes on with it.
+
+A rollback refused after the stack stopped (`the staged copy of restore
+point ... changed while <newer> kept serving`) starts the newer images
+again the same way and prints the same `git checkout` advice; a new
+`--rollback` needs the checkout where it is. When that start fails, the
+run says `This rollback was refused before it changed anything (...)` and
+its `Then:` line is the `cd <checkout> && git checkout <newer> &&
+scripts/quickstart.sh` command, not a `docker compose up -d` in the older
+checkout.
+
+`--resume` of an upgrade or a rollback refuses while the checkout is at
+another commit than the one whose images its next steps start (`... goes
+on with the images of <commit> and the checkout's compose files, but the
+checkout is at <other>`): run its `Next:` line, which checks that commit
+out and resumes there.
+
+---
+
+## quickstart.sh: "startup verification failed" with two-factor sign-in
+
+The closing check of `scripts/quickstart.sh` logs in with the admin
+password from `.env`. When the admin account has two-factor sign-in
+(TOTP), the password step answers with a two-factor challenge and no
+session, and the check has no code to give. Since the source-path fixes it
+counts that challenge (for that account) as a working login and prints:
+
+```text
+    OK   POST /api/auth/login (password accepted; the account asks for its second factor)
+    OK   /api/auth/me refuses a request without a session (401)
+    OK   bridge /api/ready (its database)
+    NOTE the admin account signs in with a second factor, so the checks that need a session ... were not run
+```
+
+An older `quickstart.sh` failed `/api/auth/me` and `/api/detections/recent`
+there and exited 1 although the stack was fine. A `FAIL` now means what it
+says: `POST /api/auth/login` (a wrong password in `.env`, or a challenge for
+another account), `/api/auth/me refuses ...` (the gateway answered a
+request without a session with something other than 401), or
+`bridge /api/ready` (the bridge's database does not answer:
+`docker compose logs --tail=60 bridge`).
+
+---
+
 ## A rollback cannot read keys.json, the registry or webhooks.json
 
 To keep the revocations made since the restore point (revoked API keys and
@@ -523,7 +632,8 @@ the plan showed.
 `.sigrift-replaced-<id>/` holds the data a rollback replaced (the version
 before it, or the failed upgrade's), kept so you can still get it back by
 hand. It doubles that disk use until `bash install-release.sh --rollback
---finish` or the next upgrade that succeeds removes it; the bridge's
+--finish` (`scripts/quickstart.sh --rollback --finish` in a source checkout)
+or the next upgrade that succeeds removes it; the bridge's
 disk-usage warning may count it meanwhile. `.sigrift-restore-<id>/` is a
 restore point being staged by a rollback; a leftover one belongs to an
 interrupted rollback (`--status`). An upgrade or rollback refuses while a

@@ -188,6 +188,9 @@ async def run_maintenance(
     - ``purge_wifi_anomalies`` -- delete WiFi anomalies older than retention_days
     - ``purge_wifi_metadata`` -- delete WiFi metadata (retention_days used as hours)
     - ``purge_wifi_hourly`` -- delete hourly WiFi summaries older than retention_days
+    - ``purge_aircraft_tracks`` -- delete aircraft positions older than
+      retention_hours (or retention_days * 24), and the rows the aircraft
+      reads skip (dated ahead of the clock, or holding a non-number)
     - ``purge_audit_log`` -- refused (409): the audit log is archived and
       purged only by the gateway (see ``_AUDIT_RETENTION_DETAIL``)
     - ``purge_iq_captures`` -- delete IQ capture files older than retention_days
@@ -277,6 +280,17 @@ async def _execute_maintenance(
     elif task == "purge_wifi_hourly":
         deleted = await asyncio.to_thread(store.cleanup_wifi_hourly, days)
         result["deleted"] = deleted
+
+    elif task == "purge_aircraft_tracks":
+        # Also deletes the rows the aircraft reads skip (dated ahead of the
+        # clock, or a non-number where a number belongs), whatever their age.
+        aircraft_store = getattr(store, "_aircraft", None)
+        if aircraft_store is None:
+            raise HTTPException(status_code=404, detail="Aircraft store not available")
+        hours = retention_hours if retention_hours is not None else days * 24
+        deleted = await asyncio.to_thread(aircraft_store.cleanup_stale, hours)
+        result["deleted"] = deleted
+        result["note"] = f"Used {hours}h retention"
 
     elif task == "aggregate_wifi":
         # cutoff_hours defaults to 2; use retention_days as cutoff_hours

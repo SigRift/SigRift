@@ -34,7 +34,7 @@ import math
 import os
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -60,6 +60,41 @@ _HMAC_MISMATCH = "HMAC of the entry's fields chained from its predecessor"
 # Rust gateway's ``HMAC_MISSING``.
 _HMAC_MISSING = (
     "an HMAC: only entries before the chain's first signed entry may have none"
+)
+
+#: The audit actions the bridge writes for anomaly operations: triage of RF,
+#: Wi-Fi and Bluetooth anomalies, operator feedback, and known RF patterns.
+#: Roles below ADMIN read only these (``GET /api/detections/anomalies/audit``
+#: and the report export).  Every other entry in the shared table (account,
+#: key, webhook and configuration administration, sign-ins and sign-in
+#: failures, written by the bridge and by the gateway) is read through the
+#: admin audit routes only.  A new anomaly action must be added here to be
+#: listed for those roles.
+ANOMALY_AUDIT_ACTIONS: frozenset[str] = frozenset(
+    {
+        # RF anomalies (routers/detection_audit.py)
+        "dismiss_rf",
+        "snooze_rf",
+        "bulk_dismiss_rf",
+        "bulk_snooze_rf",
+        "bulk_escalate_rf",
+        "feedback",
+        # Known RF patterns (storage/known_signals.py)
+        "baseline",
+        "known_signal_create",
+        "known_signal_update",
+        "known_signal_remove",
+        # Wi-Fi anomalies (routers/wifi.py)
+        "wifi_anomaly_dismiss",
+        "wifi_anomaly_bulk_dismiss",
+        "wifi_anomaly_snooze",
+        "wifi_anomaly_escalate",
+        "wifi_anomaly_reeval_dismiss",
+        # Bluetooth anomalies (routers/bluetooth.py)
+        "bt_anomaly_dismiss",
+        "bt_anomaly_bulk_dismiss",
+        "bt_anomaly_snooze",
+    }
 )
 
 # Pin each development file's resolved key for this process. Re-reading a
@@ -163,6 +198,27 @@ def _load_dev_audit_secret(audit_key_file: Path) -> bytes:
             exc,
         )
         return hashlib.sha256(_secrets.token_bytes(32)).digest()
+
+
+#: Prefix that keeps ``audit_fingerprint`` digests apart from chain HMACs.
+_FINGERPRINT_DOMAIN = b"sigrift-audit-fingerprint\x00"
+
+
+def audit_fingerprint(value: str) -> str:
+    """A short keyed digest of *value* for an audit entry (8 hex digits).
+
+    Lets an entry tell two masked values apart, for example two webhook
+    URLs on the same host, without holding either value.  It is an
+    HMAC-SHA256 under the audit HMAC key, so equal values give equal
+    fingerprints while that key is unchanged, and a value cannot be checked
+    against a fingerprint without the key.
+    """
+    digest = hmac.new(
+        _get_audit_secret(),
+        _FINGERPRINT_DOMAIN + value.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return digest[:8]
 
 
 def _compute_hmac(
@@ -589,6 +645,7 @@ class AuditStore:
         start: str | None = None,
         end: str | None = None,
         severity: str | None = None,
+        actions: Collection[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Query the audit log with optional filters.
 
@@ -600,6 +657,9 @@ class AuditStore:
             Number of entries to skip (for pagination).
         action : str or None
             Filter by action type.
+        actions : collection of str or None
+            Only entries whose action is one of these; an empty collection
+            matches nothing.  Applied in the query, before ``limit``.
         target_id : str or None
             Filter by target detection ID.
         operator : str or None
@@ -625,6 +685,15 @@ class AuditStore:
         if action is not None:
             clauses.append("action = ?")
             params.append(action)
+        if actions is not None:
+            if isinstance(actions, str):
+                raise TypeError("actions must be a collection of action names")
+            allowed = sorted(set(actions))
+            if allowed:
+                clauses.append(f"action IN ({', '.join('?' * len(allowed))})")
+                params.extend(allowed)
+            else:
+                clauses.append("0")
         if target_id is not None:
             clauses.append("target_id = ?")
             params.append(target_id)

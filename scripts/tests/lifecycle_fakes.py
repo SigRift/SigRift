@@ -344,7 +344,10 @@ with open(LOG, "a") as f:
 def fail_at():
     """fail_at: {argv regex: rc}, {argv regex: [rc, n]} (fail after the
     first n matching calls) or {argv regex: {"rc": rc, "skip": n,
-    "env_has": text}} (only while ./.env contains text)."""
+    "env_has": text, "kill": pgid}} (only while ./.env contains text;
+    "kill": a power loss of the installer's detached part, SIGKILL to the
+    whole session setsid-exec made, never to process group PGID, the
+    test's own: elsewhere the call just fails with rc)."""
     joined = " ".join(args)
     for pat, rule in (st.get("fail_at") or {}).items():
         if not re.search(pat, joined):
@@ -363,6 +366,9 @@ def fail_at():
         st["fail_counts"][pat] = seen + 1
         save(st)
         if seen >= int(rule.get("skip", 0)):
+            pg = os.getpgrp()
+            if rule.get("kill") and pg == os.getsid(0) and pg != int(rule["kill"]):
+                os.killpg(pg, 9)
             sys.exit(int(rule["rc"]))
 fail_at()
 
@@ -580,15 +586,110 @@ def evaluate(vals, data):
                              "mfa": fp(keyb(mfa), "mfa") if keyb(mfa) else None,
                              "keystore": fp(keyb(ks), "keystore") if keyb(ks) else None}}
 
+def norm(ref):
+    """REF without an implied :latest."""
+    return ref[:-len(":latest")] if ref.endswith(":latest") else ref
+
+# "store": None (the lenient default: any sha256:... id exists), "overlay2"
+# (the classic store: an image is its config digest; a rebuild of the same
+# inputs gives the same id; an image a tag no longer names stays dangling,
+# addressable by id, until rmi finds it unused) or "containerd" (the
+# containerd image store: the id is the manifest list's digest, new at
+# every build unless BUILDX_NO_DEFAULT_ATTESTATIONS; an image exists only
+# while a name holds it, so moving a tag makes the old one vanish).
+STORE = st.get("store")
+
 def image_info(image):
     """A local image by reference or by id (sha256:...)."""
     imgs = st.get("images") or {}
+    image = norm(image)
     if image in imgs:
         return imgs[image]
     for ref, info in imgs.items():
-        if image in (info.get("id"), "sha256:" + hashlib.sha256(ref.encode()).hexdigest()):
+        if image == info.get("id") or (not STORE and image == "sha256:" + hashlib.sha256(ref.encode()).hexdigest()):
             return info
+    if STORE == "overlay2":
+        return (st.get("dangling") or {}).get(image) or {}
     return {}
+
+def in_use(iid):
+    return any(c.get("image_id") == iid for c in st["containers"])
+
+def drop_name(ref):
+    """REF stops naming its image: overlay2 keeps the image dangling;
+    containerd loses it when no other name holds it."""
+    imgs = st.setdefault("images", {})
+    old = imgs.pop(norm(ref), None)
+    if old is None or not old.get("id"):
+        return
+    if STORE == "overlay2" and not any(i.get("id") == old["id"] for i in imgs.values()):
+        st.setdefault("dangling", {})[old["id"]] = old
+
+def identity(info, image):
+    """`{{json .RootFS.Layers}} {{json .Config}}`: what the image holds."""
+    return json.dumps([info.get("content") or info.get("id") or image]) + " " + json.dumps(
+        {"Labels": info.get("labels") or {}})
+
+def git_fake():
+    """The fake git's HEAD, local changes ({path: content}, or {"*": ...}
+    for a tree where everything differs; {} for a clean one) and commits
+    (FakeGit's files)."""
+    path = os.environ.get("FAKE_GIT_HEAD") or ""
+    try:
+        head = open(path).read().strip()
+    except OSError:
+        head = ""
+    try:
+        meta = json.load(open(path + ".json"))
+    except (OSError, ValueError):
+        meta = {}
+    try:
+        dirty = json.load(open(path + ".dirty"))
+    except OSError:
+        dirty = {}
+    except ValueError:
+        dirty = {"*": "1"}
+    if not isinstance(dirty, dict):
+        dirty = {"*": "1"}
+    return head, dirty, meta
+
+def fake_build(project, svcs):
+    """compose build in a store mode: each service's <project>-<service>
+    image from the checkout's inputs (the fake git's HEAD and local
+    changes). build_salt stands for what changes an image but not its
+    inputs: a build whose cache is gone (new layers), a newer base image.
+    The image gets the label org.sigrift.build-inputs from
+    $SIGRIFT_BUILD_INPUTS when the checkout's docker-compose.yml declares it."""
+    head, dirty, meta = git_fake()
+    tree = ((meta.get("commits") or {}).get(head) or {}).get("tree") or {}
+    if dirty.get("*"):
+        tree = dict(tree, **{"src/sigrift/dirty.py": "d" * 40})
+    tree = dict(tree, **dict((p_, hashlib.sha1(("blob:" + v).encode()).hexdigest())
+                             for p_, v in dirty.items() if p_.startswith("src/sigrift/")))
+    attest = (os.environ.get("BUILDX_NO_DEFAULT_ATTESTATIONS") or "").lower() not in ("1", "true")
+    labels = {}
+    try:
+        declared = "org.sigrift.build-inputs" in open("docker-compose.yml").read()
+    except OSError:
+        declared = False
+    if declared and os.environ.get("SIGRIFT_BUILD_INPUTS"):
+        labels["org.sigrift.build-inputs"] = os.environ["SIGRIFT_BUILD_INPUTS"]
+    for svc in svcs:
+        ref = "%s-%s" % (project, svc)
+        content = hashlib.sha256(("content:%s:%s:%s:%s:%s" % (ref, head, json.dumps(dirty, sort_keys=True), st.get("build_salt", ""), json.dumps(labels))).encode()).hexdigest()
+        if STORE == "containerd" and attest:
+            n = st.get("build_counter", 0) + 1
+            st["build_counter"] = n
+            iid = "sha256:" + hashlib.sha256(("index:%s:%d" % (content, n)).encode()).hexdigest()
+        else:
+            iid = "sha256:" + hashlib.sha256(("image:" + content).encode()).hexdigest()
+        st.setdefault("build_log", []).append({"service": svc, "id": iid, "attestations": attest})
+        if (st.get("images") or {}).get(ref, {}).get("id") == iid:
+            continue
+        drop_name(ref)
+        st.setdefault("images", {})[ref] = {"id": iid, "content": content, "newest_migration": 56,
+                                            "src": tree, "labels": labels}
+        (st.get("dangling") or {}).pop(iid, None)
 
 VOLDIR = os.path.join(os.path.dirname(STATE), "volumes")
 
@@ -768,6 +869,11 @@ def engine(image):
     if op in replies:
         out(json.dumps(replies[op]))
         sys.exit(0 if replies[op].get("ok") else 1)
+    if op == "src-blobs":
+        # The bridge image's source files (a build copies the checkout's).
+        out(json.dumps({"format": 1, "ok": True, "op": "src-blobs",
+                        "blobs": image_info(image).get("src") or {}}))
+        return
     if op == "image-info":
         info = image_info(image)
         out(json.dumps({"format": 1, "ok": True, "op": "image-info",
@@ -840,6 +946,38 @@ def engine(image):
             facts["audit_chain"] = {"chain": "no-db", "head_id": None, "head_tag": None, "at": {}}
     out(json.dumps(facts))
 
+def gateway_mounts_tls(paths):
+    """Whether the compose files PATHS give the gateway the ./tls mount
+    (release_write_override's and quickstart's overrides do)."""
+    for path in paths:
+        try:
+            text = open(path).read()
+        except OSError:
+            continue
+        top = svc_ = key = None
+        for line in text.splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            ind = len(line) - len(line.lstrip(" "))
+            body = line.strip()
+            if ind == 0:
+                top, svc_, key = body.split(":", 1)[0], None, None
+            elif top != "services":
+                continue
+            elif ind == 2:
+                svc_, key = body.split(":", 1)[0], None
+            elif ind == 4:
+                key = body.split(":", 1)[0]
+            elif svc_ == "gateway" and key == "volumes" and re.match(
+                    r"""-\s*["']?\./tls:/app/tls(:ro)?["']?\s*$""", body):
+                return True
+    return False
+
+def add_network(name):
+    nets = st.setdefault("networks", [])
+    if name not in nets:
+        nets.append(name)
+
 cmd = args[0] if args else ""
 if cmd == "compose":
     rest = args[1:]
@@ -863,7 +1001,14 @@ if cmd == "compose":
                 out("%s=%s\n" % (k, v))
             sys.exit(0)
         imgs = images_of(files[0] if files else "docker-compose.yml")
-        out(json.dumps({"name": project, "services": dict((s, {"image": i}) for s, i in imgs.items())}) + "\n")
+        services = dict((s, {"image": i}) for s, i in imgs.items())
+        if st.get("config_bridge_env"):
+            # What quickstart's smoke reads to log in: the bridge's admin
+            # user and password as Compose resolves them from .env.
+            vals = dotenv(env_file or ".env")
+            services.setdefault("bridge", {})["environment"] = dict(
+                (k, vals[k]) for k in ("BRIDGE_ADMIN_USER", "BRIDGE_ADMIN_PASSWORD") if k in vals)
+        out(json.dumps({"name": project, "services": services}) + "\n")
         sys.exit(0)
     if verb == "pull":
         sys.exit(int(st.get("compose_pull_rc", 0)))
@@ -878,6 +1023,15 @@ if cmd == "compose":
         # lines): its services are the fake's compose_services.
         for svc in (targets or [s for s in imgs] or (st.get("compose_services") or "").split()):
             name = "%s-%s-1" % (project, svc)
+            if STORE and not imgs.get(svc):
+                # A build-only service runs <project>-<service>: built when
+                # it is missing, unless --no-build (then a missing one fails).
+                if not image_info("%s-%s" % (project, svc)):
+                    if "--no-build" in rest:
+                        sys.stderr.write("Error response from daemon: No such image: %s-%s\n" % (project, svc))
+                        sys.exit(1)
+                    fake_build(project, [svc])
+                imgs[svc] = "%s-%s" % (project, svc)
             c = container(name)
             if c is None:
                 c = {"id": hashlib.sha256(name.encode()).hexdigest()[:12], "name": name, "project": project,
@@ -893,8 +1047,23 @@ if cmd == "compose":
                 # An existing container starts as it was (its image and env).
                 c.update(state="exited" if exits.get(svc) else "running", started_at=time.time())
                 continue
+            # The compose files the container was made with (-f, else the
+            # project folder's docker-compose.yml): the first one's sha256,
+            # and with compose_env_passthrough a .env key reaches the
+            # container only when that file passes it on (${KEY...}), as
+            # Compose does (v0.1.0's had no BRIDGE_KEYSTORE_KEY).
+            main = os.path.join(pdir, files[0]) if files else os.path.join(pdir, "docker-compose.yml")
+            try:
+                main_text = open(main).read()
+            except OSError:
+                main_text = ""
+            cenv = dotenv(".env")
+            if st.get("compose_env_passthrough"):
+                cenv = dict((k, v) for k, v in cenv.items() if "${%s" % k in main_text)
             c.update(state="exited" if exits.get(svc) else "running", working_dir=os.getcwd(),
-                     image=imgs.get(svc, c.get("image", "")), env=dotenv(".env"), started_at=time.time())
+                     image=imgs.get(svc, c.get("image", "")), env=cenv, started_at=time.time(),
+                     compose_files=[os.path.join(pdir, f) for f in files] or [main],
+                     compose_sha=hashlib.sha256(main_text.encode()).hexdigest())
             c.pop("image_id", None)
             if (st.get("images") or {}).get(c["image"], {}).get("id"):
                 c["image_id"] = st["images"][c["image"]]["id"]
@@ -914,6 +1083,18 @@ if cmd == "compose":
             if svc == "gateway":
                 c["mounts"] = ["%s_bridge_data" % project]
                 c["ports"] = "127.0.0.1:%s->8444/tcp" % st.get("published_port", "8444")
+                # The ./tls bind mount the compose files give it (no -f: the
+                # folder's compose file and override, as Compose loads them).
+                tls = gateway_mounts_tls(files or [os.path.join(pdir, n) for n in (
+                    "docker-compose.yml", "docker-compose.override.yml",
+                    "docker-compose.override.yaml")])
+                c["binds"] = ["./tls:/app/tls:ro"] if tls else []
+                if st.get("gateway_needs_tls_mount") and not tls and \
+                        dotenv(".env").get("UC_TLS_CERT", "").startswith("/app/tls/"):
+                    # "tls: load TLS config: No such file or directory"
+                    c["state"] = "exited"
+                add_network("%s_default" % project)
+            add_network("%s_backend" % project)
         save(st)
         sys.exit(0)
     if verb == "ps":
@@ -950,6 +1131,11 @@ if cmd == "compose":
         sys.exit(0)
     if verb == "port":
         out("127.0.0.1:%s\n" % st.get("published_port", "8444")); sys.exit(0)
+    if "exec" in rest:
+        # `compose exec SERVICE CMD...`: exec_rc (0 by default) is CMD's exit.
+        with open(LOG + ".exec", "a") as f:
+            f.write(json.dumps(rest[rest.index("exec") + 1:]) + "\n")
+        sys.exit(int(st.get("exec_rc", 0)))
     if verb == "create" and st.get("compose_create_volumes", True):
         # Phase 2 (14.6): `compose create` makes the services' volumes, with
         # the Compose labels, and never-started containers.
@@ -970,6 +1156,7 @@ if cmd == "compose":
                                          "state": "created", "image": "", "env": {},
                                          "mounts": ["%s_%s" % (project, v) for v in vols],
                                          "ports": "", "working_dir": pdir})
+            add_network("%s_%s" % (project, "default" if svc != "bridge" else "backend"))
         save(st)
         sys.exit(int(st.get("compose_create_rc", 0)))
     if verb == "rm":
@@ -981,6 +1168,17 @@ if cmd == "compose":
     if verb in ("down", "create", "images", "build"):
         if verb == "build" and st.get("build_rc"):
             sys.exit(int(st["build_rc"]))
+        if verb == "build" and STORE:
+            if os.path.exists("docker-compose.yml") and open("docker-compose.yml").readline().startswith("# SigRift hold stub"):
+                # The hold stub declares no service of the stack.
+                svcs_ = [a for a in rest[rest.index("build") + 1:] if not a.startswith("-")]
+                sys.stderr.write("no such service: %s\n" % (svcs_[0] if svcs_ else "bridge"))
+                sys.exit(1)
+            svcs_ = [a for a in rest[rest.index("build") + 1:] if not a.startswith("-")] or \
+                (st.get("compose_services") or "bridge\ngateway\n").split()
+            fake_build(project, svcs_)
+            save(st)
+            sys.exit(0)
         if verb == "build":
             for svc, ref in (st.get("build_images") or {}).items():
                 st.setdefault("images", {})[ref] = dict(st["images"].get(ref) or {},
@@ -1019,10 +1217,24 @@ if cmd == "volume" and args[1:2] == ["create"]:
     out(name + "\n")
     sys.exit(0)
 if cmd == "rmi" or (cmd == "image" and args[1:2] == ["rm"]):
+    rc = 0
     for ref in [a for a in args[1:] if not a.startswith("-") and a != "rm"]:
-        (st.get("images") or {}).pop(ref, None)
+        if not STORE:
+            (st.get("images") or {}).pop(ref, None)
+            continue
+        info = (st.get("images") or {}).get(norm(ref))
+        if info is None:
+            rc = 1
+            continue
+        others = [r for r, i in st["images"].items() if r != norm(ref) and i.get("id") == info.get("id")]
+        if not others and in_use(info.get("id")):
+            # conflict: a container uses the image this last name holds
+            sys.stderr.write("Error response from daemon: conflict: unable to remove repository reference %s (must force)\n" % ref)
+            rc = 1
+            continue
+        st["images"].pop(norm(ref))
     save(st)
-    sys.exit(0)
+    sys.exit(rc)
 if cmd == "image" and args[1:2] == ["ls"]:
     for ref in sorted(st.get("images") or {}):
         out(ref + "\n")
@@ -1062,7 +1274,10 @@ if cmd == "inspect":
                                    "Log": c.get("health_log") or []}}) + "\n")
     elif ".Config.Image" in fmt:
         iid = c.get("image_id") or "sha256:" + hashlib.sha256(c.get("image", "").encode()).hexdigest()
-        out("%s %s %s\n" % (iid, c.get("image", ""), c.get("service", "")))
+        line = fmt.replace("{{.Image}}", iid).replace("{{.Config.Image}}", c.get("image", ""))
+        line = re.sub(r'\{\{index \.Config\.Labels "com\.docker\.compose\.service"\}\}',
+                      c.get("service", ""), line)
+        out(line + "\n")
     elif ".Image" in fmt:
         out(c.get("image_id") or "sha256:" + hashlib.sha256(c.get("image", "").encode()).hexdigest() + "\n")
     else:
@@ -1072,6 +1287,26 @@ if cmd == "image" and args[1:2] == ["inspect"]:
     ref = args[-1]
     imgs = st.get("images") or {}
     fmt = opt("--format") or ""
+    if "Config.Labels" in fmt:
+        info = image_info(ref)
+        if not info and (STORE or not (ref in imgs or ref.startswith("sha256:"))):
+            sys.stderr.write("Error: No such image: %s\n" % ref)
+            sys.exit(1)
+        key = re.search(r'Labels "([^"]+)"', fmt).group(1)
+        out((info.get("labels") or {}).get(key, "") + "\n")
+        sys.exit(0)
+    if STORE or "RootFS.Layers" in fmt:
+        info = image_info(ref)
+        if not info and (STORE or not ref.startswith("sha256:")):
+            sys.stderr.write("Error: No such image: %s\n" % ref)
+            sys.exit(1)
+        if "RootFS.Layers" in fmt:
+            out(identity(info, ref) + "\n")
+        elif "RepoDigests" in fmt:
+            out(norm(ref).rsplit(":", 1)[0] + "@sha256:" + hashlib.sha256(("digest:" + ref).encode()).hexdigest() + "\n")
+        else:
+            out((info.get("id") or ref) + "\n")
+        sys.exit(0)
     if st.get("image_ids_strict") and ref.startswith("sha256:"):
         if not image_info(ref) and not any(i.get("id") == ref for i in imgs.values()):
             sys.exit(1)
@@ -1084,6 +1319,19 @@ if cmd == "image" and args[1:2] == ["inspect"]:
             out((imgs.get(ref, {}).get("id") or "sha256:" + hashlib.sha256(ref.encode()).hexdigest()) + "\n")
         sys.exit(0)
     sys.exit(1)
+if cmd == "tag" and STORE:
+    src_, dst = args[1], norm(args[2])
+    info = image_info(src_)
+    if not info:
+        sys.stderr.write("Error response from daemon: No such image: %s\n" % src_)
+        sys.exit(1)
+    info = dict(info)
+    if (st.get("images") or {}).get(dst, {}).get("id") != info.get("id"):
+        drop_name(dst)
+    st.setdefault("images", {})[dst] = info
+    (st.get("dangling") or {}).pop(info.get("id"), None)
+    save(st)
+    sys.exit(0)
 if cmd == "tag":
     src_, dst = args[1], args[2]
     imgs = st.setdefault("images", {})
@@ -1109,6 +1357,9 @@ if cmd == "pull":
 if cmd == "run":
     if "--entrypoint" in args and "python3" in args:
         image = args[args.index("-c") - 1]
+        if STORE and not image_info(image):
+            sys.stderr.write("docker: Error response from daemon: No such image: %s\n" % image)
+            sys.exit(125)
         engine(image)
         sys.exit(0)
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
@@ -1172,6 +1423,26 @@ if cmd == "info":
     if "DockerRootDir" in fmt:
         out(st.get("docker_root", "/var/lib/docker") + "\n"); sys.exit(0)
     out(st.get("daemon_id", "fakehost:FAKE-DAEMON-ID") + "\n"); sys.exit(0)
+if cmd == "network" and args[1:2] == ["inspect"]:
+    # The networks Compose made on this fake host (`network ls` stays empty,
+    # so ensure_backend_subnet sees no other network).
+    names = [a for i, a in enumerate(args) if i >= 2 and not a.startswith("-")
+             and args[i - 1] not in ("--format", "-f")]
+    missing = [n for n in names if n not in (st.get("networks") or [])]
+    if missing or not names:
+        sys.stderr.write("Error response from daemon: network %s not found\n" % (missing or [""])[0])
+        sys.exit(1)
+    out("".join(n + "\n" for n in names))
+    sys.exit(0)
+if cmd == "network" and args[1:2] == ["rm"]:
+    rc = 0
+    for name in [a for a in args[2:] if not a.startswith("-")]:
+        if name in (st.get("networks") or []):
+            st["networks"].remove(name)
+        else:
+            rc = 1
+    save(st)
+    sys.exit(rc)
 if cmd == "network":
     sys.exit(0)
 if cmd == "stop":
@@ -1193,6 +1464,180 @@ if cmd == "stop":
     save(st); sys.exit(0)
 sys.exit(0)
 '''
+
+
+# A `git` for a source checkout on the fake host: HEAD in the file
+# $FAKE_GIT_HEAD, a dirty flag beside it ($FAKE_GIT_HEAD.dirty: `git diff
+# --quiet` fails), and in $FAKE_GIT_HEAD.json the commits FakeGit knows
+# (each one's src/sigrift tree and .dockerignore) and git's HEAD reflog.
+FAKE_GIT = r'''
+import hashlib, json, os, sys
+args = sys.argv[1:]
+while args[:1] == ["-C"]:
+    args = args[2:]
+path = os.environ.get("FAKE_GIT_HEAD") or ""
+try:
+    head = open(path).read().strip()
+except OSError:
+    sys.exit(128)
+try:
+    dirty = json.load(open(path + ".dirty"))
+except OSError:
+    dirty = {}
+except ValueError:
+    dirty = {"*": "1"}
+if not isinstance(dirty, dict):
+    dirty = {"*": "1"}
+try:
+    meta = json.load(open(path + ".json"))
+except (OSError, ValueError):
+    meta = {}
+commits = meta.get("commits") or {}
+
+def resolve(x):
+    if x in ("HEAD", head):
+        return head
+    if x in commits:
+        return x
+    hits = sorted(set(c for c in list(commits) + [head] if len(x) >= 4 and c.startswith(x)))
+    return hits[0] if len(hits) == 1 else None
+
+def files(c):
+    # A commit's files: its src/sigrift tree and the other files it names.
+    return dict((commits.get(c) or {}).get("tree") or {}, **((commits.get(c) or {}).get("extra") or {}))
+
+def under(p_, paths):
+    return not paths or any(p_ == x or p_.startswith(x.rstrip("/") + "/") for x in paths)
+
+def changed(paths):
+    # The local changes under PATHS ("*": the whole tree differs).
+    return sorted(p_ for p_ in dirty if p_ == "*" or under(p_, paths))
+
+cmd = args[0] if args else ""
+rest = args[1:]
+paths = rest[rest.index("--") + 1:] if "--" in rest else []
+revs = [a for a in (rest[:rest.index("--")] if "--" in rest else rest) if not a.startswith("-")]
+if cmd == "rev-parse":
+    x, suffix = (revs[-1] if revs else "HEAD"), ""
+    for sfx in ("^{commit}", "^{tree}"):
+        if x.endswith(sfx):
+            x, suffix = x[:-len(sfx)], sfx
+    c = resolve(x)
+    if not c:
+        sys.exit(1)
+    if suffix == "^{tree}":
+        if c not in commits:
+            sys.exit(1)
+        print(hashlib.sha1(json.dumps(files(c), sort_keys=True).encode()).hexdigest())
+    else:
+        print(c)
+    sys.exit(0)
+if cmd == "diff":
+    if len(revs) == 2:
+        # git diff --quiet C1 C2 -- PATHS: do the two commits differ there?
+        a_, b_ = resolve(revs[0]), resolve(revs[1])
+        if a_ not in commits or b_ not in commits:
+            sys.exit(128)
+        fa, fb = files(a_), files(b_)
+        diff = [p_ for p_ in set(fa) | set(fb) if under(p_, paths) and fa.get(p_) != fb.get(p_)]
+        sys.exit(1 if diff else 0)
+    ch = changed(paths)
+    if "--quiet" in rest:
+        sys.exit(1 if ch else 0)
+    for p_ in ch:
+        sys.stdout.write("diff --git a/%s b/%s\n+%s\n" % (p_, p_, dirty[p_]))
+    sys.exit(0)
+if cmd == "status":
+    z = "-z" in rest
+    for p_ in changed(paths):
+        sys.stdout.write(" M %s%s" % ("src/sigrift/dirty.py" if p_ == "*" else p_, "\0" if z else "\n"))
+    sys.exit(0)
+if cmd == "ls-files":
+    sys.exit(0)
+if cmd == "reflog":
+    n = int(rest[rest.index("-n") + 1]) if "-n" in rest else 1000
+    for c in (meta.get("reflog") or [])[:n]:
+        print(c)
+    sys.exit(0)
+if cmd == "ls-tree":
+    c = resolve(revs[0]) if revs else None
+    if c not in commits:
+        sys.exit(128)
+    prefix = paths[0] if paths else (revs[1] if len(revs) > 1 else "")
+    sys.stdout.buffer.write(b"".join(b"100644 blob %s\t%s\0" % (h.encode(), p_.encode())
+                                     for p_, h in sorted(files(c).items())
+                                     if p_.startswith(prefix)))
+    sys.exit(0)
+if cmd == "for-each-ref":
+    # The release tags (lightweight: "%(objectname) %(*objectname) %(refname:strip=2)").
+    for name, c in sorted((meta.get("tags") or {}).items()):
+        print("%s  %s" % (c, name))
+    sys.exit(0)
+if cmd == "show":
+    c, _, f = (args[1] if len(args) > 1 else "").partition(":")
+    c = resolve(c)
+    if f == ".dockerignore" and c in commits and commits[c].get("dockerignore") is not None:
+        sys.stdout.write(commits[c]["dockerignore"])
+        sys.exit(0)
+    if c in commits and f in (commits[c].get("contents") or {}):
+        sys.stdout.write(commits[c]["contents"][f])
+        sys.exit(0)
+    sys.exit(128)
+sys.exit(0)
+'''
+
+
+class FakeGit:
+    """`git` on the fake host's PATH (FAKE_GIT): .at() moves HEAD (git's
+    reflog records each move) and sets the local changes, .add_commit()
+    makes a commit's src/sigrift tree and its other files known (ls-tree,
+    show, rev-parse ^{tree}, diff C1 C2), .tag() names one (for-each-ref).
+    Runs need FAKE_GIT_HEAD=<.head> in their environment."""
+
+    def __init__(self, host, tmp_path):
+        self.head = tmp_path / "git-head"
+        self.meta_path = Path(str(self.head) + ".json")
+        self.meta = {"commits": {}, "reflog": []}
+        script = host.bin / "git"
+        script.write_text(f"#!{sys.executable} -IS\n" + FAKE_GIT)
+        script.chmod(0o755)
+        self._save()
+
+    def _save(self):
+        self.meta_path.write_text(json.dumps(self.meta))
+
+    def add_commit(self, sha, tree, dockerignore="", extra=None, contents=None):
+        """EXTRA: {path: blob} of the commit's files outside src/sigrift
+        (the compose files, the gateway's sources, ...). CONTENTS: {path:
+        text} of files `git show <sha>:<path>` gives (each also in EXTRA,
+        by its blob)."""
+        extra = dict(extra or {})
+        for path, text in (contents or {}).items():
+            extra[path] = hashlib.sha1(("blob:" + text).encode()).hexdigest()
+        self.meta["commits"][sha] = {"tree": dict(tree), "dockerignore": dockerignore,
+                                     "extra": extra, "contents": dict(contents or {})}
+        self._save()
+
+    def tag(self, name, commit):
+        """`git tag NAME COMMIT` (a lightweight tag)."""
+        self.meta.setdefault("tags", {})[name] = commit
+        self._save()
+
+    def at(self, commit, dirty=False):
+        """DIRTY: True (everything differs from HEAD) or {path: content}
+        (those files differ; a build copies the ones under src/sigrift)."""
+        cur = self.head.read_text().strip() if self.head.exists() else None
+        self.head.write_text(commit + "\n")
+        if commit != cur:
+            self.meta["reflog"].insert(0, commit)
+            self._save()
+        flag = Path(str(self.head) + ".dirty")
+        if dirty is True:
+            flag.write_text(json.dumps({"*": "1"}))
+        elif dirty:
+            flag.write_text(json.dumps(dirty))
+        elif flag.exists():
+            flag.unlink()
 
 
 class FakeDockerHost:
@@ -1273,6 +1718,26 @@ class FakeDockerHost:
         """The real directory of volume NAME (the state engine works on it)."""
         return self.dir / "volumes" / name
 
+    def build_images(self, project, services, env=None):
+        """`docker compose -p PROJECT build SERVICES` on this host (in a
+        store mode: images from the fake git's HEAD, as fake_build makes
+        them); the containers of those services then run them (as `up`
+        leaves them)."""
+        r = subprocess.run([str(self.bin / "docker"), "compose", "-p", project, "build", *services],
+                           env=self.env(**(env or {})), capture_output=True, text=True,
+                           cwd=self.tmp)
+        assert r.returncode == 0, r.stderr
+        self.load()
+        for c in self.state["containers"]:
+            if c["project"] == project and c["service"] in services:
+                c["image"] = f"{project}-{c['service']}"
+                c["image_id"] = self.state["images"][c["image"]]["id"]
+        self.save()
+
+    def image_ids(self) -> dict:
+        """{reference: id} of the images the host holds by name."""
+        return {ref: i.get("id") for ref, i in self.load().get("images", {}).items()}
+
     def add_image(self, ref, newest_migration=56):
         self.load()
         self.state["images"][ref] = {"newest_migration": newest_migration}
@@ -1306,8 +1771,14 @@ class FakeDockerHost:
         return [p.read_bytes() for p in sorted(self.dir.glob("engine-stdin.*"))]
 
     def env(self, **extra) -> dict:
+        # COVERAGE_PROCESS_*: under CI's --cov (.coveragerc patch=subprocess)
+        # every python3 an installer run starts would load coverage, walk the
+        # whole source tree at exit and write a ~160 KB data file, though the
+        # installers' python is embedded and measures no file. Thousands of
+        # such runs pushed the scripts job past its time limit.
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith(("COMPOSE_", "BRIDGE_", "SIGRIFT_", "UC_", "DOCKER_"))}
+               if not k.startswith(("COMPOSE_", "BRIDGE_", "SIGRIFT_", "UC_", "DOCKER_",
+                                    "COVERAGE_PROCESS_"))}
         env.update({"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "LC_ALL": "C",
                     "HOME": str(self.tmp), "FAKE_DOCKER_STATE": str(self.state_path),
                     "SIGRIFT_UPGRADE_PROMPT_SECONDS": "0"})

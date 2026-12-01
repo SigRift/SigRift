@@ -199,7 +199,13 @@ What the dashboard-only command does:
 8. Checks health, version, admin login, identity and recent detections over
    HTTPS. Each request has a five-second connection/TLS deadline and a
    15-second total deadline. Failed checks exit nonzero with log/retry
-   guidance; the success banner appears only after all checks pass.
+   guidance; the success banner appears only after all checks pass. When
+   the admin account has two-factor sign-in, the password step's
+   two-factor challenge counts as the login check, `/api/auth/me` must
+   refuse a request without a session, the bridge's `/api/ready` is probed
+   inside its container, and the run says that the checks that need a
+   session were skipped (see
+   [TROUBLESHOOTING.md](TROUBLESHOOTING.md#quickstartsh-startup-verification-failed-with-two-factor-sign-in)).
 
 Plain `scripts/quickstart.sh` retries retain the saved mode, credentials,
 settings and existing override. Do not delete `.env` or data volumes to
@@ -1198,6 +1204,46 @@ Back up `data/detections.db` before upgrading a production install.
 A release install (one made with `install-release.sh`) upgrades with the
 new release's installer instead: see the next section.
 
+### Rolling back a source install
+
+A quickstart checkout with data takes a full restore point before each
+upgrade (`git pull` or `git checkout`, then `scripts/quickstart.sh`), and
+keeps a copy of the `quickstart.sh` that took it in its state directory.
+To go back, check out the restore point's commit and run that copy in the
+checkout (QUICKSTART.md, "Rolling back a source install"):
+
+```bash
+scripts/quickstart.sh --list-snapshots          # each full point and its commit
+git checkout <commit>
+bash ~/.local/state/sigrift/<project>/quickstart.sh --rollback --confirm <its first 12 characters>
+```
+
+- **Upgraded from v0.1.0**: v0.1.0 recorded no commit, so the first run of
+  a newer `quickstart.sh` takes it from git's reflog when the running
+  bridge image's source files are that commit's (and no other commit
+  there with those sources has other build inputs), and says so. v0.1.0's
+  own `scripts/quickstart.sh` has no `--rollback`: after
+  `git checkout v0.1.0`, the copy in the state directory rolls back, and
+  runs `--status` and `--rollback --finish` afterwards.
+- **No commit recorded** (the upgrade said "could not be matched to
+  one"): add `--commit <the commit it ran before>` to `--rollback`.
+- **Later versions**: at a commit of v0.2.0 or later,
+  `scripts/quickstart.sh --rollback` works as well.
+- **A `--snapshot` point** records its commit and images too: roll back
+  to it by its ID (`--rollback <ID>`). One an older `quickstart.sh` took
+  records neither, and `--rollback` refuses it (it would start the current
+  images on its older data).
+- **Kept images pruned**: the rollback rebuilds them from the checkout
+  once confirmed; stash local changes under the build inputs first
+  (`git stash -u`), or it refuses.
+- **No restore point** (an upgrade run with `--no-snapshot`, which says
+  so): no rollback; restore your backup, or check out the old commit and
+  run its own `scripts/quickstart.sh` while the newer version has not
+  migrated the database.
+
+The refusals and what to do: TROUBLESHOOTING.md, "A source install's
+rollback refuses".
+
 ### Upgrading a release install
 
 Download and check the new release as in
@@ -1504,7 +1550,7 @@ removes it.
 | API keys, certificates, users, webhooks and protocol decryption keys created since | gone: edge nodes enrolled since enrol again, protocol keys are imported again |
 | Passwords, TOTP or MFA enrolment, webhook URLs or secrets changed since | **not carried**: the old values work again; the rollback needs `--revert-credentials` |
 | Sessions, MFA tokens | all ended: everyone logs in again |
-| `.env` | the restore point's, keeping `COMPOSE_PROJECT_NAME`, this host's network keys and a stricter current security setting (`BRIDGE_ENV`, `UC_CSP_MODE`, `BRIDGE_SESSION_BINDING`, `BRIDGE_ALLOW_UNBOUND_NODE_KEYS`, `BRIDGE_TRUSTED_PROXIES`); `BRIDGE_MASTER_KEY` stays the current one when an audit key is set. Keys the upgrade added go back silently; any other key that differs is listed |
+| `.env` | the restore point's, keeping `COMPOSE_PROJECT_NAME`, this host's network keys and a stricter current security setting (`BRIDGE_ENV`, `UC_CSP_MODE`, `BRIDGE_SESSION_BINDING`, `BRIDGE_ALLOW_UNBOUND_NODE_KEYS`, `BRIDGE_TRUSTED_PROXIES`); `BRIDGE_MASTER_KEY` stays the current one when an audit key is set. A key the upgrade repaired to match the data (`--keep-running-secrets`, or a missing key it restored from the running bridge) keeps the repaired value: the restore point holds the value from before the repair, which the restored data was not written with, so restoring it would break the audit chain or the TOTP secrets. Keys the upgrade added go back silently; any other key that differs is listed |
 | `docker-compose.yml`, the override, `VERSION` | the restore point's, byte for byte; a compose file you edited since the upgrade is listed |
 | `tls/`, the installer, `.sigrift/` | kept |
 | `backups/`, `exports/`, forensic copies | kept |
@@ -1644,7 +1690,8 @@ against its own `.env`, swaps it in, starts the bridge (which migrates the
 database) and then the gateway, and checks the audit chain. The archive's
 compose overrides and a hand-edited compose file are written as
 `*.imported` (inactive): an import never runs an archive's compose files.
-Values that describe the old host (the backend subnet, a bind address,
+Into a folder without an override of its own, the installer writes the
+one a fresh install writes (the gateway's `./tls` mount). Values that describe the old host (the backend subnet, a bind address,
 adapter names) go to `.env.imported` and are detected again.
 
 **Import on the new host before you wipe or reuse the old one.** At least

@@ -787,6 +787,77 @@ def test_keys_the_upgrade_wrote_go_back_silently(tool, inst):
     assert r["env_reverted"] == ["OTHER"]
 
 
+def test_an_aborted_rollback_never_hides_the_tags_of_the_upgrade_that_took_the_point(tool, inst):
+    """Fix round (VM rehearsal, bug 5): a rollback's and an abort's history
+    entry name the restore point too, with empty env_written/env_repaired,
+    and an aborted manual rollback's journal names it without them; the
+    lookup took the newest such entry, so a rollback retried after one the
+    late guard refused (or one undone with --abort) put the pre-repair
+    BRIDGE_AUDIT_KEY back and listed the keys the upgrade added as
+    reverted. Only the upgrade's own entry counts. The backup key is
+    repairable too (lc_tool's DATA_BOUND)."""
+    t = tool.t
+    rid = rp_with_env(tool, inst, "UC_PROXY_SECRET=p\nBRIDGE_AUDIT_KEY=audit-wrong\n"
+                                  "BRIDGE_BACKUP_ENCRYPTION_KEY=backup-wrong\n")
+    (inst / ".env").write_text("UC_PROXY_SECRET=p\nBRIDGE_AUDIT_KEY=audit-right\n"
+                               "BRIDGE_BACKUP_ENCRYPTION_KEY=backup-right\n"
+                               "BRIDGE_KEYSTORE_KEY=ks-written\n")
+    repaired = {"BRIDGE_AUDIT_KEY": t.tag("audit-right"),
+                "BRIDGE_BACKUP_ENCRYPTION_KEY": t.tag("backup-right")}
+    empty = {"restore_point": rid, "env_written": {}, "env_repaired": {}}
+    history(inst, {"op": "upgrade", "result": "ok", "restore_point": rid,
+                   "env_written": dict(repaired, BRIDGE_KEYSTORE_KEY=t.tag("ks-written")),
+                   "env_repaired": repaired},
+            dict(empty, op="rollback", result="aborted", cause="manual"),
+            dict(empty, op="rollback", result="verify_failed", cause="manual"),
+            dict(empty, op="abort", result="aborted", cause="manual"))
+    (inst / ".sigrift" / "journal.json").write_text(json.dumps(
+        {"format": 1, "id": JID, "rb_id": JID, "op": "rollback", "cause": "manual",
+         "state": "aborted", "restore_point": rid, "project": PROJECT}))
+    r = tool.ok("restore-files", "--dir", inst, "--rp", rid)
+    assert r["env_repaired_kept"] == ["BRIDGE_AUDIT_KEY", "BRIDGE_BACKUP_ENCRYPTION_KEY"], r
+    assert r["env_undone_with_upgrade"] == ["BRIDGE_KEYSTORE_KEY"] and r["env_reverted"] == [], r
+    eff = t.env_effective((inst / ".env").read_text())
+    assert (eff["BRIDGE_AUDIT_KEY"], eff["BRIDGE_BACKUP_ENCRYPTION_KEY"]) == (
+        "audit-right", "backup-right") and "BRIDGE_KEYSTORE_KEY" not in eff
+    assert t.env_written_tags(str(inst), rid, "env_repaired") == repaired
+
+
+@pytest.mark.parametrize("mismatches, line", [
+    (0, "audit chain valid, head 3 -> 4"),
+    (2, "audit chain partly verifies (2 of 4 entries do not verify with .env's "
+        "BRIDGE_AUDIT_KEY), head 3 -> 4"),
+])
+def test_the_upgrades_verify_calls_the_chain_valid_only_when_every_entry_verifies(
+        tmp_path, monkeypatch, mismatches, line):
+    """Fix round (review): 1a's audit "ok" needs one verifying entry, so the
+    verify line said "valid" for a chain most of whose entries fail."""
+    lc = load_lifecycle_tool()
+    d = tmp_path / "inst"
+    (d / ".sigrift").mkdir(parents=True)
+    (d / ".sigrift" / "journal.json").write_text(json.dumps(
+        {"format": 1, "id": JID, "op": "upgrade", "state": "running",
+         "pre": {"audit_ok": True, "audit_head_id": 3, "audit_rows": 3, "totp_fernet": 0}}))
+    facts = {"ok": True, "db": {"present": True, "schema": 56},
+             "counts": {"users": 1, "totp_fernet": 0, "audit_rows": 4, "audit_head_id": 4},
+             "candidates": {"env": {"mfa": "n/a", "audit": {
+                 "result": "ok", "source": "env-key", "checked": 4,
+                 "mismatches": mismatches}}}}
+    monkeypatch.setenv("LC_FACTS_JSON", json.dumps(facts))
+    out = io.StringIO()
+    with redirect_stdout(out):
+        lc.main(["verify-upgrade", str(d), "--target-schema", "56"])
+    assert line in out.getvalue(), out.getvalue()
+
+
+def test_the_repairable_keys_are_lc_tools_data_bound_keys_and_the_master_key():
+    """REPAIRABLE_KEYS (state tool) must name every key lc_tool's env plan
+    can repair (DATA_BOUND, and the master key the audit chain falls back
+    to): a repaired key it misses goes back to the pre-repair value."""
+    assert set(load_state_tool().REPAIRABLE_KEYS) == set(load_lifecycle_tool().DATA_BOUND) | {
+        "BRIDGE_MASTER_KEY"}
+
+
 @pytest.mark.parametrize("case", ["dotdot", "absolute", "missing", "compose-file", "profiles"])
 def test_restore_files_refuses_paths_outside_the_installer_set_and_compose_class_keys(
         tool, inst, case):

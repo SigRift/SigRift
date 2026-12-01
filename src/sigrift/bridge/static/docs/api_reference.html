@@ -725,13 +725,13 @@ pre code { background: none; padding: 0; }
 <tr><td>PUT</td><td>/known-signals/{pattern_id}</td><td>ANALYST</td><td>Edit full pattern with current revision; stale revisions return 409</td></tr>
 <tr><td>DELETE</td><td>/known-signals/{pattern_id}?revision=N</td><td>ANALYST</td><td>Remove the reviewed revision; future matching alert evaluation resumes</td></tr>
 <tr><td>PUT</td><td>/anomalies/{id}/baseline</td><td>ANALYST</td><td>Durably save a known RF alert-suppression pattern; no score or history changes</td></tr>
-<tr><td>POST</td><td>/anomalies/{id}/feedback</td><td>ANALYST</td><td>Submit operator feedback (true_positive, false_positive, expected, interesting)</td></tr>
+<tr><td>POST</td><td>/anomalies/{id}/feedback</td><td>ANALYST</td><td>Submit operator feedback (true_positive, false_positive, expected, interesting) with an optional <code>note</code> of at most 500 characters (longer is refused with 422)</td></tr>
 <tr><td>PUT</td><td>/anomalies/bulk/dismiss</td><td>ANALYST</td><td>Bulk dismiss up to 1000 RF anomalies</td></tr>
 <tr><td>PUT</td><td>/anomalies/bulk/snooze</td><td>ANALYST</td><td>Bulk snooze up to 1000 RF anomalies</td></tr>
 <tr><td>POST</td><td>/anomalies/bulk/escalate</td><td>ANALYST</td><td>Escalate up to 100 RF anomalies, none dismissed: one critical <code>anomaly_escalated</code> alert per request (webhooks, syslog, live feed) names them in <code>anomaly_ids</code> and is returned as <code>alert_id</code>; an anomaly an unacknowledged escalation alert already names is listed in <code>already_escalated</code>, unknown IDs in <code>not_found</code></td></tr>
 <tr><td>PUT</td><td>/anomalies/bulk/baseline</td><td>ANALYST</td><td>Bulk baseline up to 100 anomalies</td></tr>
 <tr><td>POST</td><td>/anomalies/bulk/reeval-dismiss</td><td>ANALYST</td><td>Re-evaluate all, auto-dismiss resolved</td></tr>
-<tr><td>GET</td><td>/anomalies/audit</td><td>VIEWER</td><td>Audit log for anomaly operations</td></tr>
+<tr><td>GET</td><td>/anomalies/audit</td><td>VIEWER</td><td>Audit entries for anomaly operations only, newest first: dismissing, snoozing and escalating RF, Wi-Fi and Bluetooth anomalies, operator feedback, and known RF pattern changes. <code>limit</code> 1-1000 (default 200); <code>action</code> narrows to one of those actions (<code>dismiss_rf</code>, <code>snooze_rf</code>, <code>bulk_dismiss_rf</code>, <code>bulk_snooze_rf</code>, <code>bulk_escalate_rf</code>, <code>feedback</code>, <code>baseline</code>, <code>known_signal_create</code>, <code>known_signal_update</code>, <code>known_signal_remove</code>, <code>wifi_anomaly_dismiss</code>, <code>wifi_anomaly_bulk_dismiss</code>, <code>wifi_anomaly_snooze</code>, <code>wifi_anomaly_escalate</code>, <code>wifi_anomaly_reeval_dismiss</code>, <code>bt_anomaly_dismiss</code>, <code>bt_anomaly_bulk_dismiss</code>, <code>bt_anomaly_snooze</code>), and any other action is refused with 422. The rest of the audit log (account, key, webhook and configuration administration, sign-ins and sign-in failures) is <code>GET /api/admin/audit</code>, ADMIN only</td></tr>
 </table>
 <p><strong>Known-pattern scope:</strong> an explicit pattern body uses <code>freq_min_hz</code>, <code>freq_max_hz</code>, <code>signal_class</code>, <code>node_id</code> and optional <code>note</code>. Set <code>signal_class</code> to the exact literal <code>"*"</code> for any modulation; otherwise it must be an exact class matching <code>[a-zA-Z0-9_/.-]{1,128}</code>. Embedded wildcards are rejected. The inclusive frequency range and node still apply; <code>node_id: null</code> explicitly means all nodes. Power is never a matching criterion. For the per-detection baseline endpoint, the reviewed frequency range and node scope must include the source detection; its signal class must match unless <code>"*"</code> is selected. Edits also require the current <code>revision</code>.</p>
 <p>Direct <code>POST /known-signals</code> uses the same validated fields, with an explicit <code>node_id</code> (a receiver ID or <code>null</code> for all nodes). It requires no existing detection and returns <code>source_detection_id: null</code> for a newly created direct rule. Identical matching scope retries return the existing pattern without changing its note or duplicating its audit record. The rule and <code>known_signal_create</code> audit event commit together; persistence failure returns 503 without claiming success. Existing matching patterns retain their original provenance.</p>
@@ -890,7 +890,7 @@ pre code { background: none; padding: 0; }
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
 <div class="endpoint-body">
-<p>Generate a compliance/incident report for a time range. Includes anomaly summary, top signals, operator actions, alert history, node status. Supports <code>?format=html</code> (default) or <code>?format=json</code>.</p>
+<p>Generate a compliance/incident report for a time range. Includes anomaly summary, top signals, operator actions, alert history, node status. Operator actions list the whole audit log for an ADMIN caller and only anomaly operations (the entries of <code>GET /api/detections/anomalies/audit</code>) for other roles; <code>operator_actions.scope</code> in the JSON is <code>all</code> or <code>anomaly_operations</code>. Supports <code>?format=html</code> (default) or <code>?format=json</code>.</p>
 <table><tr><th>Param</th><th>Type</th><th>Required</th></tr>
 <tr><td><code>start</code></td><td>ISO 8601 datetime</td><td>Yes</td></tr>
 <tr><td><code>end</code></td><td>ISO 8601 datetime</td><td>Yes</td></tr>
@@ -1119,6 +1119,7 @@ pre code { background: none; padding: 0; }
 <tr><td><code>purge_wifi_anomalies</code></td><td>Delete WiFi anomalies older than N days</td></tr>
 <tr><td><code>purge_wifi_metadata</code></td><td>Delete WiFi metadata (N days * 24 hours)</td></tr>
 <tr><td><code>purge_wifi_hourly</code></td><td>Delete hourly WiFi summaries older than N days</td></tr>
+<tr><td><code>purge_aircraft_tracks</code></td><td>Delete aircraft positions older than <code>retention_hours</code> (or N days * 24 hours), and the stored rows the aircraft reads skip, whatever their age</td></tr>
 <tr><td><code>purge_audit_log</code></td><td>Refused (409): archive with <code>POST /api/admin/audit/archive</code>, then <code>DELETE /api/admin/audit?days=N</code></td></tr>
 <tr><td><code>purge_iq_captures</code></td><td>Delete IQ capture files older than N days</td></tr>
 <tr><td><code>purge_pcap_captures</code></td><td>Delete pcap files older than N days</td></tr>
@@ -1213,7 +1214,7 @@ pre code { background: none; padding: 0; }
 <table>
 <tr><th>Method</th><th>Path</th><th>Description</th></tr>
 <tr id="wh-list"><td>GET</td><td>/webhooks</td><td>List webhooks and delivery log</td></tr>
-<tr id="wh-create"><td>POST</td><td>/webhooks</td><td>Create webhook (URL validated, SSRF-protected)</td></tr>
+<tr id="wh-create"><td>POST</td><td>/webhooks</td><td>Create webhook (URL validated, SSRF-protected). Without a <code>name</code>, the webhook is named after its URL with everything after the host and port masked, as in <code>https://hooks.example.com/***</code></td></tr>
 <tr><td>PUT</td><td>/webhooks/{id}</td><td>Update webhook (url, name, enabled, severity_filter)</td></tr>
 <tr><td>DELETE</td><td>/webhooks/{id}</td><td>Delete webhook</td></tr>
 <tr id="wh-test"><td>POST</td><td>/webhooks/{id}/test</td><td>Send test notification</td></tr>
@@ -1537,7 +1538,7 @@ pre code { background: none; padding: 0; }
 
 <!-- ======== AIRCRAFT ======== -->
 <h2 id="aircraft">Aircraft Tracking</h2>
-<p>Prefix: <code>/api/aircraft</code> &mdash; ADS-B aircraft tracking and trail history.</p>
+<p>Prefix: <code>/api/aircraft</code> &mdash; ADS-B aircraft tracking and trail history. Positions are kept 24 hours: the periodic cleanup deletes older ones. The reads skip a stored row that is dated more than 5 minutes ahead of the bridge's clock or holds a non-number in a numeric field (rows stored before v0.2.0 checked positions); the cleanup deletes those rows too.</p>
 
 <div class="endpoint" id="aircraft-list">
 <div class="endpoint-header">
@@ -1545,9 +1546,10 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>List tracked aircraft. Returns current position, altitude, heading, speed, and callsign for each tracked ICAO address.</p>
+<div class="endpoint-body"><p>List tracked aircraft, the most recently heard first. Returns current position, altitude, heading, speed, and callsign for each tracked ICAO address, at most <code>limit</code> of them; <code>truncated</code> is true when more were heard.</p>
 <table><tr><th>Param</th><th>Type</th><th>Default</th></tr>
-<tr><td><code>max_age</code></td><td>int (seconds)</td><td>300</td></tr>
+<tr><td><code>max_age</code></td><td>int (seconds), 1 to 86400 (24 hours); 422 outside</td><td>300</td></tr>
+<tr><td><code>limit</code></td><td>int, 1 to 1000; 422 outside</td><td>1000</td></tr>
 </table></div></div>
 
 <div class="endpoint" id="aircraft-ingest">
@@ -1556,7 +1558,28 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/</span>
   <span class="role-badge role-sensor">SENSOR</span>
 </div>
-<div class="endpoint-body"><p>Ingest aircraft observation batch from ADS-B receiver. Body: array of aircraft position reports with ICAO address, lat/lon, altitude, heading, speed, callsign.</p></div></div>
+<div class="endpoint-body">
+<p>Store aircraft positions from an edge node's ADS-B or UAT decoder. Who may write is the rule of the other node ingest routes: the credential must be allowed to act as <code>node_id</code>. A key bound to a node writes only as that node, an unbound SENSOR or NODE key is bound to <code>node_id</code> on its first use, and a VIEWER key not bound to a node, or a non-admin user session, gets 403 <code>Node endpoints require a node API key</code>. Every position is stored as <code>node_id</code>'s.</p>
+<p>The body (JSON object, at most 1 MB, gzip accepted) is <code>{"node_id": ..., "positions": [...]}</code> with at most 500 positions. One position sent as the body itself (with <code>icao_address</code> and <code>node_id</code> at the top) is accepted, and so are positions that each name the same <code>node_id</code> with none at the top; a position that names another node is refused. A body that is not JSON is a 400; an invalid position is a 422 and nothing is stored. Returns <code>{"inserted": N}</code>.</p>
+<h4>Position Fields</h4>
+<table><tr><th>Field</th><th>Type</th><th>Default</th></tr>
+<tr><td><code>icao_address</code></td><td>string, 6 hex digits (stored in upper case)</td><td>required</td></tr>
+<tr><td><code>lat</code> (or <code>latitude</code>)</td><td>number, -90 to 90</td><td>null</td></tr>
+<tr><td><code>lon</code> (or <code>longitude</code>)</td><td>number, -180 to 180</td><td>null</td></tr>
+<tr><td><code>altitude_ft</code></td><td>number, -2000 to 130000; <code>"ground"</code> is stored as null</td><td>null</td></tr>
+<tr><td><code>velocity_kts</code> (or <code>ground_speed_kt</code>)</td><td>number, 0 to 5000</td><td>null</td></tr>
+<tr><td><code>heading_deg</code></td><td>number, 0 to 360</td><td>null</td></tr>
+<tr><td><code>rssi_dbm</code></td><td>number, -200 to 50</td><td>null</td></tr>
+<tr><td><code>callsign</code></td><td>string, at most 8 printable ASCII characters</td><td>null</td></tr>
+<tr><td><code>squawk</code></td><td>4 octal digits</td><td>null</td></tr>
+<tr><td><code>source</code></td><td>string, <code>[a-zA-Z0-9_.-]{1,32}</code></td><td>"adsb"</td></tr>
+<tr><td><code>timestamp</code></td><td>ISO 8601 date-time (no offset: UTC) or Unix time, at most 5 minutes ahead of the bridge's clock</td><td>time received</td></tr>
+</table>
+<p>Numbers must be JSON numbers, not strings. Other fields are ignored.</p>
+<pre><code>curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"node_id":"node-01","positions":[{"icao_address":"4CA2D1","lat":51.47,"lon":-0.45,"altitude_ft":3500,"velocity_kts":160}]}' \
+  https://bridge.example.com/api/aircraft/</code></pre>
+</div></div>
 
 <div class="endpoint" id="aircraft-stats">
 <div class="endpoint-header">
@@ -1564,7 +1587,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/stats</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>Aircraft tracking statistics: total tracked, currently active, unique ICAO addresses, average altitude, busiest time periods.</p></div></div>
+<div class="endpoint-body"><p>Aircraft heard in the last 5 minutes: <code>total_active</code> (distinct ICAO addresses) and <code>by_source</code> (distinct addresses per source).</p></div></div>
 
 <div class="endpoint" id="aircraft-trail">
 <div class="endpoint-header">
@@ -1572,7 +1595,10 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/{icao}/trail</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>Flight trail for a specific ICAO address. Returns chronological position reports with lat/lon, altitude, heading, speed, and timestamp.</p></div></div>
+<div class="endpoint-body"><p>Flight trail for a specific ICAO address (6 hex digits, else 422). Returns chronological position reports with lat/lon, altitude, heading, speed, and timestamp: at most the 5000 newest of the window, with <code>truncated</code> true when it held more.</p>
+<table><tr><th>Param</th><th>Type</th><th>Default</th></tr>
+<tr><td><code>hours</code></td><td>int, 1 to 24; 422 outside</td><td>1</td></tr>
+</table></div></div>
 
 <!-- ======== SWEEPS ======== -->
 <h2 id="sweeps">TSCM Sweeps</h2>

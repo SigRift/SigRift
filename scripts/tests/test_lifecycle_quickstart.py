@@ -142,27 +142,9 @@ QS_ENV = (INSTALLED_ENV + DASHBOARD + "COMPOSE_PROJECT_NAME=sigrift\n"
           "BRIDGE_LOCAL_NODE_KEY=nodekey-123456\nBRIDGE_KEYSTORE_KEY=" + KEY_A + "\n")
 
 
-class Git:
-    """A `git` on the fake host's PATH: HEAD from a file, a dirty flag."""
-
-    def __init__(self, host, tmp_path):
-        self.head = tmp_path / "git-head"
-        script = host.bin / "git"
-        script.write_text('#!/bin/sh\nwhile [ "$1" = -C ]; do shift 2; done\ncase "$1" in\n'
-                          '  rev-parse) cat "$FAKE_GIT_HEAD" 2>/dev/null || exit 1 ;;\n'
-                          '  diff) [ ! -e "$FAKE_GIT_HEAD.dirty" ] ;;\n  *) exit 0 ;;\nesac\n')
-        script.chmod(0o755)
-
-    def at(self, commit, dirty=False):
-        self.head.write_text(commit + "\n")
-        flag = Path(str(self.head) + ".dirty")
-        if dirty:
-            flag.write_text("1")
-        elif flag.exists():
-            flag.unlink()
-
-
-from pathlib import Path  # noqa: E402
+# A `git` on the fake host's PATH: HEAD from a file, a dirty flag, git's
+# reflog and the commits a test makes known (lifecycle_fakes.FakeGit).
+from lifecycle_fakes import FakeGit as Git  # noqa: E402
 
 
 @pytest.fixture
@@ -310,8 +292,12 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     r = qrun(d, "--rollback", host=host, git=git)
     assert r.returncode == 3 and "the checkout is at bbbbbbbbbbbb, the restore point at aaaaaaaaaaaa" \
         in r.stderr, r.stdout + r.stderr
-    assert "Next: git -C" in r.stderr and "checkout aaaaaaaaaaaa && scripts/quickstart.sh --rollback" \
-        in r.stderr
+    # The state dir's copy of quickstart.sh rolls back (the commit's own
+    # quickstart.sh may have no --rollback: fix round).
+    copy = state_dir(tmp_path) / "quickstart.sh"
+    assert "Next: git -C" in r.stderr and "checkout aaaaaaaaaaaa && bash %s --rollback" % copy \
+        in r.stderr, r.stderr
+    assert copy.read_bytes() == (d / "scripts" / "quickstart.sh").read_bytes()
     git.at(COMMIT_A, dirty=True)
     r = qrun(d, "--rollback", host=host, git=git)
     assert r.returncode == 3 and "differ from commit aaaaaaaaaaaa" in r.stderr, r.stdout + r.stderr

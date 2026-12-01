@@ -85,28 +85,28 @@ class TestAircraftStore:
         # Insert an old position (10 minutes ago)
         old_ts = _past_iso(600)
         aircraft_store.insert_position({
-            "icao_address": "STALE1",
+            "icao_address": "00A001",
             "source": "adsb",
             "node_id": "node-1",
             "timestamp": old_ts,
         })
         # Insert a recent position
         aircraft_store.insert_position({
-            "icao_address": "FRESH1",
+            "icao_address": "00A002",
             "source": "adsb",
             "node_id": "node-1",
             "timestamp": _now_iso(),
         })
         active = aircraft_store.get_active_aircraft(max_age_seconds=60)
         assert len(active) == 1
-        assert active[0]["icao_address"] == "FRESH1"
+        assert active[0]["icao_address"] == "00A002"
 
     def test_get_aircraft_history(self, aircraft_store):
         now = datetime.now(timezone.utc)
         for i in range(5):
             ts = (now - timedelta(minutes=i)).isoformat()
             aircraft_store.insert_position({
-                "icao_address": "TRAIL1",
+                "icao_address": "00B001",
                 "source": "adsb",
                 "lat": 37.0 + i * 0.01,
                 "lon": -122.0,
@@ -114,7 +114,7 @@ class TestAircraftStore:
                 "node_id": "node-1",
                 "timestamp": ts,
             })
-        history = aircraft_store.get_aircraft_history("TRAIL1", hours=1)
+        history = aircraft_store.get_aircraft_history("00B001", hours=1)
         assert len(history) == 5
         # Ordered ASC by timestamp — oldest (largest i, furthest in past) first
         timestamps = [h["timestamp"] for h in history]
@@ -123,13 +123,13 @@ class TestAircraftStore:
     def test_get_stats(self, aircraft_store):
         now = _now_iso()
         aircraft_store.insert_position({
-            "icao_address": "A1", "source": "adsb", "node_id": "n1", "timestamp": now,
+            "icao_address": "00C001", "source": "adsb", "node_id": "n1", "timestamp": now,
         })
         aircraft_store.insert_position({
-            "icao_address": "A2", "source": "adsb", "node_id": "n1", "timestamp": now,
+            "icao_address": "00C002", "source": "adsb", "node_id": "n1", "timestamp": now,
         })
         aircraft_store.insert_position({
-            "icao_address": "A3", "source": "uat", "node_id": "n1", "timestamp": now,
+            "icao_address": "00C003", "source": "uat", "node_id": "n1", "timestamp": now,
         })
         stats = aircraft_store.get_stats()
         assert stats["total_active"] == 3
@@ -140,16 +140,16 @@ class TestAircraftStore:
         # Insert old and recent tracks
         old_ts = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
         aircraft_store.insert_position({
-            "icao_address": "OLD1", "source": "adsb", "node_id": "n1", "timestamp": old_ts,
+            "icao_address": "00D001", "source": "adsb", "node_id": "n1", "timestamp": old_ts,
         })
         aircraft_store.insert_position({
-            "icao_address": "NEW1", "source": "adsb", "node_id": "n1", "timestamp": _now_iso(),
+            "icao_address": "00D002", "source": "adsb", "node_id": "n1", "timestamp": _now_iso(),
         })
         deleted = aircraft_store.cleanup_stale(max_age_hours=24)
         assert deleted == 1
         # Only the recent one should remain
         active = aircraft_store.get_active_aircraft(max_age_seconds=60)
         assert len(active) == 1
-        assert active[0]["icao_address"] == "NEW1"
+        assert active[0]["icao_address"] == "00D002"
 
 

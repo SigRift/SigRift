@@ -282,29 +282,179 @@ state directory is `${XDG_STATE_HOME:-~/.local/state}/sigrift/<project>/`
 same one); keep it in the same backup class as your secrets.
 
 - `git pull && scripts/quickstart.sh` is a guarded upgrade when the commit
-  or an image changed: the images the stack runs get a
+  or the build inputs changed: the images the stack runs get a
   `sigrift-prev-<commit>` tag, the new ones are built while the old stack
   serves, then the stack stops and a full restore point (both data volumes,
   `edge_data`, the PKI directory when its overlay is used, `.env` and
   `tls/`) is taken before the new images start. A re-run of the same
-  commit takes none.
-- Quickstart never rolls back by itself. A failed start prints the two
-  commands: `git -C <checkout> checkout <commit> && scripts/quickstart.sh --rollback`.
+  commit with the same inputs takes none. Each image quickstart builds
+  carries the label `org.sigrift.build-inputs`, a hash of what the build
+  reads from the checkout (`HEAD`, its local changes, and the files git
+  does not track that the build context holds), so a re-run after the
+  build cache was pruned (`docker system prune`, `docker builder prune`)
+  is still a re-run; a local change under `src/` or to the compose files
+  makes the next run a guarded upgrade. Images without the label (v0.1.x's,
+  or ones built by hand) are compared by what they hold (their layers and
+  config), never by their ids, which a containerd image store changes at
+  every build; quickstart also builds without BuildKit's provenance
+  attestation (`BUILDX_NO_DEFAULT_ATTESTATIONS=1` unless you set it).
+- Each guarded upgrade keeps a copy of the `quickstart.sh` that ran it in
+  the state directory (`<state>/quickstart.sh`), as a release install
+  keeps its installer. Run it in the checkout: it rolls back a checkout
+  whose own `scripts/quickstart.sh` has no `--rollback` (v0.1.x), and runs
+  only `--rollback`, `--rollback --finish`, `--status`, `--resume`,
+  `--abort` and `--list-snapshots`.
+- Quickstart never rolls back by itself. A failed start prints the
+  commands: `git -C <checkout> checkout <commit> && bash <state>/quickstart.sh --rollback`.
 - `--rollback` refuses unless the checkout is at the restore point's commit
   (`HEAD`) and `docker-compose.yml`, `docker-compose.pki.yml` and
   `docker-compose.staging.yml` are unmodified (`git stash` first). It
-  re-tags the kept images (it rebuilds them from that checkout when they
-  were pruned) and starts them with `--no-build`. It asks for the commit's
-  first 12 characters (`--confirm`).
+  re-tags the kept images and starts them with `--no-build`. When they
+  were pruned it rebuilds them from that checkout once you confirmed, before
+  anything changes (the images that run keep a tag meanwhile, and a build
+  that fails refuses with nothing changed); it refuses the rebuild while
+  the checkout's build inputs have local changes or untracked files
+  (`git stash -u` first), since it would not build that commit's images.
+  It asks for the commit's first 12 characters (`--confirm`). `--abort` of
+  an unfinished rollback starts the images of before it again (see
+  "Undoing a rollback" below).
+- A source install's version is its commit: restore points are named
+  `<time>-<commit>-files` and `<time>-<commit>-full` after the commit that
+  ran when they were taken, and `--list-snapshots`, `--status` and the
+  history in `<state>/install.json` show each commit by its first 12
+  characters (points an older `quickstart.sh` took say `unknown` or `main`
+  there). Where a release tag names the commit, `--status` and
+  `--list-snapshots` show it too, as in `c8402371ba68 (v0.1.0)`, by the
+  checkout's tags when they run. When the checkout is not at the commit
+  that runs, `--status` says what to do: check that commit out again, or
+  move the install with `scripts/quickstart.sh` (to a newer commit) or
+  `--rollback` (to an older one). A re-run takes a files-only point only when `.env`,
+  `docker-compose.yml`, the override, `tls/` or the scanner files changed
+  since the newest one; the 10 newest files-only points are kept (and the
+  one the last operation's journal names), and each run that records its
+  result removes older ones.
+- When the admin account has two-factor sign-in (TOTP), the closing check
+  of a run cannot log in fully (it has no code to give): it counts the
+  password step's two-factor challenge for that account as a working
+  login, checks that `/api/auth/me` refuses a request without a session and
+  that the bridge's own readiness probe (`/api/ready`, its database)
+  answers, and says that the checks that need a session were not run. A
+  wrong password, or a bridge that is not ready, still fails the run.
 - While an operation runs, `docker-compose.yml` is a placeholder (the
   hold) and `git status` shows it modified; do not `git checkout --` it
-  until `scripts/quickstart.sh --status` says the operation is done.
-- The `sigrift-prev-*` images use disk until no restore point names their
-  commit (each successful upgrade removes those tags).
+  until `--status` says the operation is done.
+- Each full restore point keeps its images under its own tag,
+  `<image>:sigrift-rp-<point id>` (another upgrade of the same commit, a
+  build or a rollback never moves it), and `sigrift-prev-<commit>` names
+  the images of each point's commit too. Those images use disk while their
+  restore point is listed; each successful upgrade removes the tags of the
+  points that are gone.
+- `--snapshot` (and the restore point of an `--export`, or of an
+  `--import --replace`) records the commit the running images came from
+  and those images as well, so `--rollback <ID>` goes back to it the same
+  way. A `--snapshot` point an older `quickstart.sh` took records neither;
+  `--rollback` refuses it, since it would start the current images on its
+  older data.
 - `--status`, `--resume`, `--abort`, `--snapshot`, `--list-snapshots`,
   `--rollback --finish`, `--export FILE [--move]`, `--import FILE` and
   `--reactivate` work as in INSTALL.md ("Upgrading a release install",
   "Move to new hardware").
+
+### Rolling back a source install
+
+From v0.2.0 or later, to the commit a restore point names
+(`--list-snapshots` lists each full point with its commit, and
+`--list-snapshots --json` with its whole rollback command):
+
+```bash
+cd ~/SigRift
+scripts/quickstart.sh --list-snapshots
+git checkout <commit>                                # the point's commit (12 characters will do)
+bash ~/.local/state/sigrift/<project>/quickstart.sh --rollback [ID]
+```
+
+At a commit of v0.2.0 or later, `scripts/quickstart.sh --rollback` works
+too; the copy in the state directory always does. Without an ID it goes
+to the point `--list-snapshots` marks as the default `--rollback` target.
+
+**From v0.1.0.** v0.1.0 records no commit. The first `scripts/quickstart.sh`
+of v0.2.0 or later in that checkout looks it up in git's reflog (normally
+the commit before your last checkout or pull): a commit whose source files
+are exactly the running bridge image's, when every commit of the reflog
+with those sources also has the same other build inputs (the gateway's
+sources, the compose files), so whichever of them the images came from,
+that commit runs them alike. The upgrade then says
+`NOTE ... the running images were built from <commit> ...`, its restore
+point records that commit, and the way back is the one above:
+
+```bash
+git checkout <that commit>                           # e.g. git checkout v0.1.0
+bash ~/.local/state/sigrift/<project>/quickstart.sh --rollback --confirm <its first 12 characters>
+```
+
+v0.1.0's own `scripts/quickstart.sh` has no `--rollback` (it prints its
+usage and exits 2): use the copy, also for `--status` and
+`--rollback --finish` afterwards.
+
+When the evidence does not agree (v0.1.0 was built from a checkout with
+local changes; another commit of the reflog has the same bridge sources but
+other build inputs, such as one you checked out and never ran; or git's
+reflog does not reach back to it), the upgrade says `NOTE ... could not be
+matched to one (<why>): this run cannot be rolled back by --rollback
+alone`, and its restore point records no commit. Name the commit yourself:
+
+```bash
+git checkout <the commit it ran before>
+bash ~/.local/state/sigrift/<project>/quickstart.sh --rollback <ID> --commit <that commit>
+```
+
+`--commit` is taken only for a restore point that records no commit but
+its images, and `HEAD` must be that commit; the kept images start as they
+were (rebuilt from the checkout when they are gone). A `--snapshot` taken
+while no commit was known (no upgrade ran yet and the evidence did not
+agree) takes `--commit` the same way.
+
+Without a restore point there is no rollback (an upgrade run with
+`--no-snapshot` takes none, and its output says so). The way back is your
+own backup; or check out the old commit and run its own
+`scripts/quickstart.sh`, which starts the old version on the data as it is
+now. Do that only when the newer version did not migrate the database
+(`--status` shows its schema; the old bridge must know it).
+
+#### Undoing a rollback
+
+`bash ~/.local/state/sigrift/<project>/quickstart.sh --abort` undoes a
+rollback that did not finish (its bridge did not start, say): the data and
+files of before it come back, and the images that ran before it start
+again. The checkout stays where the rollback needed it, at the older
+commit, so when the rollback began it kept the compose files of the newer
+commit (in `<state>/logs/rollback-<id>/compose-from/`), and `--abort`
+starts the newer images with those, with the checkout as the project
+folder (its `.env`, override and `tls/`). The older commit's
+`docker-compose.yml` may lack what the newer images need: v0.1.0's does not
+pass `BRIDGE_KEYSTORE_KEY` on, so the newer bridge would keep imported
+protocol decryption keys in memory only.
+
+`--abort` then says which commit runs and ends with
+`Next: git -C <checkout> checkout <that commit>`, and `--status` says the
+same until you have. Do that before you run `quickstart.sh` there again:
+the older commit's own `scripts/quickstart.sh` (v0.1.0's has no guard)
+would build and start the older images on the newer data. Only another
+`--rollback` to the older commit runs from where the checkout is. A
+rollback that stopped before it stopped the stack leaves the newer
+containers as they were, and `--abort` says that, with the same `Next:`.
+When the compose files could not be kept (git could not give them), or
+the newer images did not start again, `--abort` says so and ends with
+`Next: cd <checkout> && git checkout <newer> && scripts/quickstart.sh`
+(`... --resume` when the rollback took an interrupted upgrade over), which
+starts them with their own files. A rollback refused after the stack
+stopped (something wrote into its staging) starts the newer images again
+the same way; if that start fails, its `Then:` line is that command.
+
+`--resume` of an upgrade or a rollback goes on only from the checkout of
+the commit whose images its next steps start (the upgrade's newer commit,
+the rollback's older one): elsewhere it refuses, changes nothing, and
+names the `git checkout` to run first. `--status` says the same.
 
 ---
 

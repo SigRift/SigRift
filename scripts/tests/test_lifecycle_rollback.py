@@ -30,6 +30,7 @@ from lifecycle_fakes import (
     INSTALL_RELEASE,
     INSTALLED_ENV,
     KEY_A,
+    KEY_B,
     QUICKSTART,
     SECRET_VALUES,
     FakeDockerHost,
@@ -397,6 +398,102 @@ def test_rollback_dry_run_confirmation_result_and_upgrade_again(upgraded):
     assert rec["history"][-1]["cause"] == "implied" and rec["finish_pending"] == []
     assert w.volume_record()["last_version"] == "v0.2.0"
     assert w.journal()["restore_point"] != j["restore_point"]
+
+
+# ── E12 extended (VM rehearsal): a key the upgrade repaired stays ────────
+
+
+def test_a_key_the_upgrade_repaired_to_match_the_data_keeps_that_value_after_a_rollback(fresh):
+    """Fix (VM rehearsal): .env held another BRIDGE_MFA_KEY than the running
+    bridge, whose value the data needs; the upgrade with
+    --keep-running-secrets repaired .env, and a later --rollback restored
+    the restore point's .env (taken before the repair), so the old version
+    started with a key its data was not written with. The repaired value is
+    now kept (env_repaired, journaled by the switch, copied into the
+    history entry); the plan and files.json name it, the keys the upgrade
+    added still go back."""
+    w = fresh
+    env = w.d / ".env"
+    env.write_text(env.read_text().replace(KEY_A, KEY_B))
+    r = w.run(folder=w.new)
+    assert r.returncode == 3 and "Next: bash install-release.sh --keep-running-secrets" in r.stderr, \
+        r.stdout + r.stderr
+    r = w.run("--keep-running-secrets", folder=w.new)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "BRIDGE_MFA_KEY now holds the value the running bridge uses" in r.stdout
+    assert env_of(w.d)["BRIDGE_MFA_KEY"] == KEY_A
+    j, rec = w.journal(), w.record()
+    r = w.run("--rollback", "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    files = next(x for x in r.stdout.splitlines() if x.startswith("  files "))
+    assert "kept as the upgrade repaired them to match the data (the restore point's value " \
+           "would break the audit chain or TOTP): BRIDGE_MFA_KEY" in files, files
+    assert "keys the upgrade added go back: BRIDGE_KEYSTORE_KEY" in files, files
+    keeps = next(x for x in r.stdout.splitlines() if x.startswith("  KEEPS "))
+    assert "BRIDGE_MFA_KEY" not in keeps  # not a "stricter setting"
+    r = w.run("--rollback", "--confirm", "v0.1.0")
+    assert r.returncode == 0, r.stdout + r.stderr
+    env = env_of(w.d)
+    assert env["BRIDGE_MFA_KEY"] == KEY_A and "BRIDGE_KEYSTORE_KEY" not in env
+    assert env["COMPOSE_PROJECT_NAME"] == PROJECT and (w.d / "VERSION").read_text() == "v0.1.0\n"
+    rb = w.journal()["rb_id"]
+    logs = w.d / ".sigrift" / "logs" / ("rollback-" + rb)
+    assert json.loads((logs / "plan.json").read_text())["env_repaired_kept"] == ["BRIDGE_MFA_KEY"]
+    res = json.loads((logs / "files.json").read_text())
+    assert res["env_repaired_kept"] == ["BRIDGE_MFA_KEY"] and "BRIDGE_MFA_KEY" in res["env_kept"]
+    assert "BRIDGE_MFA_KEY" not in res["env_undone_with_upgrade"] + res["env_reverted"]
+    assert res["env_undone_with_upgrade"] == ["BRIDGE_KEYSTORE_KEY"]
+    assert "BRIDGE_MFA_KEY does not verify" not in r.stdout + r.stderr
+    # The upgrade journaled the repair (switch-record), and its history entry too.
+    assert list(j["env_repaired"]) == ["BRIDGE_MFA_KEY"]
+    assert j["env_repaired"]["BRIDGE_MFA_KEY"] == j["env_written"]["BRIDGE_MFA_KEY"] == \
+        hashlib.sha256(KEY_A.encode()).hexdigest()[:16]
+    assert rec["history"][-1]["env_repaired"] == j["env_repaired"]
+    no_secret_in_argv(w)
+    for c in w.host.calls():
+        assert KEY_B not in " ".join(c["argv"])
+    assert KEY_A not in r.stdout + r.stderr and KEY_B not in r.stdout + r.stderr
+
+
+def test_a_switch_killed_after_its_env_edit_keeps_the_repair_and_the_added_keys_when_resumed(
+        fresh):
+    """Fix round (review): the switch-record after the switch recomputed
+    env_repaired and env_written from that run's env-merge alone, so a
+    switch killed after release_existing_env wrote .env (here at
+    ensure_backend_subnet's first docker call) and resumed found nothing
+    to repair or add on a .env that already held the edit, and a later
+    rollback put the pre-repair BRIDGE_MFA_KEY back (and listed the added
+    keystore key as reverted). env-merge journals the tags first
+    (env_pending); switch-record keeps them while the keys hold those
+    values."""
+    w = fresh
+    env = w.d / ".env"
+    env.write_text(env.read_text().replace(KEY_A, KEY_B))
+    kill = {"rc": 1, "kill": os.getpgrp(), "env_has": KEY_A}
+    w.host.update(fail_at={r"^compose (.* )?config --format json$": kill})
+    r = w.run("--keep-running-secrets", folder=w.new)
+    w.host.update(fail_at={}, fail_counts={})
+    assert r.returncode == 4, r.stdout + r.stderr
+    j = w.journal()
+    assert (j["state"], j["next"]) == ("running", "switch") and "env_repaired" not in j, j
+    tag_a = hashlib.sha256(KEY_A.encode()).hexdigest()[:16]
+    assert env_of(w.d)["BRIDGE_MFA_KEY"] == KEY_A
+    assert j["env_pending"]["env_repaired"] == {"BRIDGE_MFA_KEY": tag_a}
+    assert set(j["env_pending"]["env_written"]) >= {"BRIDGE_MFA_KEY", "BRIDGE_KEYSTORE_KEY"}
+    r = w.run(folder=w.new)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Resuming the interrupted upgrade v0.1.0 -> v0.2.0 (step switch)" in r.stdout
+    j, rec = w.journal(), w.record()
+    assert j["env_repaired"] == {"BRIDGE_MFA_KEY": tag_a}
+    assert j["env_written"]["BRIDGE_MFA_KEY"] == tag_a and "BRIDGE_KEYSTORE_KEY" in j["env_written"]
+    assert rec["history"][-1]["env_repaired"] == j["env_repaired"]
+    r = w.run("--rollback", "--dry-run")
+    assert r.returncode == 0, r.stdout + r.stderr
+    files = next(x for x in r.stdout.splitlines() if x.startswith("  files "))
+    assert "repaired them to match the data (the restore point's value would break the audit " \
+           "chain or TOTP): BRIDGE_MFA_KEY" in files, files
+    assert "keys the upgrade added go back: BRIDGE_KEYSTORE_KEY" in files, files
+    no_secret_in_argv(w)
 
 
 # ── 11.5 #17 (credentials), #19 (late guard) ─────────────────────────────

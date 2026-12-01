@@ -35,6 +35,7 @@ src/sigrift/lib/shiny/tests/test_route_auth_matrix.py:generic-api-key:153
 src/sigrift/lib/shiny/tests/test_router_input_validation.py:generic-api-key:44
 tests/bridge/js/dashboard_api_fetch.test.cjs:generic-api-key:49
 tests/bridge/js/dashboard_security.test.cjs:generic-api-key:193
+tests/bridge/test_aircraft_security.py:generic-api-key:58
 tests/bridge/test_app_lifespan_security.py:generic-api-key:75
 tests/bridge/test_app_middleware_security.py:generic-api-key:69
 tests/bridge/test_app_middleware_security.py:generic-api-key:83

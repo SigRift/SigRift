@@ -2509,6 +2509,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         await asyncio.to_thread(_lifecycle_store.cleanup_lifecycles, 90)
                 except Exception as exc:
                     logger.debug("Device lifecycle rollup skipped: %s", exc)
+                # 13. Aircraft tracks: positions older than the retention
+                # (RETENTION_HOURS), and rows the reads skip (dated ahead of
+                # the clock, or a non-number where a number belongs).
+                deleted_aircraft = 0
+                try:
+                    _aircraft_store = getattr(detection_store, "_aircraft", None)
+                    if _aircraft_store is not None:
+                        deleted_aircraft = await asyncio.to_thread(
+                            _aircraft_store.cleanup_stale
+                        )
+                except Exception as exc:
+                    logger.debug("Aircraft track cleanup skipped: %s", exc)
                 result = {
                     "aggregated_wifi_hourly": aggregated,
                     "deleted_wifi_metadata": deleted_meta,
@@ -2531,6 +2543,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     "iq_session_rollup": iq_session_rollup,
                     "fhss_dedup": fhss_dedup_count,
                     "device_lifecycle": device_lifecycle_count,
+                    "deleted_aircraft_tracks": deleted_aircraft,
                 }
                 app_state.finish_job(job, result=result)
                 logger.info(

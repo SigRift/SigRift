@@ -2069,14 +2069,21 @@ def test_installers_recreate_while_a_recreate_is_pending():
         shared_block(QUICKSTART, "lifecycle"), ""
     )
     # The release start: the gateway is recreated while a recreate is
-    # pending, and the marker goes only after it turned healthy.
+    # pending, and the marker goes only after it turned healthy. (lc_compose
+    # is `docker compose` with the compose files a quickstart undo names,
+    # and then quickstart's --no-build as well; none for a release install.)
     start = function_text(INSTALL_RELEASE, "lc_start_rest")
     assert (
         "    if tls_recreate_pending tls/cert.pem; then\n"
         "        # The certificate is new: recreate the gateway (only it mounts\n"
         "        # tls/; the bridge just became healthy).\n"
-        "        docker compose up -d --pull never --remove-orphans --force-recreate gateway\n"
+        '        lc_compose up -d --pull never ${extra[@]+"${extra[@]}"} --remove-orphans '
+        "--force-recreate gateway\n"
     ) in start
+    assert '[ "${#LC_COMPOSE_FILES[@]}" -eq 0 ] || extra=(' in start
+    assert 'docker compose ${LC_COMPOSE_FILES[@]+"${LC_COMPOSE_FILES[@]}"} "$@"' in (
+        function_text(INSTALL_RELEASE, "lc_compose")
+    )
     assert start.index("lc_wait_service_healthy gateway") < start.index(
         "tls_recreate_done tls/cert.pem"
     )

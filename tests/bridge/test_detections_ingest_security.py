@@ -1,6 +1,6 @@
 """Security tests for detection ingest (``routers/detections.py``).
 
-* Both ingest routes refuse a body over 1 MB (413) and store nothing.
+* Both ingest routes refuse a body over 1 MB (413) or too deeply nested (400).
 * ``/ingest-summary`` refuses corrupt / truncated gzip and invalid JSON
   (400) and a malformed body (422) before any work: nothing is stored and
   an unbound scanner key is not bound to a node by a rejected request.
@@ -108,6 +108,31 @@ def test_body_over_one_megabyte_is_413_and_stores_nothing(
         assert resp.status_code == 413, path
         assert resp.json()["detail"] == "Request body exceeds 1MB limit"
     assert detection_store.get_detection_by_id("big") is None
+    assert detection_store.row_count() == 0
+
+
+#: Nested deeper than the JSON parser allows (it raises RecursionError),
+#: and under the 1 MB body limit.
+_DEPTH = 250_000
+
+
+def test_body_nested_too_deeply_is_400_and_stores_nothing(
+    client, registered_node, detection_store
+):
+    content = (
+        b'{"node_id": "'
+        + registered_node.encode()
+        + b'", "detections": '
+        + b"[" * _DEPTH
+        + b"]" * _DEPTH
+        + b"}"
+    )
+    for path in ("/api/detections/batch", "/api/detections/ingest-summary"):
+        resp = client.post(
+            path, content=content, headers={"Content-Type": "application/json"}
+        )
+        assert resp.status_code == 400, path
+        assert resp.json()["detail"] == "Invalid JSON: nested too deeply"
     assert detection_store.row_count() == 0
 
 
@@ -365,8 +390,10 @@ def test_decoded_and_aircraft_stores_write_their_own_tenant(tmp_path):
                 {"protocol": "nxdn"},
             ]
         )
-        aircraft.insert_position({"icao_address": "A1B2C3", "tenant_id": "victim"})
-        aircraft.insert_position({"icao_address": "D4E5F6"})
+        aircraft.insert_position(
+            {"icao_address": "A1B2C3", "node_id": "node-a", "tenant_id": "victim"}
+        )
+        aircraft.insert_position({"icao_address": "D4E5F6", "node_id": "node-a"})
         conn = ctx.get_conn()
         tenants = {
             table: {row[0] for row in conn.execute(f"SELECT tenant_id FROM {table}")}
