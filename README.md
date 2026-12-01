@@ -296,6 +296,16 @@ the commercial edition.
 - [LEGAL.md](LEGAL.md) — Acceptable-use terms, jurisdictional guidance
 - [CONTRIBUTING.md](CONTRIBUTING.md) — How to contribute
 
+## Security acknowledgements
+
+Thanks to these people for finding and reporting security issues in SigRift:
+
+- [@courier6](https://github.com/courier6)
+- [@datag00n](https://github.com/datag00n)
+- [@TheGabeCodes](https://github.com/TheGabeCodes)
+
+To report one, see [SECURITY.md](SECURITY.md).
+
 ## License
 
 SigRift (community edition) is licensed under the **MIT License**. See

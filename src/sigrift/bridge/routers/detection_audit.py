@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from sigrift.bridge.dependencies import Role, require_role
 from sigrift.bridge.known_signals import authorized_store, detection_target
+from sigrift.bridge.storage.audit import ANOMALY_AUDIT_ACTIONS
 from sigrift.bridge.storage.known_signals import KnownSignalPattern, matches
 from sigrift.bridge.state import AppState
 from sigrift.bridge.utils import get_detection_store
@@ -34,6 +35,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _get_detection_store = get_detection_store
+
+#: Longest feedback note accepted, as for known RF pattern notes.  The note is
+#: kept in the audit log (removed only by archiving) and in the in-memory
+#: activity feed.
+FEEDBACK_NOTE_MAX_LENGTH = 500
 
 
 # ---------------------------------------------------------------------------
@@ -52,7 +58,10 @@ class FeedbackRequest(BaseModel):
     )
     note: str | None = Field(
         default=None,
-        description="Optional operator note",
+        max_length=FEEDBACK_NOTE_MAX_LENGTH,
+        description=(
+            f"Optional operator note, at most {FEEDBACK_NOTE_MAX_LENGTH} characters"
+        ),
     )
 
 
@@ -549,12 +558,40 @@ def bulk_baseline_anomalies(
 async def get_audit_log(
     request: Request,
     limit: int = Query(200, ge=1, le=1000),
-    action: str | None = Query(None),
+    action: str | None = Query(
+        None,
+        description=(
+            "Only entries of this anomaly action (one of the enum values); "
+            "any other value is refused with 422"
+        ),
+        json_schema_extra={"enum": sorted(ANOMALY_AUDIT_ACTIONS)},
+    ),
     _key_id: str = Depends(require_role(Role.VIEWER)),
 ) -> dict[str, Any]:
-    """Return audit log entries for anomaly operations."""
+    """Return audit entries for anomaly operations, newest first (VIEWER and up).
+
+    Only the actions in ``ANOMALY_AUDIT_ACTIONS`` are returned: dismissing,
+    snoozing and escalating RF, Wi-Fi and Bluetooth anomalies, operator
+    feedback, and known RF pattern changes.  The rest of the audit log
+    (account, key, webhook and configuration administration, sign-ins and
+    sign-in failures) is read with ``GET /api/admin/audit``, which requires
+    ADMIN.  An ``action`` outside that list is refused with 422.
+    """
+    if action is not None and action not in ANOMALY_AUDIT_ACTIONS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "action must be an anomaly operation; the full audit log is "
+                "GET /api/admin/audit (admin role)"
+            ),
+        )
     store = _get_detection_store(request)
-    entries = await asyncio.to_thread(store.get_audit_log, limit=limit, action=action)
+    entries = await asyncio.to_thread(
+        store.get_audit_log,
+        limit=limit,
+        action=action,
+        actions=ANOMALY_AUDIT_ACTIONS,
+    )
     return {
         "count": len(entries),
         "entries": entries,

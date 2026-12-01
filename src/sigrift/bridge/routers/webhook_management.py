@@ -32,8 +32,11 @@ from sigrift.bridge.notifications import (  # noqa: F401
     BLOCKED_PORTS,
     _is_port_allowed,
     _resolve_and_check_ip,
+    is_http_url,
+    redact_webhook_url,
     settle_task,
 )
+from sigrift.bridge.storage.audit import audit_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +121,29 @@ async def _validate_webhook_url(url: str) -> str:
             ),
         )
     return url
+
+
+def _audit_url(value: Any) -> Any:
+    """A webhook URL, or a name that is an http(s) URL, as the audit log
+    records it: the ``redact_webhook_url`` form, followed by an
+    ``audit_fingerprint`` of the full value when the masking hid part of it,
+    so that two addresses on the same host stay distinguishable.
+    """
+    masked = redact_webhook_url(value)
+    if not isinstance(value, str) or masked == value:
+        return masked
+    return f"{masked} (#{audit_fingerprint(value)})"
+
+
+def _audit_value(key: str, value: Any) -> Any:
+    """A changed webhook setting as the audit log records it.
+
+    The URL is always masked.  So is a name that is an http(s) URL: before
+    0.2.0 a webhook created without a name was named after its full URL.
+    """
+    if key == "url" or (key == "name" and is_http_url(value)):
+        return _audit_url(value)
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -210,7 +236,10 @@ async def create_webhook(
         action="admin_create_webhook",
         target_id=webhook.get("id", ""),
         operator=_key_id,
-        note=f"Created webhook '{webhook['name']}' \u2192 {url}",
+        note=(
+            f"Created webhook '{_audit_value('name', webhook['name'])}' "
+            f"\u2192 {_audit_url(url)}"
+        ),
     )
 
     # Include signing_secret in the creation response (one-time display).
@@ -258,13 +287,19 @@ async def update_webhook(
     old_webhook = await _commit_webhook(request, webhook_id, updates=updates)
     result = notifier.test_webhook(webhook_id)
 
-    # Build audit diff
+    # Build audit diff (URLs are recorded masked, see _audit_value)
     changes: list[dict[str, Any]] = []
     if old_webhook:
         for uk, uv in updates.items():
             ov = old_webhook.get(uk)
             if ov != uv:
-                changes.append({"key": uk, "old": ov, "new": uv})
+                changes.append(
+                    {
+                        "key": uk,
+                        "old": _audit_value(uk, ov),
+                        "new": _audit_value(uk, uv),
+                    }
+                )
 
     store = request.app.state.detection_store
     store.log_audit(

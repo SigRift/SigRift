@@ -152,8 +152,8 @@ class TestNodePositionEndpoint:
             f"/api/nodes/{registered_node}/position",
             json={"x": 33.3, "y": 66.6, "floor_label": "Lab"},
         )
-        # Check audit log for the entry
-        resp = client.get("/api/detections/anomalies/audit", params={"action": "admin_update_node_position"})
+        # An admin action: listed by the admin audit route, not the anomaly one
+        resp = client.get("/api/admin/audit", params={"action": "admin_update_node_position"})
         assert resp.status_code == 200
         entries = resp.json()["entries"]
         assert any(

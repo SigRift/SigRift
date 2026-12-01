@@ -36,7 +36,7 @@ class TestWebhookManagement:
     def test_add_webhook_defaults(self):
         mgr = NotificationManager()
         wh = mgr.add_webhook("https://example.com/hook")
-        assert wh["name"] == "https://example.com/hook"
+        assert wh["name"] == "https://example.com/***"
         assert wh["severity_filter"] == ["critical", "warning"]
 
     def test_add_webhook_custom_severity(self):
