@@ -7,7 +7,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.2.0] — 2026-12-01
+## [0.2.0] — 2026-12-03
 
 This release adds a guarded upgrade system. A release install now
 upgrades in place, with a restore point taken first, and can be rolled
