@@ -316,6 +316,77 @@ test('ADS-B markers follow aircraft as text, sparse reports show blanks, and fai
     assert.equal(f.el('adsb-count').textContent, '0 aircraft');
 });
 
+test('ADS-B rows with text where a number belongs show blanks, and every other row still shows', async () => {
+    // Rows a v0.1.0 bridge stored without checking them: text in the
+    // numeric fields, an entry that is not an object, and an address that
+    // names a built-in object property.
+    const answer = { aircraft: [
+        { icao_address: 'BAD001', lat: '51.5N', lon: 0.1, altitude_ft: 'high', velocity_kts: '450', rssi_dbm: 'strong',
+            source: 'adsb', last_seen: '9999-12-31T00:00:00+00:00' },
+        null,
+        { icao_address: '__proto__', lat: 2, lon: 2, altitude_ft: 1000 },
+        { icao_address: 'C0FFEE', callsign: 'OK1', lat: 51.5, lon: -0.1, altitude_ft: 3000, velocity_kts: 140, rssi_dbm: -20,
+            source: 'adsb', last_seen: 't' },
+    ] };
+    const f = bootDashboard({
+        ids: ['table:aircraft-table', 'adsb-map', 'adsb-count'],
+        routes: url => {
+            if (url.startsWith('/api/nodes/?')) return [{ node_id: 'edge-1', status: 'active', capabilities: {}, scanner_status: { adsb: lease('adsb') } }];
+            if (url.startsWith('/api/aircraft/')) return answer;
+            return undefined;
+        },
+    });
+    await settle();
+    const tbody = f.add('aircraft-rows', 'tbody', f.el('aircraft-table'));
+    const popups = [];
+    f.context.L = leaflet(popups);
+    f.load('adsb.js');
+    f.context._adsbMapInvalidate();
+    for (let poll = 0; poll < 2; poll++) {
+        await f.tick(2000);
+        const rows = tbody.querySelectorAll('tr').map(row => row.querySelectorAll('td').map(cell => cell.textContent));
+        assert.deepEqual(rows, [
+            ['BAD001', '', 'adsb', '', '', '', '', '9999-12-31T00:00:00+00:00'],
+            ['__proto__', '', '', '1000 ft', '', '2.0000, 2.0000', '', ''],
+            ['C0FFEE', 'OK1', 'adsb', '3000 ft', '140 kts', '51.5000, -0.1000', '-20.0 dBm', 't'],
+        ]);
+        assert.equal(f.el('adsb-count').textContent, '4 aircraft');
+    }
+    assert.equal(popups.length, 2, 'a marker for each aircraft with a numeric position');
+    assert.ok(f.warnings.some(text => text.startsWith('ADS-B row skipped')));
+    assert.ok(!f.warnings.some(text => text.startsWith('ADS-B refresh error')), f.warnings.join(' | '));
+});
+
+test('the ADS-B count says when the bridge returned only the most recently heard aircraft', async () => {
+    let answer = { aircraft: [{ icao_address: 'C0FFEE', lat: 51.5, lon: -0.1 }], truncated: true };
+    const f = bootDashboard({
+        ids: ['table:aircraft-table', 'adsb-map', 'adsb-count'],
+        routes: url => {
+            if (url.startsWith('/api/nodes/?')) return [{ node_id: 'edge-1', status: 'active', capabilities: {}, scanner_status: { adsb: lease('adsb') } }];
+            if (url.startsWith('/api/aircraft/')) return answer;
+            return undefined;
+        },
+    });
+    await settle();
+    f.add('aircraft-rows', 'tbody', f.el('aircraft-table'));
+    f.context.L = leaflet([]);
+    f.load('adsb.js');
+    await f.tick(2000);
+    assert.equal(f.el('adsb-count').textContent, '1+ aircraft');
+    answer = { aircraft: answer.aircraft, truncated: false };
+    await f.tick(2000);
+    assert.equal(f.el('adsb-count').textContent, '1 aircraft');
+});
+
+test('index.html loads adsb.js with a cache-buster newer than v0.1.0\'s', () => {
+    // v0.1.0 loaded adsb.js?v=3; a browser that kept that copy stops listing
+    // aircraft at the first row it cannot show.
+    const html = fs.readFileSync(path.join(ROOT, 'src/sigrift/bridge/templates/index.html'), 'utf8');
+    const match = html.match(/path='adsb\.js'\) \}\}\?v=(\d+)"/);
+    assert.ok(match, 'index.html loads adsb.js with a ?v= cache-buster');
+    assert.ok(Number(match[1]) > 3, 'the cache-buster moved past v0.1.0\'s adsb.js');
+});
+
 test('the drone tab lists only drone classes, with blanks for unreported fields', async () => {
     let answer = { detections: [
         { signal_class: 'DJI-OFDM', freq_hz: 2.4e9, power_dbm: -50, timestamp: 'now' },

@@ -1119,6 +1119,7 @@ pre code { background: none; padding: 0; }
 <tr><td><code>purge_wifi_anomalies</code></td><td>Delete WiFi anomalies older than N days</td></tr>
 <tr><td><code>purge_wifi_metadata</code></td><td>Delete WiFi metadata (N days * 24 hours)</td></tr>
 <tr><td><code>purge_wifi_hourly</code></td><td>Delete hourly WiFi summaries older than N days</td></tr>
+<tr><td><code>purge_aircraft_tracks</code></td><td>Delete aircraft positions older than <code>retention_hours</code> (or N days * 24 hours), and the stored rows the aircraft reads skip, whatever their age</td></tr>
 <tr><td><code>purge_audit_log</code></td><td>Refused (409): archive with <code>POST /api/admin/audit/archive</code>, then <code>DELETE /api/admin/audit?days=N</code></td></tr>
 <tr><td><code>purge_iq_captures</code></td><td>Delete IQ capture files older than N days</td></tr>
 <tr><td><code>purge_pcap_captures</code></td><td>Delete pcap files older than N days</td></tr>
@@ -1537,7 +1538,7 @@ pre code { background: none; padding: 0; }
 
 <!-- ======== AIRCRAFT ======== -->
 <h2 id="aircraft">Aircraft Tracking</h2>
-<p>Prefix: <code>/api/aircraft</code> &mdash; ADS-B aircraft tracking and trail history.</p>
+<p>Prefix: <code>/api/aircraft</code> &mdash; ADS-B aircraft tracking and trail history. Positions are kept 24 hours: the periodic cleanup deletes older ones. The reads skip a stored row that is dated more than 5 minutes ahead of the bridge's clock or holds a non-number in a numeric field (rows stored before v0.2.0 checked positions); the cleanup deletes those rows too.</p>
 
 <div class="endpoint" id="aircraft-list">
 <div class="endpoint-header">
@@ -1545,9 +1546,10 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>List tracked aircraft. Returns current position, altitude, heading, speed, and callsign for each tracked ICAO address.</p>
+<div class="endpoint-body"><p>List tracked aircraft, the most recently heard first. Returns current position, altitude, heading, speed, and callsign for each tracked ICAO address, at most <code>limit</code> of them; <code>truncated</code> is true when more were heard.</p>
 <table><tr><th>Param</th><th>Type</th><th>Default</th></tr>
-<tr><td><code>max_age</code></td><td>int (seconds)</td><td>300</td></tr>
+<tr><td><code>max_age</code></td><td>int (seconds), 1 to 86400 (24 hours); 422 outside</td><td>300</td></tr>
+<tr><td><code>limit</code></td><td>int, 1 to 1000; 422 outside</td><td>1000</td></tr>
 </table></div></div>
 
 <div class="endpoint" id="aircraft-ingest">
@@ -1556,7 +1558,28 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/</span>
   <span class="role-badge role-sensor">SENSOR</span>
 </div>
-<div class="endpoint-body"><p>Ingest aircraft observation batch from ADS-B receiver. Body: array of aircraft position reports with ICAO address, lat/lon, altitude, heading, speed, callsign.</p></div></div>
+<div class="endpoint-body">
+<p>Store aircraft positions from an edge node's ADS-B or UAT decoder. Who may write is the rule of the other node ingest routes: the credential must be allowed to act as <code>node_id</code>. A key bound to a node writes only as that node, an unbound SENSOR or NODE key is bound to <code>node_id</code> on its first use, and a VIEWER key not bound to a node, or a non-admin user session, gets 403 <code>Node endpoints require a node API key</code>. Every position is stored as <code>node_id</code>'s.</p>
+<p>The body (JSON object, at most 1 MB, gzip accepted) is <code>{"node_id": ..., "positions": [...]}</code> with at most 500 positions. One position sent as the body itself (with <code>icao_address</code> and <code>node_id</code> at the top) is accepted, and so are positions that each name the same <code>node_id</code> with none at the top; a position that names another node is refused. A body that is not JSON is a 400; an invalid position is a 422 and nothing is stored. Returns <code>{"inserted": N}</code>.</p>
+<h4>Position Fields</h4>
+<table><tr><th>Field</th><th>Type</th><th>Default</th></tr>
+<tr><td><code>icao_address</code></td><td>string, 6 hex digits (stored in upper case)</td><td>required</td></tr>
+<tr><td><code>lat</code> (or <code>latitude</code>)</td><td>number, -90 to 90</td><td>null</td></tr>
+<tr><td><code>lon</code> (or <code>longitude</code>)</td><td>number, -180 to 180</td><td>null</td></tr>
+<tr><td><code>altitude_ft</code></td><td>number, -2000 to 130000; <code>"ground"</code> is stored as null</td><td>null</td></tr>
+<tr><td><code>velocity_kts</code> (or <code>ground_speed_kt</code>)</td><td>number, 0 to 5000</td><td>null</td></tr>
+<tr><td><code>heading_deg</code></td><td>number, 0 to 360</td><td>null</td></tr>
+<tr><td><code>rssi_dbm</code></td><td>number, -200 to 50</td><td>null</td></tr>
+<tr><td><code>callsign</code></td><td>string, at most 8 printable ASCII characters</td><td>null</td></tr>
+<tr><td><code>squawk</code></td><td>4 octal digits</td><td>null</td></tr>
+<tr><td><code>source</code></td><td>string, <code>[a-zA-Z0-9_.-]{1,32}</code></td><td>"adsb"</td></tr>
+<tr><td><code>timestamp</code></td><td>ISO 8601 date-time (no offset: UTC) or Unix time, at most 5 minutes ahead of the bridge's clock</td><td>time received</td></tr>
+</table>
+<p>Numbers must be JSON numbers, not strings. Other fields are ignored.</p>
+<pre><code>curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
+  -d '{"node_id":"node-01","positions":[{"icao_address":"4CA2D1","lat":51.47,"lon":-0.45,"altitude_ft":3500,"velocity_kts":160}]}' \
+  https://bridge.example.com/api/aircraft/</code></pre>
+</div></div>
 
 <div class="endpoint" id="aircraft-stats">
 <div class="endpoint-header">
@@ -1564,7 +1587,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/stats</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>Aircraft tracking statistics: total tracked, currently active, unique ICAO addresses, average altitude, busiest time periods.</p></div></div>
+<div class="endpoint-body"><p>Aircraft heard in the last 5 minutes: <code>total_active</code> (distinct ICAO addresses) and <code>by_source</code> (distinct addresses per source).</p></div></div>
 
 <div class="endpoint" id="aircraft-trail">
 <div class="endpoint-header">
@@ -1572,7 +1595,10 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/aircraft/{icao}/trail</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>Flight trail for a specific ICAO address. Returns chronological position reports with lat/lon, altitude, heading, speed, and timestamp.</p></div></div>
+<div class="endpoint-body"><p>Flight trail for a specific ICAO address (6 hex digits, else 422). Returns chronological position reports with lat/lon, altitude, heading, speed, and timestamp: at most the 5000 newest of the window, with <code>truncated</code> true when it held more.</p>
+<table><tr><th>Param</th><th>Type</th><th>Default</th></tr>
+<tr><td><code>hours</code></td><td>int, 1 to 24; 422 outside</td><td>1</td></tr>
+</table></div></div>
 
 <!-- ======== SWEEPS ======== -->
 <h2 id="sweeps">TSCM Sweeps</h2>

@@ -29,7 +29,7 @@ import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -449,6 +449,68 @@ def test_shutdown_stops_every_periodic_task_before_the_final_save(data):
         assert not any(t.done() for t in tasks.values())
     assert running_at_final_save == []
     assert all(tasks[name].cancelled() for name in _PERIODIC_TASKS)
+
+
+@pytest.mark.timeout(120)
+def test_the_periodic_cleanup_deletes_expired_and_unreadable_aircraft_rows(data):
+    # GHSA-wh7r-c77f-pw6v: rows a v0.1.0 bridge stored unchecked (a far-
+    # future date, text in a numeric column) leave with the expired ones.
+    import time
+
+    with _booted(
+        data, BRIDGE_BACKGROUND_TASKS="true", BRIDGE_CLEANUP_INTERVAL="1"
+    ) as client:
+        state = client.app.state
+        ctx = state.detection_store._ctx
+        now = datetime.now(timezone.utc)
+        with ctx.write_transaction() as conn:
+            conn.executemany(
+                """INSERT INTO aircraft_tracks
+                   (icao_address, source, lat, node_id, timestamp, tenant_id)
+                   VALUES (?, 'adsb', ?, 'node-a', ?, ?)""",
+                [
+                    (
+                        "00E001",
+                        51.5,
+                        (now - timedelta(hours=25)).isoformat(),
+                        ctx.tenant_id,
+                    ),
+                    ("00E002", 51.5, "9999-12-31T00:00:00+00:00", ctx.tenant_id),
+                    ("00E003", "51.5N", now.isoformat(), ctx.tenant_id),
+                    ("00E004", 51.5, now.isoformat(), ctx.tenant_id),
+                ],
+            )
+        # A cleanup that starts after the rows are in sees them.
+        inserted_at = datetime.now(timezone.utc).isoformat()
+        deadline = time.monotonic() + 90
+        job = None
+        while job is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+            job = next(
+                (
+                    j
+                    for j in list(state.app_state.job_log)
+                    if j["task"] == "scheduled_full_cleanup"
+                    and j["status"] != "running"
+                    and j["started_at"] > inserted_at
+                ),
+                None,
+            )
+        assert job is not None, "no periodic cleanup ran"
+        assert job["status"] == "completed", job
+        rows = ctx.get_conn().execute("SELECT icao_address FROM aircraft_tracks")
+        assert [row[0] for row in rows] == ["00E004"]
+        # A cleanup that started just before the insert may have deleted the
+        # rows itself; the jobs run one at a time, and these are the only
+        # aircraft rows, so all finished cleanups together deleted 3.  (A
+        # cleanup finishing while this reads the log started after the rows
+        # were gone: it counts 0.)
+        deleted = [
+            (j["result"] or {}).get("deleted_aircraft_tracks", 0)
+            for j in list(state.app_state.job_log)
+            if j["task"] == "scheduled_full_cleanup" and j["status"] == "completed"
+        ]
+        assert sum(deleted) == 3, deleted
 
 
 # ---------------------------------------------------------------------------

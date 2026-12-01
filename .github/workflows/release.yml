@@ -575,6 +575,13 @@ jobs:
           [what it detects, and what it doesn't](https://github.com/${REPO}/blob/${VERSION}/docs/detection-coverage.md)
           before you rely on it.
 
+          ## Security fixes
+
+          - [GHSA-wh7r-c77f-pw6v](https://github.com/${REPO}/security/advisories/GHSA-wh7r-c77f-pw6v):
+            read-only credentials could store aircraft
+            positions, for any node and without checks.
+            Reported by @courier6.
+
           ## Install
 
           Download the bundle and the signed checksum list, verify both,
