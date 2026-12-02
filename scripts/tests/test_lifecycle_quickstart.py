@@ -378,6 +378,74 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     assert not [a for a in changing_calls(host) if not a.startswith("compose create")]
 
 
+LEFTOVER = "from an earlier restore that no journal here names"
+VOLUMES = ("bridge_data", "bridge_secrets", "edge_data")
+
+
+def kept_copies(host):
+    return {v: sorted(p.name for p in host.volume("sigrift_" + v).iterdir()
+                      if p.name.startswith((".sigrift-replaced-", ".sigrift-restore-")))
+            for v in VOLUMES}
+
+
+def test_a_source_rollback_lists_its_edge_data_copy_and_refuses_nothing_after(qs, host, tmp_path):
+    """The facts read edge_data too (read-only, the facts op only): after a
+    source install's rollback, --status and --list-snapshots list the copy
+    it kept in all three volumes, and the edge copy's size counts in the
+    host record and in --finish's total. The edge copy ends in phase done
+    as the bridge's do, so --snapshot, --export and another --rollback do
+    not refuse it as a leftover; --rollback --finish removes all three. The
+    rollback leaves no marker in edge_data."""
+    d, git = qs
+    edge = edge_volume(host)
+    r = qrun(d, host=host, git=git)
+    assert r.returncode == 0, r.stdout + r.stderr
+    git.at(COMMIT_B)
+    r = qrun(d, host=host, git=git)
+    assert r.returncode == 0, r.stdout + r.stderr
+    git.at(COMMIT_A)
+    (edge / "journal.db").write_bytes(b"edge at b" * 1000)
+    host.clear_log()
+    r = qrun(d, "--rollback", "--confirm", "aaaaaaaaaaaa", host=host, git=git)
+    assert r.returncode == 0, r.stdout + r.stderr
+    facts = [a for a in host.argvs() if "--name sigrift-lc-sigrift-facts-" in a]
+    assert facts and all("-v sigrift_edge_data:/app/edge_data:ro " in a for a in facts), facts
+    kept = kept_copies(host)
+    [name] = kept["bridge_data"]
+    assert kept == {v: [name] for v in VOLUMES}, kept
+    rb = name[len(".sigrift-replaced-"):]
+    s = json.loads(qrun(d, "--status", "--json", host=host, git=git).stdout)
+    reps = {x["volume"]: x for x in s["replaced"]}
+    assert sorted(reps) == sorted(VOLUMES) and {x["id"] for x in s["replaced"]} == {rb}, s["replaced"]
+    assert all(x["phase"] == "done" for x in s["replaced"]), s["replaced"]
+    assert reps["edge_data"]["bytes"] >= 9000
+    total = sum(x["bytes"] for x in s["replaced"])
+    [fp] = s["finish_pending"]
+    assert fp["id"] == rb and fp["bytes"] == total, (fp, total)
+    assert s["markers"] == {"bridge_data": None, "bridge_secrets": None}
+    assert not (edge / ".sigrift-restore-incomplete").exists()
+    r = qrun(d, "--list-snapshots", host=host, git=git)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "replaced %s in edge_data (phase done" % rb in r.stdout, r.stdout
+    for args in (("--snapshot",), ("--export", str(tmp_path / "lab.sigrift-archive"), "--dry-run")):
+        r = qrun(d, *args, host=host, git=git)
+        assert LEFTOVER not in r.stdout + r.stderr, (args, r.stdout + r.stderr)
+        assert r.returncode == 0, (args, r.stdout + r.stderr)
+    # Past the leftover check (3) to the target's (4): no upgrade point is
+    # left to roll back to.
+    r = qrun(d, "--rollback", "--dry-run", host=host, git=git)
+    assert LEFTOVER not in r.stderr and "there is nothing to roll back here" in r.stderr, \
+        r.stdout + r.stderr
+    r = qrun(d, "--rollback", "--finish", "--dry-run", host=host, git=git)
+    assert r.returncode == 0 and "from every volume that holds it" in r.stdout, r.stdout + r.stderr
+    r = qrun(d, "--rollback", "--finish", host=host, git=git)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "from every volume that held it" in r.stdout, r.stdout
+    assert kept_copies(host) == {v: [] for v in VOLUMES}
+    s = json.loads(qrun(d, "--status", "--json", host=host, git=git).stdout)
+    assert s["replaced"] == [] and s["finish_pending"] == [], s
+
+
 @pytest.mark.parametrize("args", [
     ("--status", "--confirm", "x"), ("--export", "f", "--accept-summary-reset"),
     ("--import", "f", "--revert-credentials"), ("--import", "f", "--no-carry-revocations"),

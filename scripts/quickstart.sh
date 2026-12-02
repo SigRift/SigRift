@@ -2528,6 +2528,9 @@ def build_candidates(env_file, bridge_id, env_only=False):
     return cands
 
 
+FACTS_EDGE_DIR = "/app/edge_data"
+
+
 def run_engine(image, project, op, source, extra=None, volumes=None):
     """Run engine OP in IMAGE with the project's volumes; -> reply dict.
 
@@ -2546,14 +2549,23 @@ def run_engine(image, project, op, source, extra=None, volumes=None):
     if project:
         args += ["--label", "%s.project=%s" % (LIFECYCLE_LABEL, project)]
     args += ["--entrypoint", "python3"]
+    edge = False
     if project:
         vols = project_volumes(project, volumes)
         if "bridge_data" in vols:
             args += ["-v", vols["bridge_data"] + ":" + data_dir]
         if "bridge_secrets" in vols:
             args += ["-v", vols["bridge_secrets"] + ":/app/secrets:ro"]
+        # A source install's rollback and import keep a replaced copy in
+        # edge_data too: the facts list it (read-only, for the facts only;
+        # a release install has no edge_data).
+        if op == "facts" and "edge_data" in vols:
+            args += ["-v", vols["edge_data"] + ":" + FACTS_EDGE_DIR + ":ro"]
+            edge = True
     args += [image, "-c", bootstrap]
     req = {"format": 1, "op": op, "data_dir": data_dir}
+    if edge:
+        req["edge_dir"] = FACTS_EDGE_DIR
     req.update(extra or {})
     payload = engine_record(source) + engine_record(json.dumps(req).encode())
     r = docker(*args, input=payload, timeout=ENGINE_TIMEOUT)
@@ -7952,7 +7964,7 @@ def cmd_msg(argv):
             rid, size, j.get("from_version"), here(inst_prog() + " --rollback " + rid)))
         return
     if kind == "finished":
-        say("==> Freed %s: removed .sigrift-replaced-%s from both data volumes." % (
+        say("==> Freed %s: removed .sigrift-replaced-%s from every volume that held it." % (
             human_bytes(int(a.get("size") or 0)), ", .sigrift-replaced-".join(j.get("ids") or [])))
         return
     sys.exit("lc_tool msg: unknown message %r" % kind)
@@ -9267,7 +9279,7 @@ def op_facts(req):
     # Phase 3's kept pre-migration copy.
     extra = globals().get("st_facts_extra")
     if extra is not None:
-        out.update(extra(data_dir, req.get("secrets_dir") or SECRETS_DIR))
+        out.update(extra(data_dir, req.get("secrets_dir") or SECRETS_DIR, req.get("edge_dir")))
     conn = None
     if os.path.isfile(db):
         info = out["db"]
@@ -17978,12 +17990,20 @@ def st_premigration(data):
     return {"bytes": s.st_size, "mtime_ns": s.st_mtime_ns}
 
 
-def st_facts_extra(data_dir, secrets_dir):
-    """The facts additions of phase1b-spec 1.2 (hook 4)."""
+def st_facts_extra(data_dir, secrets_dir, edge_dir=None):
+    """The facts additions of phase1b-spec 1.2 (hook 4). EDGE_DIR (a source
+    install's edge_data, mounted read-only): its staging and replaced
+    copies are listed too. Its marker is not read: a rollback or import
+    marks edge_data between the two bridge volumes (st_marked_roots) and
+    unmarks it in the same order, so a marker left in edge_data always has
+    one in a bridge volume beside it, and --reactivate reads every marker
+    the facts list as this install's move marker."""
+    roots = [("bridge_data", data_dir), ("bridge_secrets", secrets_dir)]
+    if edge_dir:
+        roots.append(("edge_data", edge_dir))
     return {"markers": {"bridge_data": st_marker_info(data_dir),
                         "bridge_secrets": st_marker_info(secrets_dir)},
-            "lifecycle": st_lifecycle((("bridge_data", data_dir),
-                                       ("bridge_secrets", secrets_dir))),
+            "lifecycle": st_lifecycle(roots),
             "premigration": st_premigration(data_dir)}
 
 
@@ -22296,7 +22316,7 @@ except ValueError:
     f = {}
 print(sum(r.get("bytes") or 0 for r in (f.get("lifecycle") or {}).get("replaced") or []))' "${LC_FACTS_JSON:-}")
     if [ "${LC_DRY_RUN:-0}" = 1 ]; then
-        echo "==> --rollback --finish would remove (--dry-run: nothing was changed): .sigrift-replaced-${ids// /, .sigrift-replaced-} from both data volumes ($(lc_human <<<"${total:-0}")); the running stack is not stopped."
+        echo "==> --rollback --finish would remove (--dry-run: nothing was changed): .sigrift-replaced-${ids// /, .sigrift-replaced-} from every volume that holds it ($(lc_human <<<"${total:-0}")); the running stack is not stopped."
         exit 0
     fi
     lc_journal_vars | lc_tool journal-new --dir . --op finish --steps "${LC_FINISH_STEPS// /,}" \
@@ -25072,7 +25092,7 @@ lc_mv_verify_failed() {
 }
 
 lc_mv_record_import() {
-    local volrec="$1" imported entry replaced="" jdir
+    local volrec="$1" imported entry replaced="" jdir bytes=0
     jdir=$(lc_mv_jdir)
     imported=$(python3 -I - "$(lc_jget archive_id)" "$(lc_tool journal-get . meta </dev/null)" \
         "${jdir}/payload/files/.sigrift/install.json" "${jdir}/nodes.json" \
@@ -25113,6 +25133,9 @@ print(json.dumps({"replaced": {"install_id": sys.argv[2] or hr.get("install_id")
                                "imported_from": hr.get("imported_from"),
                                "restore_point": sys.argv[3] or None}}))' \
             "$(lc_state_path)/install.json" "$(lc_jget pre_install_id)" "$(lc_jget restore_point)")
+        # The size of what the import replaced, in every volume that keeps
+        # a copy (an upgrade's plan and --status show it).
+        bytes=$(lc_replaced_bytes "$(lc_jget id)")
     fi
     entry=$(python3 -I -c 'import json, sys
 e = {"archive_id": sys.argv[1], "switch": sys.argv[2] or None}
@@ -25122,7 +25145,7 @@ print(json.dumps(e))' "$(lc_jget archive_id)" "$(lc_jget switch)" "${replaced:-}
         --from "$(lc_jget from_version)" --to "$(lc_jget to_version)" --snapshot "$(lc_jget snapshot)" \
         --with-journal --set-install-id "$(lc_jget source_install_id)" --entry-extra "$entry" \
         --record-extra "$imported" --last-op import \
-        ${replaced:+--finish-pending-add "$(lc_jget id):0:$(lc_jget from_version)"} \
+        ${replaced:+--finish-pending-add "$(lc_jget id):${bytes:-0}:$(lc_jget from_version)"} \
         --volume-record "$volrec" </dev/null >/dev/null
     if [ "$(lc_mv_bool moved_folder)" = 1 ]; then
         lc_tool moved-archive . </dev/null

@@ -273,6 +273,14 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   warning that names the command, and the operation still succeeds. After
   a rollback with the copy of `quickstart.sh` that v0.2.0-rc1 kept, run
   `python3 scripts/scanner_setup.py start --recreate` in the checkout.
+- **`--status` and `--list-snapshots` left out the copy that a source
+  install's rollback or `--import --replace` kept in `edge_data`
+  (v0.2.0-rc1).** They listed `.sigrift-replaced-<id>` in the bridge's two
+  volumes only, so the size shown left the RF scanner's copy out. They now
+  read `edge_data` too, read-only. `--rollback --finish` and the next
+  upgrade removed that copy before and still do. An `--import --replace`
+  also recorded the copies it kept as 0 B, on any install, so the next
+  upgrade's plan said "(0 B)"; it now records their size.
 
 ### Security
 - **GHSA-cw6m-jh4x-mh3g: a viewer could read the whole audit log.**
@@ -501,11 +509,6 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   later; two gateways with one CA then split the edge nodes between them.
 - Quickstart never rolls back by itself; a failed start prints the
   `git checkout <commit> && scripts/quickstart.sh --rollback` command.
-- After a source install's rollback, `--status` and `--list-snapshots` do
-  not list the copy of `edge_data` that the rollback kept
-  (`.sigrift-replaced-<id>` in that volume), only the copies in the
-  bridge's two volumes. `--rollback --finish` and the next upgrade still
-  remove it. The fix is planned for v0.2.1.
 - Only the bridge checks the restore marker, not the gateway: do not start
   containers by hand while an upgrade, rollback or import is in progress.
 - The known limits in the v0.1.0 release notes still apply, except the

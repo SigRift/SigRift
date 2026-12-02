@@ -717,16 +717,17 @@ def record_of(vol):
     except (OSError, ValueError):
         return None
 
-def real_lifecycle(data_vol, secrets_vol):
+def real_lifecycle(data_vol, secrets_vol, edge_vol=None):
     """markers, lifecycle and premigration from the real volume directories
-    (as the state engine's facts additions compute them)."""
+    (as the state engine's facts additions compute them): EDGE_VOL's
+    staging and replaced copies too, never its marker."""
     markers, info, lc = [], {"bridge_data": None, "bridge_secrets": None}, {"replaced": [], "staging": []}
-    for key, vol in (("bridge_data", data_vol), ("bridge_secrets", secrets_vol)):
+    for key, vol in (("bridge_data", data_vol), ("bridge_secrets", secrets_vol), ("edge_data", edge_vol)):
         root = vol_dir(vol) if vol else None
         if not root or not os.path.isdir(root):
             continue
         m = os.path.join(root, ".sigrift-restore-incomplete")
-        if os.path.lexists(m):
+        if key != "edge_data" and os.path.lexists(m):
             markers.append(key)
             try:
                 info[key] = json.load(open(m))
@@ -863,6 +864,14 @@ def engine(image):
     for i, a in enumerate(args):
         if a == "-v" and ":/app/secrets" in args[i + 1]:
             svol = args[i + 1].split(":", 1)[0]
+    # edge_data: the facts op's only, read-only, at the request's edge_dir.
+    evol = None
+    for i, a in enumerate(args):
+        if a == "-v" and ":/app/edge_data" in args[i + 1]:
+            evol, target = args[i + 1].split(":", 1)
+            if req["op"] != "facts" or target != req.get("edge_dir", "") + ":ro":
+                sys.stderr.write("fake engine: %s mounts edge_data as %s\n" % (req["op"], target))
+                sys.exit(97)
     data = (st.get("data") or {}).get(vol or "", {})
     op = req["op"]
     replies = st.get("engine_replies") or {}
@@ -904,7 +913,7 @@ def engine(image):
     if data.get("encrypted") or data.get("db_error"):
         # The engine could not read the database: every count unknown.
         counts = dict((k, None) for k in counts)
-    real_markers, marker_info, lifecycle, premig = real_lifecycle(vol, svol)
+    real_markers, marker_info, lifecycle, premig = real_lifecycle(vol, svol, evol)
     markers = [m for m in ("bridge_data", "bridge_secrets") if m in (
         data.get("restore_markers") or (["bridge_data"] if data.get("restore_marker") else []))
         or m in real_markers]

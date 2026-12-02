@@ -630,15 +630,18 @@ the plan showed.
 ## .sigrift-replaced-* or .sigrift-restore-* in a data volume
 
 `.sigrift-replaced-<id>/` holds the data a rollback replaced (the version
-before it, or the failed upgrade's), kept so you can still get it back by
-hand. It doubles that disk use until `bash install-release.sh --rollback
---finish` (`scripts/quickstart.sh --rollback --finish` in a source checkout)
-or the next upgrade that succeeds removes it; the bridge's
+before it, or the failed upgrade's), or an `--import --replace` replaced,
+kept so you can still get it back by hand; in a source checkout,
+`edge_data` holds one too. It doubles that disk use until `bash
+install-release.sh --rollback --finish` (`scripts/quickstart.sh --rollback
+--finish` in a source checkout) or the next upgrade that succeeds removes
+it; the bridge's
 disk-usage warning may count it meanwhile. `.sigrift-restore-<id>/` is a
 restore point being staged by a rollback; a leftover one belongs to an
-interrupted rollback (`--status`). An upgrade or rollback refuses while a
-staging directory, or a replaced copy that is not finished, exists that no
-journal names ("from an earlier restore that no journal here names").
+interrupted rollback (`--status`). A rollback, `--snapshot` or `--export`
+refuses while a staging directory, or a replaced copy that is not
+finished, exists that no journal names ("from an earlier restore that no
+journal here names").
 
 ---
 

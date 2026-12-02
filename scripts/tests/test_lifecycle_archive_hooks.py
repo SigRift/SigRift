@@ -156,6 +156,47 @@ def test_move_and_import_markers_with_edge_data(v):
         "op"] == "rollback"
 
 
+def test_the_facts_list_edge_datas_copies_and_skip_what_they_cannot_read(v, ns):
+    """A source install's rollback or import swaps edge_data with the
+    bridge's volumes (the same swap op): its replaced copy ends in phase
+    done. The facts list it (and edge_data's staging) when the facts op
+    gets edge_dir, never edge_data's marker; without edge_dir (a release
+    install) nothing of it. An entry the engine (uid 1500) cannot read,
+    as a v0.1.0 edge_data's root-owned files were, never stops the facts."""
+    seed_tree(v.data, v.secrets)
+    S = v.edge / (".sigrift-restore-" + RB)
+    S.mkdir()
+    (S / "journal.db").write_bytes(b"restored")
+    (S / ".sigrift-staged").write_text("{}")
+    (v.edge / "journal.db").write_bytes(b"live" * 100)
+    rc, r, _ = v.call("swap", volume="edge_data", rb_id=RB, edge_dir=str(v.edge))
+    assert rc == 0 and r["phase"] == "done", r
+    rc, r, _ = v.call("mark", rb_id=RB, edge_dir=str(v.edge))
+    assert rc == 0 and "edge_data" in r["written"]
+    other = v.edge / ".sigrift-restore-20261201T000300Z"
+    other.mkdir()
+    locked = v.edge / (".sigrift-replaced-" + RB) / "root-owned"
+    locked.mkdir()
+    (locked / "x").write_bytes(b"x" * 50)
+    unreadable = [locked, other]
+    for p_ in unreadable:
+        p_.chmod(0)
+    try:
+        f = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets),
+                            "edge_dir": str(v.edge)})
+        plain = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets)})
+    finally:
+        for p_ in unreadable:
+            p_.chmod(0o700)
+    assert f["ok"] and sorted(f["markers"]) == ["bridge_data", "bridge_secrets"]
+    [rep] = [x for x in f["lifecycle"]["replaced"] if x["volume"] == "edge_data"]
+    assert rep["id"] == RB and rep["phase"] == "done" and rep["bytes"] >= 400, rep
+    assert [(x["volume"], x["id"]) for x in f["lifecycle"]["staging"]] == [
+        ("edge_data", "20261201T000300Z")]
+    assert not [x for x in plain["lifecycle"]["replaced"] + plain["lifecycle"]["staging"]
+                if x["volume"] == "edge_data"]
+
+
 def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, monkeypatch):
     pki = v.tmp / "pki"
     (pki / "certs").mkdir(parents=True)

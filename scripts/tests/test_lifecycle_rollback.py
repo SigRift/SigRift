@@ -388,6 +388,9 @@ def test_rollback_dry_run_confirmation_result_and_upgrade_again(upgraded):
                                                                          "done")
     assert len(s["finish_pending"]) == 1 and {x["volume"] for x in s["replaced"]} == {
         "bridge_data", "bridge_secrets"}
+    # A release install has no edge_data: its facts runs mount none.
+    facts = [a for a in w.host.argvs() if re.search(r"--name sigrift-lc-\S+-facts-", a)]
+    assert facts and not [a for a in facts if "edge_data" in a]
     # Upgrade again (7.2 T3): a fresh restore point, the kept copy removed.
     r = w.run(folder=w.new)
     assert r.returncode == 0, r.stdout + r.stderr

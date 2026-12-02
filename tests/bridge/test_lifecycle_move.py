@@ -31,6 +31,7 @@ ROOT_SRC = Path(__file__).resolve().parents[2] / "src"
 from lifecycle_fakes import (  # noqa: E402
     BASH,
     FakeDockerHost,
+    FakeGit,
     changing_calls,
     release_install,
     run_installer,
@@ -762,6 +763,63 @@ def test_quickstart_import_into_a_fresh_checkout(inst, usb, host, tmp_path):
     assert hr["git_commit"] == "c" * 40 and hr["install_type"] == "source"
     assert hr["imported_from"]["archive_id"]
 
+
+
+def test_a_source_replace_lists_edge_datas_copy_and_the_next_upgrade_removes_it(inst, usb, host,
+                                                                                tmp_path):
+    """Fix (Pi soak of v0.2.0-rc1's fixes): a source install's --import
+    --replace swaps edge_data in with the bridge's volumes. --status lists
+    the copy the import kept in all three volumes (in phase done, so the
+    next --snapshot does not refuse it), the host record keeps their real
+    size (it kept 0 B), and the next upgrade removes all three."""
+    add_edge_data(host, PROJECT)
+    f, hc, _ = export(inst, usb, host, "--move")
+    d = source_checkout(tmp_path, "SigRift")
+    git = FakeGit(host, tmp_path)
+    git.at("a" * 40)
+    ids = dict((svc, "sha256:" + svc[0] * 64) for svc in ("bridge", "gateway", "edge"))
+    host.update(compose_services="bridge\ngateway\nedge\n",
+                build_images=dict((svc, "lab-" + svc) for svc in ids), build_ids=ids)
+    env = dict(KDF, FAKE_GIT_HEAD=str(git.head))
+
+    def qs(*args):
+        return run_installer(d, *args, host=host, script="scripts/quickstart.sh",
+                             stdin=PASS + "\n", env=env)
+
+    r = qs("--import", str(f), "--project", "lab", "--expect", hc)
+    assert r.returncode == 0, out(r)
+    # The checkout's RF scanner made edge_data; its export holds it.
+    add_edge_data(host, "lab")
+    r = qs("--export", str(usb / "src.sigrift-archive"))
+    assert r.returncode == 0, out(r)
+    hc2 = re.search(r"--expect ([0-9a-f]{16})", r.stdout).group(1)
+    edge = host.volume("lab_edge_data")
+    (edge / "journal.db").write_bytes(b"edge here" * 1000)
+    r = qs("--import", str(usb / "src.sigrift-archive"), "--replace", "--confirm", "lab",
+           "--expect", hc2)
+    assert r.returncode == 0, out(r)
+    assert (edge / "journal.db").read_bytes() == b"edge"
+    vols = ("bridge_data", "bridge_secrets", "edge_data")
+    # (The plain --import before it kept a copy in the bridge's volumes too,
+    # with no finish entry: v0.2.1 removes that one.)
+    [kept] = edge.glob(".sigrift-re*")
+    imp = kept.name[len(".sigrift-replaced-"):]
+    for v in vols:
+        assert (host.volume("lab_" + v) / kept.name).is_dir(), v
+    s = json.loads(qs("--status", "--json").stdout)
+    reps = {x["volume"]: x for x in s["replaced"] if x["id"] == imp}
+    assert sorted(reps) == sorted(vols), s["replaced"]
+    assert all(x["phase"] == "done" for x in s["replaced"]) and reps["edge_data"]["bytes"] >= 9000
+    [fp] = s["finish_pending"]
+    assert fp["id"] == imp and fp["bytes"] == sum(x["bytes"] for x in reps.values()), (fp, reps)
+    r = qs("--snapshot")
+    assert r.returncode == 0, out(r)
+    git.at("b" * 40)
+    r = qs()
+    assert r.returncode == 0, out(r)
+    assert "this upgrade replaces it." in r.stdout, r.stdout
+    for v in vols:
+        assert not (host.volume("lab_" + v) / kept.name).exists(), v
 
 
 # ── VM rehearsal fixes: the release import's TLS, port and network ───────
