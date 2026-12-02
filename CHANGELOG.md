@@ -501,6 +501,11 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   later; two gateways with one CA then split the edge nodes between them.
 - Quickstart never rolls back by itself; a failed start prints the
   `git checkout <commit> && scripts/quickstart.sh --rollback` command.
+- After a source install's rollback, `--status` and `--list-snapshots` do
+  not list the copy of `edge_data` that the rollback kept
+  (`.sigrift-replaced-<id>` in that volume), only the copies in the
+  bridge's two volumes. `--rollback --finish` and the next upgrade still
+  remove it. The fix is planned for v0.2.1.
 - Only the bridge checks the restore marker, not the gateway: do not start
   containers by hand while an upgrade, rollback or import is in progress.
 - The known limits in the v0.1.0 release notes still apply, except the
