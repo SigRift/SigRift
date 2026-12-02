@@ -10375,6 +10375,7 @@ lc_stop_stack() {
         lc_unhold
         if docker compose start >/dev/null 2>&1; then
             again="the stack was started again"
+            lc_start_hook --no-recreate
         else
             again="starting the stack again failed too ($(lc_in_here docker compose start))"
         fi
@@ -10546,8 +10547,19 @@ lc_start_rest() {
     LC_GATEWAY_WAITED=$LC_WAITED
     tls_recreate_done tls/cert.pem
     # Quickstart starts its scanners once the gateway is healthy (Phase 2).
+    lc_start_hook
+}
+
+# lc_start_hook [--recreate|--no-recreate] — after a start that brought the
+# stack back, quickstart starts its selected scanners too
+# (LC_START_REST_HOOK, qs_start_scanners): they sit behind a compose
+# profile, so no plain `up` starts them. --recreate follows a start that
+# recreated the stack (a rollback, the undo of one), --no-recreate one
+# that started its containers as they were (an --abort). The release
+# installer sets no hook.
+lc_start_hook() {
     if [ -n "${LC_START_REST_HOOK:-}" ]; then
-        "$LC_START_REST_HOOK"
+        "$LC_START_REST_HOOK" "$@"
     fi
 }
 
@@ -10881,6 +10893,7 @@ lc_abort() {
             echo "Next: $(lc_in_here docker compose up -d --no-recreate)" >&2
             exit 1
         fi
+        lc_start_hook --no-recreate
     fi
     echo "==> Aborted the upgrade to $(lc_tool journal-get . to_version </dev/null); this install is back at ${from}."
 }
@@ -20814,7 +20827,11 @@ lc_rp_failed() {
             --snapshot "$snap" </dev/null >/dev/null 2>&1 || true
     fi
     if [ "$(lc_jget was_running)" = 1 ]; then
-        docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1 || rc=2
+        if docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1; then
+            lc_start_hook --no-recreate
+        else
+            rc=2
+        fi
     fi
     echo "" >&2
     if [ "$kind" = quick-check ]; then
@@ -21472,6 +21489,9 @@ lc_step_rb_start_rest() {
         lc_rb_start_failed gateway
     fi
     lc_op_progress "gateway healthy after ${LC_WAITED:-?} s"
+    # Before rb-verify: no scanner writes the audit log (ingest is not
+    # audited), so the head it checks stays the restore point's.
+    lc_start_hook --recreate
 }
 
 lc_step_rb_verify() {
@@ -21704,6 +21724,7 @@ lc_step_ab_start() {
             echo "WARNING: $(lc_jget from_version) did not start; $(lc_in_here docker compose up -d) starts it." >&2
         fi
     fi
+    [ "$started" = 0 ] || lc_start_hook --recreate
     LC_COMPOSE_FILES=()
     if [ "${LC_INSTALLER:-release}" = quickstart ]; then
         # For the undo's closing message (qs_abort_advice): written once the
@@ -21783,7 +21804,9 @@ lc_abort_snapshot() {
     fi
     lc_unhold
     if [ "$(lc_jget was_running)" = 1 ]; then
-        docker compose up -d --pull never --remove-orphans >/dev/null 2>&1 || true
+        if docker compose up -d --pull never --remove-orphans >/dev/null 2>&1; then
+            lc_start_hook
+        fi
     fi
     lc_journal_state aborted
     lc_tool lock-owner . --release </dev/null
@@ -24247,7 +24270,9 @@ lc_mv_import_undo() {
         [ ! -e tls/cert.pem ] || [ ! -e tls/key.pem ] || secure_tls_files tls/cert.pem tls/key.pem
         if [ "$(lc_jget was_running)" = 1 ]; then
             LC_START_FAIL_NEXT=$(lc_in_here docker compose up -d)
-            docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1 || true
+            if docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1; then
+                lc_start_hook --no-recreate
+            fi
         fi
     else
         lc_tool snapshot-restore . "$(lc_jget snapshot)" </dev/null >/dev/null 2>&1 || true

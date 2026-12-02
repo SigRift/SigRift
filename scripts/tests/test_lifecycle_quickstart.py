@@ -19,10 +19,13 @@ from lifecycle_fakes import (
     INSTALLED_ENV,
     KEY_A,
     KEY_B,
+    SCANNER_STARTED,
     FakeDockerHost,
     changing_calls,
     release_install,
     run_installer,
+    scanner_starts,
+    scanner_stub,
     source_checkout,
     tree_digest,
 )
@@ -303,18 +306,27 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     """14.4 #10, #11, #5: at B --rollback refuses (M-QS-RB-HEAD), a modified
     tracked compose file refuses (M-QS-RB-DIRTY); at A, clean, the rollback
     re-tags the kept images and starts with --no-build; a failed build
-    changes nothing. rb-stage writes the point's edge_data into the
-    volume's root: a root-owned one (an older edge image's) gets uid 1500
-    first. The rollback swaps edge_data in with the bridge's volumes (the
-    in-stack node's summary journal comes back with the point: 8.3), keeps
-    the replaced journal, leaves no staging, and --finish removes the copy."""
+    changes nothing. With scanners selected, the guarded upgrade starts
+    them once (a start that fails is a WARNING, never the upgrade's
+    failure) and the rollback starts them again with --recreate once the
+    gateway is healthy, before rb-verify. rb-stage writes the point's
+    edge_data into the volume's root: a root-owned one (an older edge
+    image's) gets uid 1500 first. The rollback swaps edge_data in with the
+    bridge's volumes (the in-stack node's summary journal comes back with
+    the point: 8.3), keeps the replaced journal, leaves no staging, and
+    --finish removes the copy."""
     d, git = qs
     edge = edge_volume(host)
     r = qrun(d, host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
+    calls = scanner_stub(d, tmp_path, fail=True)
     git.at(COMMIT_B)
     r = qrun(d, host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
+    assert scanner_starts(calls) == ["start"]
+    assert "WARNING: the selected scanners did not start; python3 scripts/scanner_setup.py start " \
+        "starts them." in r.stdout + r.stderr, r.stdout + r.stderr
+    scanner_stub(d, tmp_path)
     r = qrun(d, "--rollback", host=host, git=git)
     assert r.returncode == 3 and "the checkout is at bbbbbbbbbbbb, the restore point at aaaaaaaaaaaa" \
         in r.stderr, r.stdout + r.stderr
@@ -333,6 +345,10 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     host.clear_log()
     r = qrun(d, "--rollback", "--confirm", "aaaaaaaaaaaa", host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
+    assert scanner_starts(calls) == ["start", "start --recreate"]
+    out = r.stdout
+    assert out.index("[12/14] gateway healthy") < out.index(SCANNER_STARTED) \
+        < out.index("[13/14] restored data checked"), out
     assert host.load()["root_owned"] == [] and edge_chowns(host)
     assert "restore marker written in both volumes and edge_data" in r.stdout
     assert (edge / "journal.db").read_bytes() == b"edge"

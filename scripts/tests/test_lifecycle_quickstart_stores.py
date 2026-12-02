@@ -35,11 +35,14 @@ from lifecycle_fakes import (
     KEY_A,
     QUICKSTART as QUICKSTART_PATH,
     ROOT,
+    SCANNER_STARTED,
     FakeDockerHost,
     FakeGit,
     load_lifecycle_tool,
     load_state_tool,
     run_installer,
+    scanner_starts,
+    scanner_stub,
     seed_volume,
     source_checkout,
 )
@@ -291,21 +294,25 @@ def test_abort_of_a_failed_rollback_starts_the_images_of_before(w):
     before the rollback run again (not the restore point's, which the
     rollback put under the compose tags), and the record stays a source
     install's (5). The undo puts edge_data back too, and leaves no staging
-    or replaced copy there (8.3)."""
+    or replaced copy there (8.3). The rollback that failed started no
+    scanner; the undo starts the selected ones again (--recreate)."""
     edge = w.host.add_volume("sigrift", "edge_data")
     (edge / "journal.db").write_bytes(b"edge")
     at_two_upgrades(w)
     b_images = w.running()
     (edge / "journal.db").write_bytes(b"edge at b")
+    calls = scanner_stub(w.d, w.tmp)
     w.git.at(A)
     w.host.update(exit_on_up={"bridge": True})
     r = w.run("--rollback", "--confirm", A[:12])
     assert r.returncode == 4, r.stdout + r.stderr
     assert w.compose_tags()["bridge"] != b_images["bridge"]
     assert (edge / "journal.db").read_bytes() == b"edge"
+    assert scanner_starts(calls) == []
     w.host.update(exit_on_up={})
     r = w.run("--abort", "--confirm", B[:12])
     assert r.returncode == 0, r.stdout + r.stderr
+    assert scanner_starts(calls) == ["start --recreate"] and SCANNER_STARTED in r.stdout
     assert sorted(p.name for p in edge.iterdir()) == ["journal.db"]
     assert (edge / "journal.db").read_bytes() == b"edge at b"
     run = w.running()

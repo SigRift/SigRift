@@ -262,6 +262,17 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   `scripts/quickstart.sh` gives an existing `edge_data` to uid 1500 as it
   already did for the bridge's volumes; rollback, move and import do the
   same before they write there.
+- **A source install's rollback left the selected scanners stopped
+  (v0.2.0-rc1).** After `--rollback --confirm`, and after an `--abort` that
+  started the stack again, the scanners selected in `.sigrift-scanners.yml`
+  stayed stopped: they sit behind a Compose profile that the installer's
+  own start does not activate. These operations now start them once the
+  gateway is healthy (`scanner_setup.py start --recreate` after a
+  rollback, the new `start --no-recreate` after an `--abort`, which starts
+  the containers as they were); a scanner that does not start is a
+  warning that names the command, and the operation still succeeds. After
+  a rollback with the copy of `quickstart.sh` that v0.2.0-rc1 kept, run
+  `python3 scripts/scanner_setup.py start --recreate` in the checkout.
 
 ### Security
 - **GHSA-cw6m-jh4x-mh3g: a viewer could read the whole audit log.**

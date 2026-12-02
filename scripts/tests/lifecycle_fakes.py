@@ -1855,6 +1855,44 @@ def unpacked_release(tmp_path: Path, version="v0.2.0", name=None) -> Path:
     return d
 
 
+# A checkout's selected scanners (.sigrift-scanners.yml) sit behind a
+# compose profile that no plain `up` activates: quickstart starts them with
+# scripts/scanner_setup.py, here a stand-in that logs its arguments to
+# TMP/scanner-calls (plan answers "no scanners") and whose start fails
+# with status 3 while TMP/scanner-fail exists.
+SCANNER_STARTED = "==> Selected scanner processes started (stand-in)"
+SCANNER_STUB = """import pathlib, sys
+here = pathlib.Path(%r)
+with open(here / "scanner-calls", "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1:2] == ["plan"]:
+    print("{}")
+if sys.argv[1:2] == ["start"]:
+    if (here / "scanner-fail").exists():
+        print("Error: the stand-in scanner start failed", file=sys.stderr)
+        sys.exit(3)
+    print(%r)
+"""
+
+
+def scanner_stub(d: Path, tmp: Path, fail=False) -> Path:
+    """The stand-in in checkout D (its start fails when FAIL); the log's path."""
+    (d / ".sigrift-scanners.yml").write_text("services: {}\n")
+    (d / "scripts" / "scanner_setup.py").write_text(SCANNER_STUB % (str(tmp), SCANNER_STARTED))
+    flag = tmp / "scanner-fail"
+    if fail:
+        flag.write_text("")
+    elif flag.exists():
+        flag.unlink()
+    return tmp / "scanner-calls"
+
+
+def scanner_starts(log: Path) -> list:
+    """The stand-in's start calls so far, with their arguments."""
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [x for x in lines if x.split(" ", 1)[0] == "start"]
+
+
 def source_checkout(tmp_path: Path, name="SigRift", env=None) -> Path:
     d = tmp_path / name
     (d / "scripts").mkdir(parents=True)

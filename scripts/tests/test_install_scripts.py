@@ -1426,6 +1426,83 @@ def test_the_undo_of_an_import_discards_every_staged_part(tmp_path, path, edge):
                           else {"bridge_secrets", "bridge_data"}), call
 
 
+# Each start that brings a stopped stack back, and the mode its own `up`
+# used: quickstart's selected scanners sit behind a compose profile that no
+# plain `up` activates, so each start calls the hook (lc_start_hook) that
+# starts them the same way. A rollback recreated the stack; an --abort
+# starts its containers as they were (an upgrade's tags may already name
+# the newer build that they do not run).
+STACK_STARTS = {
+    "lc_start_rest": "lc_start_hook\n",
+    "lc_step_rb_start_rest": "lc_start_hook --recreate\n",
+    "lc_step_ab_start": "lc_start_hook --recreate\n",
+    "lc_abort": "lc_start_hook --no-recreate\n",
+    "lc_rp_failed": "lc_start_hook --no-recreate\n",
+    "lc_mv_import_undo": "lc_start_hook --no-recreate\n",
+    "lc_abort_snapshot": "lc_start_hook\n",
+    "lc_stop_stack": "lc_start_hook --no-recreate\n",
+}
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("name", sorted(STACK_STARTS))
+def test_every_start_that_brings_the_stack_back_starts_the_scanners(path, name):
+    body = function_text(path, name)
+    call = STACK_STARTS[name]
+    assert body.count("lc_start_hook") == 1 and (" " + call) in body, body
+    if name == "lc_step_rb_start_rest":
+        # After the gateway is healthy and before rb-verify (its own step):
+        # no scanner writes the audit log, whose head rb-verify checks.
+        assert body.index('lc_op_progress "gateway healthy') < body.index(call)
+
+
+def test_the_scanner_start_hook_passes_its_mode_logs_and_never_fails(tmp_path):
+    """qs_start_scanners: nothing without a selection; with one, the mode
+    goes to scanner_setup.py start, whose lines reach the operation's log
+    and which reads no stdin; a start that fails is one WARNING that names
+    the command, and the operation goes on."""
+    body = function_text(QUICKSTART, "qs_start_scanners")
+    assert ">/dev/null" not in body and "|| true" not in body
+    assert 'LC_START_REST_HOOK=qs_start_scanners' in QUICKSTART.read_text()
+    assert "LC_START_REST_HOOK=" not in INSTALL_RELEASE.read_text()
+    lib = tmp_path / "hook.sh"
+    lib.write_text(function_text(QUICKSTART, "lc_in_here") + function_text(QUICKSTART, "lc_start_hook")
+                   + body + "LC_START_REST_HOOK=qs_start_scanners\n")
+    d = tmp_path / "checkout"
+    (d / "scripts").mkdir(parents=True)
+    (d / "scripts" / "scanner_setup.py").write_text(
+        "import pathlib, sys\n"
+        "with open('calls', 'a') as f:\n"
+        "    f.write(' '.join(sys.argv[1:]) + ' stdin=' + repr(sys.stdin.read()) + '\\n')\n"
+        "if pathlib.Path('fail').exists():\n"
+        "    print('Error: no scanner', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "print('==> Selected scanner processes started.')\n")
+
+    def run(*args):
+        return subprocess.run([BASH, "-c", f'source "{lib}"; lc_start_hook "$@"; echo "rc=$?"', "-",
+                               *args], capture_output=True, text=True, cwd=d, input="typed\n",
+                              env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
+
+    r = run("--recreate")
+    assert r.stdout == "rc=0\n" and not (d / "calls").exists(), r.stdout + r.stderr
+    (d / ".sigrift-scanners.yml").write_text("")
+    for mode in ("--recreate", "--no-recreate"):
+        r = run(mode)
+        assert r.stdout == "==> Selected scanner processes started.\nrc=0\n", r.stdout + r.stderr
+    r = run()
+    assert (d / "calls").read_text().splitlines() == [
+        "start --recreate stdin=''", "start --no-recreate stdin=''", "start stdin=''"]
+    (d / "fail").write_text("")
+    r = run("--recreate")
+    assert r.stdout == "rc=0\n"
+    assert r.stderr == ("Error: no scanner\nWARNING: the selected scanners did not start; "
+                        "python3 scripts/scanner_setup.py start --recreate starts them.\n")
+    lib.write_text(function_text(QUICKSTART, "lc_start_hook"))
+    r = run("--recreate")
+    assert r.stdout == "rc=0\n" and r.stderr == ""
+
+
 # ── install-release.sh: production by default (I1) ───────────────────────
 
 

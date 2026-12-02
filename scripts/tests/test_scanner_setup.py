@@ -467,6 +467,50 @@ def test_start_checks_failure_and_uses_only_selected_services(tmp_path, monkeypa
     )
 
 
+@pytest.mark.parametrize(
+    "argv, option",
+    [([], None), (["--recreate"], "--force-recreate"), (["--no-recreate"], "--no-recreate")],
+)
+def test_start_mode_options(tmp_path, monkeypatch, argv, option):
+    """--no-recreate (an installer --abort): the selected scanners' containers
+    start as they were, with no recreate of a stale one either; --recreate
+    and --no-recreate exclude each other."""
+    (tmp_path / setup.STATE).write_text(setup.render({"wifi": WIFI}))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(setup, "discover", found)
+    calls = []
+
+    def command(args, **kwargs):
+        calls.append(args)
+        if "ps" in args:
+            return json.dumps(
+                {"Service": "wifi-scan", "State": "running", "Health": "unhealthy"}
+                if len(calls) == 1
+                else {"Service": "wifi-scan", "State": "running", "Health": "healthy"}
+            )
+        return ""
+
+    monkeypatch.setattr(setup, "run", command)
+    monkeypatch.setattr(setup, "compose_inputs", lambda _: None)
+    monkeypatch.setattr(setup, "verify_ownership", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", ["scanner_setup.py", "start", *argv])
+    assert setup.main() == 0
+    ups = [call[call.index("up") :] for call in calls if "up" in call]
+    if option is None:  # the stale (unhealthy) one is recreated first
+        assert ups == [
+            ["up", "-d", "--no-build", "--no-deps", "--force-recreate", "wifi-scan"],
+            ["up", "-d", "--no-build", "--no-deps", "wifi-scan"],
+        ]
+    else:
+        assert ups == [["up", "-d", "--no-build", "--no-deps", option, "wifi-scan"]]
+    monkeypatch.setattr(
+        sys, "argv", ["scanner_setup.py", "start", "--recreate", "--no-recreate"]
+    )
+    with pytest.raises(SystemExit) as raised:
+        setup.main()
+    assert raised.value.code == 2
+
+
 def test_real_timed_out_command_and_its_child_are_killed(tmp_path):
     marker = tmp_path / "escaped"
     program = tmp_path / "spawn.py"
