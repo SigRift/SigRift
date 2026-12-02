@@ -822,6 +822,91 @@ def test_rf_check_passes_after_retention_and_fails_on_a_missing_fence(seeded):
     assert seeded.ok("rf-check", section(rows))["fences_missing"] == 1
 
 
+def point_rows(v):
+    """The restore point's rf_rows.json as the state tool writes it (its
+    rf_rows_from_lines over the engine's M lines)."""
+    from lifecycle_fakes import load_state_tool
+    rc, _, frames = v.call("state", rf_rows=True)
+    assert rc == 0
+    lines = v.data.parent / "rows.lines"
+    lines.write_bytes(b"".join(p for k, p in frames if k == b"M"))
+    return load_state_tool().rf_rows_from_lines(str(lines))
+
+
+HOUR = "2026-12-02T09:00:00Z"
+
+
+@pytest.mark.parametrize("change,kept,newer", [
+    # The bridge's upsert: one row per hour, replaced by a newer generation.
+    ("UPDATE rf_summary_generations SET generation = 6, digest = 'd6', payload = X'7b31'",
+     True, 1),
+    ("UPDATE rf_summary_generations SET generation = 9, digest = 'd9'", True, 1),
+    ("", True, 0),
+    ("UPDATE rf_summary_generations SET generation = 4, digest = 'd4'", False, 0),
+    ("UPDATE rf_summary_generations SET digest = 'other'", False, 0),
+    ("DELETE FROM rf_summary_generations", False, 0),
+    ("UPDATE rf_summary_generations SET stream_id = 's2', generation = 6, digest = 'd6'",
+     False, 0),
+])
+def test_rf_check_keeps_a_fence_a_newer_generation_of_the_same_hour_replaced(
+        seeded, change, kept, newer):
+    """F1: a summary edge posts a newer generation of the restore point's
+    hour after the upgrade starts the stack; the bridge replaces that hour's
+    row in place (ON CONFLICT DO UPDATE). That fence is kept, not missing.
+    A lower generation, the same one with another digest, a gone row or
+    another stream's row is missing."""
+    conn = sqlite3.connect(seeded.data / "detections.db")
+    conn.executescript(
+        "INSERT INTO rf_summary_streams VALUES ('default', 'n1', 's1');"
+        "INSERT INTO rf_summary_generations VALUES ('default', 'n1', 's1', '%s',"
+        " 5, 'd5', X'7b7d', 0);" % HOUR)
+    conn.commit()
+    rows = point_rows(seeded)
+    assert len(rows["fences"]) == 1
+    assert list(rows["fence_generations"].values())[0][1] == 5
+    if change:
+        conn.execute(change)
+        conn.commit()
+    conn.close()
+    r = seeded.ok("rf-check", section(json.dumps(rows).encode()))
+    assert (r["fences_missing"], r["fences_newer"]) == ((0 if kept else 1), newer), r
+
+
+def test_rf_check_needs_every_fence_exactly_without_fence_generations(seeded):
+    """A point an older installer took (v0.2.0-rc1: rows without
+    fence_generations) keeps its exact check."""
+    conn = sqlite3.connect(seeded.data / "detections.db")
+    conn.executescript(
+        "INSERT INTO rf_summary_streams VALUES ('default', 'n1', 's1');"
+        "INSERT INTO rf_summary_generations VALUES ('default', 'n1', 's1', '%s',"
+        " 5, 'd5', X'7b7d', 0);" % HOUR)
+    conn.commit()
+    rows = point_rows(seeded)
+    rows.pop("fence_generations")
+    conn.execute("UPDATE rf_summary_generations SET generation = 6, digest = 'd6'")
+    conn.commit()
+    conn.close()
+    r = seeded.ok("rf-check", section(json.dumps(rows).encode()))
+    assert (r["fences_missing"], r["fences_newer"]) == (1, 0)
+
+
+@pytest.mark.parametrize("kg,live,newer", [
+    (["k", 5], {"k": 6}, True),
+    (["k", 5], {"k": 5}, False),
+    (["k", 5], {"k": 4}, False),
+    (["k", 5], {}, False),
+    (["k", 5], {"other": 9}, False),
+    (["k", True], {"k": 6}, False),
+    (["k", "5"], {"k": 6}, False),
+    (["k"], {"k": 6}, False),
+    (None, {"k": 6}, False),
+    ([["k"], 5], {"k": 6}, False),
+])
+def test_fence_newer_compares_integer_generations_of_the_same_key_only(engine_ns, kg, live,
+                                                                       newer):
+    assert engine_ns["st_fence_newer"](kg, live) is newer
+
+
 def test_table_classes_count_every_rowid_table_except_volatile_and_derived(seeded):
     conn = sqlite3.connect(seeded.data / "detections.db")
     conn.executescript("CREATE TABLE decoded_messages (id INTEGER PRIMARY KEY, m TEXT);"

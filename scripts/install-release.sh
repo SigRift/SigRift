@@ -1069,22 +1069,38 @@ print(str(env.get("BRIDGE_ENV", "")).strip().lower())
 # >>> shared: volumes (keep byte-identical in scripts/quickstart.sh and
 #     scripts/install-release.sh; scripts/tests/test_install_scripts.py checks)
 #
-# fix_volume_ownership — the bridge and gateway run as uid/gid 1500. On a
-# fresh install compose creates their volumes with that owner (copied from
-# the images); a volume from older images may carry another uid.
-# bridge_secrets (the CA private key) is also kept 0700. Only this
-# project's volumes are touched — compose labels the volumes it creates.
-# Idempotent; a failure is ignored (the containers then report it).
+# fix_volume_ownership [PROJECT [VOLUME...]] — the bridge, the gateway, a
+# source install's RF scanner (edge_data, its MLRF_DATA_DIR) and the
+# lifecycle engine, which writes into the root of every data volume, run
+# as uid/gid 1500. On a fresh install compose creates the volumes with
+# that owner (copied from the images); a volume from older images may
+# carry another uid, and edge_data came up root-owned while the edge image
+# had no /app/data. bridge_secrets (the CA private key) is also kept 0700.
+# Only this project's volumes are touched — compose labels the volumes it
+# creates. PROJECT is the project a lifecycle step acts on (without it,
+# the folder's `docker compose config` names it); VOLUMEs limit the fix to
+# those (default: bridge_data bridge_secrets edge_data). edge_data is found
+# by its labels only: a release install has none, and a name could be
+# another install's. Idempotent; a failure is ignored (the containers then
+# report it).
 fix_volume_ownership() {
-    local project vol name fix
-    project=$(docker compose config --format json 2>/dev/null \
-        | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("name", ""))' 2>/dev/null) \
-        || project=""
-    for vol in bridge_data bridge_secrets; do
+    local project="${1:-}" vols="bridge_data bridge_secrets edge_data" vol name fix
+    if [ "$#" -gt 1 ]; then
+        shift
+        vols="$*"
+    fi
+    if [ -z "$project" ]; then
+        project=$(docker compose config --format json 2>/dev/null \
+            | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("name", ""))' 2>/dev/null) \
+            || project=""
+    fi
+    for vol in $vols; do
         if [ -n "$project" ]; then
             name=$(docker volume ls -q \
                 --filter "label=com.docker.compose.project=${project}" \
                 --filter "label=com.docker.compose.volume=${vol}" | head -1)
+        elif [ "$vol" = edge_data ]; then
+            continue
         else
             name=$(docker volume ls --format '{{.Name}}' | grep -E "_${vol}\$" | head -1) || name=""
         fi
@@ -2386,6 +2402,9 @@ def build_candidates(env_file, bridge_id, env_only=False):
     return cands
 
 
+FACTS_EDGE_DIR = "/app/edge_data"
+
+
 def run_engine(image, project, op, source, extra=None, volumes=None):
     """Run engine OP in IMAGE with the project's volumes; -> reply dict.
 
@@ -2404,14 +2423,23 @@ def run_engine(image, project, op, source, extra=None, volumes=None):
     if project:
         args += ["--label", "%s.project=%s" % (LIFECYCLE_LABEL, project)]
     args += ["--entrypoint", "python3"]
+    edge = False
     if project:
         vols = project_volumes(project, volumes)
         if "bridge_data" in vols:
             args += ["-v", vols["bridge_data"] + ":" + data_dir]
         if "bridge_secrets" in vols:
             args += ["-v", vols["bridge_secrets"] + ":/app/secrets:ro"]
+        # A source install's rollback and import keep a replaced copy in
+        # edge_data too: the facts list it (read-only, for the facts only;
+        # a release install has no edge_data).
+        if op == "facts" and "edge_data" in vols:
+            args += ["-v", vols["edge_data"] + ":" + FACTS_EDGE_DIR + ":ro"]
+            edge = True
     args += [image, "-c", bootstrap]
     req = {"format": 1, "op": op, "data_dir": data_dir}
+    if edge:
+        req["edge_dir"] = FACTS_EDGE_DIR
     req.update(extra or {})
     payload = engine_record(source) + engine_record(json.dumps(req).encode())
     r = docker(*args, input=payload, timeout=ENGINE_TIMEOUT)
@@ -5704,7 +5732,9 @@ def cmd_verify_upgrade(argv):
             problems.append("%d RF summary stream rows and %d generation fences of the restore "
                             "point are missing" % (sm, fm))
         else:
-            done.append("RF fences kept")
+            nw = n_of(rf.get("fences_newer"))
+            done.append("RF fences kept" + (" (%d by a newer generation of the same hour)" % nw
+                                            if nw else ""))
     if notes:
         j = journal_load(d) or {}
         j["verify_notes"] = notes
@@ -6020,7 +6050,7 @@ def cmd_status(argv):
     if on:
         m0 = markers[on[0]] or {}
         say("  marker    RESTORE INCOMPLETE in %s (%s %s, step %s)" % (
-            " and ".join(on), m0.get("op") or "?", m0.get("id") or "?",
+            " and ".join(on), esc(m0.get("op") or "?"), esc(m0.get("id") or "?"),
             (j or {}).get("next") or "?") + ("" if j and journal_active(j) else
                                               "; no journal names it: TROUBLESHOOTING.md, "
                                               "\"A restore marker without a journal\""))
@@ -6053,9 +6083,10 @@ def cmd_status(argv):
         by_id.setdefault(r["id"], []).append(r)
     for rid, rs in sorted(by_id.items()):
         say("  kept      .sigrift-replaced-%s in %s; remove with --rollback --finish" % (
-            rid, " and ".join("%s (%s%s)" % (r["volume"], human_bytes(r.get("bytes") or 0),
-                                             "" if r.get("phase") == "done" else
-                                             ", phase %s" % r.get("phase")) for r in rs)))
+            esc(rid), " and ".join("%s (%s%s)" % (esc(r["volume"]), human_bytes(r.get("bytes") or 0),
+                                                  "" if r.get("phase") == "done" else
+                                                  ", phase %s" % esc(r.get("phase")))
+                                   for r in rs)))
     say("  TLS       %s" % tls_line(d))
     for p in sorted(others, key=lambda p: p.name):
         say("  others    %s (%s, %s, %s)" % (p.name, p.kind, p.state, p.folder or "folder not known"))
@@ -7808,8 +7839,9 @@ def cmd_msg(argv):
             rid, size, j.get("from_version"), here(inst_prog() + " --rollback " + rid)))
         return
     if kind == "finished":
-        say("==> Freed %s: removed .sigrift-replaced-%s from both data volumes." % (
-            human_bytes(int(a.get("size") or 0)), ", .sigrift-replaced-".join(j.get("ids") or [])))
+        say("==> Freed %s: removed .sigrift-replaced-%s from every volume that held it." % (
+            human_bytes(int(a.get("size") or 0)),
+            ", .sigrift-replaced-".join(esc(x) for x in j.get("ids") or [])))
         return
     sys.exit("lc_tool msg: unknown message %r" % kind)
 
@@ -7818,8 +7850,11 @@ def cmd_msg(argv):
 
 
 def esc(text):
-    """TEXT with C0, C1 and DEL escaped as \\xNN (phase2-spec 11, Appendix C, P)."""
-    return "".join("\\x%02x" % ord(ch) if ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f else ch
+    """TEXT with C0, C1 and DEL escaped as \\xNN (phase2-spec 11, Appendix C, P),
+    and a lone surrogate (a name that is not UTF-8) as \\uNNNN, which no
+    terminal write can fail on."""
+    return "".join("\\x%02x" % ord(ch) if ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f else
+                   "\\u%04x" % ord(ch) if 0xd800 <= ord(ch) <= 0xdfff else ch
                    for ch in str(text))
 
 
@@ -9123,7 +9158,7 @@ def op_facts(req):
     # Phase 3's kept pre-migration copy.
     extra = globals().get("st_facts_extra")
     if extra is not None:
-        out.update(extra(data_dir, req.get("secrets_dir") or SECRETS_DIR))
+        out.update(extra(data_dir, req.get("secrets_dir") or SECRETS_DIR, req.get("edge_dir")))
     conn = None
     if os.path.isfile(db):
         info = out["db"]
@@ -10357,6 +10392,7 @@ lc_stop_stack() {
         lc_unhold
         if docker compose start >/dev/null 2>&1; then
             again="the stack was started again"
+            lc_start_hook --no-recreate
         else
             again="starting the stack again failed too ($(lc_in_here docker compose start))"
         fi
@@ -10379,7 +10415,7 @@ lc_hold() {
         release_render_compose --port "$(lc_jget target.port)" --owner "${OWNER}" \
             --version "${VERSION}" "${from[1]}"
     fi
-    held=$(lc_tool hold --dir . --project "$LC_PROJECT" "${from[@]}" </dev/null)
+    held=$(lc_tool hold --dir . --project "$LC_PROJECT" ${from[@]+"${from[@]}"} </dev/null)
     [ "${#from[@]}" -eq 0 ] || rm -f -- "${from[1]}"
     lc_tool journal-set . "held=${held}" </dev/null
 }
@@ -10528,8 +10564,19 @@ lc_start_rest() {
     LC_GATEWAY_WAITED=$LC_WAITED
     tls_recreate_done tls/cert.pem
     # Quickstart starts its scanners once the gateway is healthy (Phase 2).
+    lc_start_hook
+}
+
+# lc_start_hook [--recreate|--no-recreate] — after a start that brought the
+# stack back, quickstart starts its selected scanners too
+# (LC_START_REST_HOOK, qs_start_scanners): they sit behind a compose
+# profile, so no plain `up` starts them. --recreate follows a start that
+# recreated the stack (a rollback, the undo of one), --no-recreate one
+# that started its containers as they were (an --abort). The release
+# installer sets no hook.
+lc_start_hook() {
     if [ -n "${LC_START_REST_HOOK:-}" ]; then
-        "$LC_START_REST_HOOK"
+        "$LC_START_REST_HOOK" "$@"
     fi
 }
 
@@ -10565,7 +10612,7 @@ lc_verify_upgrade() {
         fi
     fi
     out=$(lc_tool verify-upgrade . --target-schema "${LC_TARGET_SCHEMA:-}" \
-        --project "$LC_PROJECT" --bridge "$LC_BRIDGE_CONTAINER" "${args[@]}" </dev/null) || rc=$?
+        --project "$LC_PROJECT" --bridge "$LC_BRIDGE_CONTAINER" ${args[@]+"${args[@]}"} </dev/null) || rc=$?
     rm -f -- ${sf:+"$sf"} ${rf:+"$rf"}
     if [ "$rc" -ne 0 ]; then
         lc_journal_state verify_failed "$out"
@@ -10655,7 +10702,7 @@ lc_record_success() {
         --installer "${LC_RUN_SCRIPT:-${LC_SELF_DIR}/$(basename -- "$0")}" --installer-version "${INSTALLER_RELEASE:-dev}" \
         --env-result "${LC_ENV_RESULT:-}" --moved-from "${LC_MOVED_FROM:-}" \
         --schema "${LC_TARGET_SCHEMA:-}" --snapshot "${LC_SNAPSHOT_ID#-}" \
-        --result "${LC_RECORD_RESULT:-ok}" --last-op "$op" "${extra[@]}" \
+        --result "${LC_RECORD_RESULT:-ok}" --last-op "$op" ${extra[@]+"${extra[@]}"} \
         --volume-record "$volrec" </dev/null; then
         rm -f -- "$volrec"
         echo "WARNING: could not write $(lc_state_path)/install.json; the next run checks this install again from its labels and data." >&2
@@ -10863,6 +10910,7 @@ lc_abort() {
             echo "Next: $(lc_in_here docker compose up -d --no-recreate)" >&2
             exit 1
         fi
+        lc_start_hook --no-recreate
     fi
     echo "==> Aborted the upgrade to $(lc_tool journal-get . to_version </dev/null); this install is back at ${from}."
 }
@@ -12368,6 +12416,9 @@ def rf_rows_from_lines(path):
                 rows["streams"].append(obj["s"])
             elif "f" in obj:
                 rows["fences"].append(obj["f"])
+                if "k" in obj and "g" in obj:
+                    # rf-check: a newer generation of the same hour keeps it.
+                    rows.setdefault("fence_generations", {})[obj["f"]] = [obj["k"], obj["g"]]
             elif "h" in obj:
                 rows["summary_hours"][obj["h"]] = obj["v"]
     return rows
@@ -13629,7 +13680,7 @@ def cmd_rp_list(a):
             say("%-36s incomplete  %s" % (r["id"], r["path"]))
         for r in out["replaced"]:
             say("replaced %s in %s (phase %s, %s): %s"
-                % (r["id"], r["volume"], r["phase"], human(r["bytes"]),
+                % (esc(r["id"]), esc(r["volume"]), esc(r["phase"]), human(r["bytes"]),
                    lifecycle_cmd("--rollback --finish", d)))
     if verify and any(r["status"] == "damaged" for r in out["restore_points"]):
         sys.exit(1)
@@ -14330,8 +14381,10 @@ AUDIT_VALUE_PLAIN = re.compile(r"[A-Za-z0-9._:+/=-]*")
 
 
 def esc(text):
-    """TEXT with C0, C1 and DEL escaped as \\xNN (Appendix C, P)."""
-    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else c
+    """TEXT with C0, C1 and DEL escaped as \\xNN (Appendix C, P), and a lone
+    surrogate (a name that is not UTF-8) as \\uNNNN."""
+    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
+                   "\\u%04x" % ord(c) if 0xd800 <= ord(c) <= 0xdfff else c
                    for c in str(text))
 
 
@@ -17292,6 +17345,14 @@ ST_SPACE_STEP = 64 << 20
 ST_RATIO_MIN = 64 << 20
 ST_PHASES = ("none", "out", "out-done", "in-done", "kept-done", "done",
              "undo-kept", "undo-in", "undo-out")
+# The facts list the lifecycle entries of edge_data too, which the RF
+# scanner writes: a phase or carried file larger than this is unparsed,
+# and a volume's listing walks at most ST_WALK_LIMIT entries (its sizes are
+# then at least what was counted).
+ST_SMALL_JSON = 16 << 10
+ST_WALK_LIMIT = 1000000
+# st_rmtree keeps at most this many directory fds open at once.
+ST_RMTREE_FDS = 64
 ST_DB = "detections.db"
 ST_CAPTURES = ("iq_captures", "pcap_captures")
 ST_PCAP = re.compile(r"([0-9]+)\.pcap\.gz\Z")
@@ -17612,6 +17673,41 @@ def st_read_json(path):
         return None, "unparsed"
 
 
+def st_read_small_json(path, cap=ST_SMALL_JSON):
+    """st_read_json of a file anyone may have written (edge_data's): only a
+    regular file of at most CAP bytes is read, never through a symlink and
+    never blocking (a FIFO is unparsed, not waited on)."""
+    try:
+        s = os.lstat(path)
+    except FileNotFoundError:
+        return None, "absent"
+    except OSError:
+        return None, "unparsed"
+    if not stat.S_ISREG(s.st_mode) or s.st_size > cap:
+        return None, "unparsed"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None, "unparsed"
+    try:
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_size > cap:
+            return None, "unparsed"
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > cap:
+            return None, "unparsed"
+        return json.loads(data.decode("utf-8")), "ok"
+    except (ValueError, OSError):
+        return None, "unparsed"
+    finally:
+        os.close(fd)
+
+
 def st_now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(CLOCK()))
 
@@ -17706,35 +17802,159 @@ def st_free(path):
 
 
 def st_rmtree(path):
-    """rmtree that also removes trees whose modes forbid it."""
-    def onerror(func, p, exc):
+    """rmtree that also removes trees whose modes forbid it (each directory
+    is made 0700 when a removal in it fails). It works down an explicit
+    stack of directory fds, never through a symlink: a tree deeper than
+    the recursion limit (shutil.rmtree recurses on Python 3.11, the bridge
+    image's) or longer than PATH_MAX, as edge_data's RF scanner can make,
+    is removed too. Best effort, as before: what cannot be removed stays."""
+    if not os.path.lexists(path):
+        return
+    if not os.path.isdir(path) or os.path.islink(path):
+        os.unlink(path)
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def opendir(name, dir_fd):
         try:
-            parent = os.path.dirname(p)
-            os.chmod(parent, 0o700)
-            if os.path.isdir(p) and not os.path.islink(p):
-                os.chmod(p, 0o700)
-            func(p)
+            return os.open(name, flags, dir_fd=dir_fd)
+        except PermissionError:
+            try:
+                os.chmod(name, 0o700, dir_fd=dir_fd)
+                return os.open(name, flags, dir_fd=dir_fd)
+            except OSError:
+                return None
+        except OSError:
+            return None
+
+    def remove(name, dir_fd, is_dir):
+        for attempt in (0, 1):
+            try:
+                if is_dir:
+                    os.rmdir(name, dir_fd=dir_fd)
+                else:
+                    os.unlink(name, dir_fd=dir_fd)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                if attempt:
+                    return
+                try:
+                    os.chmod(dir_fd, 0o700)
+                except OSError:
+                    return
+
+    def listing(fd):
+        try:
+            with os.scandir(fd) as it:
+                return [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
+        except OSError:
+            return []
+
+    top = opendir(path, None)
+    if top is None:
+        try:
+            os.chmod(os.path.dirname(path) or ".", 0o700)
         except OSError:
             pass
-    if os.path.lexists(path):
-        if os.path.isdir(path) and not os.path.islink(path):
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(path, onexc=onerror)
-            else:
-                shutil.rmtree(path, onerror=onerror)
-        else:
-            os.unlink(path)
+        top = opendir(path, None)
+        if top is None:
+            return
+    # Each frame: [fd, its name in the parent frame, entries, next]. Only
+    # the last ST_RMTREE_FDS frames keep their fd (stack[lo:]; the top one
+    # always does): going down closes the shallowest, and on the way back
+    # up the frames are opened again by name from the top (never through
+    # "..", never through a symlink), the last ST_RMTREE_FDS of them kept.
+    stack = [[top, None, listing(top), 0]]
+    lo = 1
+
+    def reopen():
+        nonlocal lo
+        last = len(stack) - 1
+        keep = max(1, last - ST_RMTREE_FDS + 1)
+        fd = stack[0][0]
+        for j in range(1, last + 1):
+            nfd = opendir(stack[j][1], fd)
+            if 1 <= j - 1 < keep:
+                os.close(fd)
+            if nfd is None:
+                # Moved or removed meanwhile: this frame and those below go.
+                del stack[j:]
+                break
+            if j >= keep:
+                stack[j][0] = nfd
+            fd = nfd
+        lo = min(keep, len(stack))
+
+    while stack:
+        if 1 < len(stack) and len(stack) - 1 < lo:
+            reopen()
+            continue
+        frame = stack[-1]
+        fd, entries = frame[0], frame[2]
+        if frame[3] < len(entries):
+            name, is_dir = entries[frame[3]]
+            frame[3] += 1
+            if not is_dir:
+                remove(name, fd, False)
+                continue
+            sub = opendir(name, fd)
+            if sub is not None:
+                stack.append([sub, name, listing(sub), 0])
+                if len(stack) - lo > ST_RMTREE_FDS:
+                    os.close(stack[lo][0])
+                    stack[lo][0] = None
+                    lo += 1
+            continue
+        stack.pop()
+        os.close(fd)
+        if not stack:
+            break
+        parent = stack[-1]
+        if 1 < len(stack) and len(stack) - 1 < lo:
+            reopen()
+        if stack and stack[-1] is parent:
+            remove(frame[1], parent[0], True)
+    try:
+        os.rmdir(path)
+    except OSError:
+        try:
+            os.chmod(os.path.dirname(path) or ".", 0o700)
+            os.rmdir(path)
+        except OSError:
+            pass
+
+
+def st_tree_size(path, limit=None):
+    """(bytes, entries, complete) of the tree at PATH: the lstat size of
+    everything under it, walked with a stack (no recursion, so no depth
+    limit), never through a symlink, skipping what cannot be read. With
+    LIMIT, at most that many entries are counted; complete is then False
+    and the size is at least bytes."""
+    total, n, stack = 0, 0, [path]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if limit is not None and n >= limit:
+                        return total, n, False
+                    n += 1
+                    try:
+                        s = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    total += s.st_size
+                    if stat.S_ISDIR(s.st_mode):
+                        stack.append(e.path)
+        except OSError:
+            continue
+    return total, n, True
 
 
 def st_tree_bytes(path):
-    total = 0
-    for root, dirs, files in os.walk(path):
-        for n in files + dirs:
-            try:
-                total += os.lstat(os.path.join(root, n)).st_size
-            except OSError:
-                pass
-    return total
+    return st_tree_size(path)[0]
 
 
 def st_walk(root, skip_top=None):
@@ -17781,29 +18001,57 @@ def st_marker_info(root):
 
 
 def st_lifecycle(roots):
-    """{replaced: [{volume, id, phase, bytes}], staging: [{volume, id, staged, carried}]}."""
+    """{replaced: [{volume, id, phase, bytes}], staging: [{volume, id, staged, carried}]}.
+
+    Only what a rollback or import makes is listed: a real directory (not
+    a symlink) named .sigrift-replaced-<id> or .sigrift-restore-<id> with
+    a rollback or import id (ST_ID, as finish requires). A phase that is
+    not one of ST_PHASES is "unparsed", and the phase and carried files are
+    read only when regular and small (st_read_small_json): edge_data's
+    root is the RF scanner's data directory. Each volume's sizes walk at
+    most ST_WALK_LIMIT entries ("partial": the size is at least bytes)."""
     out = {"replaced": [], "staging": []}
     for vol, root in roots:
         try:
             names = sorted(os.listdir(root))
         except OSError:
             continue
+        budget = ST_WALK_LIMIT
         for n in names:
-            p = os.path.join(root, n)
             if n.startswith(ST_REPLACED):
-                ph, state = st_read_json(os.path.join(p, ST_PHASE))
-                phase = ph.get("phase") if state == "ok" and isinstance(ph, dict) else (
-                    "none" if state == "absent" else "unparsed")
-                out["replaced"].append({"volume": vol, "id": n[len(ST_REPLACED):],
-                                        "phase": phase, "bytes": st_tree_bytes(p)})
-            elif n.startswith(ST_RESTORE) and n != ST_MARKER and os.path.isdir(p):
-                staged = os.path.exists(os.path.join(p, ST_STAGED))
-                c, cs = st_read_json(os.path.join(p, ST_CARRIED))
-                out["staging"].append({"volume": vol, "id": n[len(ST_RESTORE):],
-                                       "staged": staged,
-                                       "carried": bool(cs == "ok" and isinstance(c, dict)
-                                                       and c.get("complete")),
-                                       "bytes": st_tree_bytes(p)})
+                kind, rid = "replaced", n[len(ST_REPLACED):]
+            elif n.startswith(ST_RESTORE):
+                kind, rid = "staging", n[len(ST_RESTORE):]
+            else:
+                continue
+            if not ST_ID.match(rid):
+                continue
+            p = os.path.join(root, n)
+            try:
+                if not stat.S_ISDIR(os.lstat(p).st_mode):
+                    continue
+            except OSError:
+                continue
+            size, walked, complete = st_tree_size(p, max(budget, 0))
+            budget -= walked
+            if kind == "replaced":
+                ph, state = st_read_small_json(os.path.join(p, ST_PHASE))
+                phase = "none" if state == "absent" else (
+                    ph["phase"] if state == "ok" and isinstance(ph, dict)
+                    and ph.get("phase") in ST_PHASES else "unparsed")
+                entry = {"volume": vol, "id": rid, "phase": phase, "bytes": size}
+            else:
+                try:
+                    staged = stat.S_ISREG(os.lstat(os.path.join(p, ST_STAGED)).st_mode)
+                except OSError:
+                    staged = False
+                c, cs = st_read_small_json(os.path.join(p, ST_CARRIED))
+                entry = {"volume": vol, "id": rid, "staged": staged,
+                         "carried": bool(cs == "ok" and isinstance(c, dict) and c.get("complete")),
+                         "bytes": size}
+            if not complete:
+                entry["partial"] = True
+            out[kind].append(entry)
     return out
 
 
@@ -17818,12 +18066,20 @@ def st_premigration(data):
     return {"bytes": s.st_size, "mtime_ns": s.st_mtime_ns}
 
 
-def st_facts_extra(data_dir, secrets_dir):
-    """The facts additions of phase1b-spec 1.2 (hook 4)."""
+def st_facts_extra(data_dir, secrets_dir, edge_dir=None):
+    """The facts additions of phase1b-spec 1.2 (hook 4). EDGE_DIR (a source
+    install's edge_data, mounted read-only): its staging and replaced
+    copies are listed too. Its marker is not read: a rollback or import
+    marks edge_data between the two bridge volumes (st_marked_roots) and
+    unmarks it in the same order, so a marker left in edge_data always has
+    one in a bridge volume beside it, and --reactivate reads every marker
+    the facts list as this install's move marker."""
+    roots = [("bridge_data", data_dir), ("bridge_secrets", secrets_dir)]
+    if edge_dir:
+        roots.append(("edge_data", edge_dir))
     return {"markers": {"bridge_data": st_marker_info(data_dir),
                         "bridge_secrets": st_marker_info(secrets_dir)},
-            "lifecycle": st_lifecycle((("bridge_data", data_dir),
-                                       ("bridge_secrets", secrets_dir))),
+            "lifecycle": st_lifecycle(roots),
             "premigration": st_premigration(data_dir)}
 
 
@@ -17908,11 +18164,16 @@ def st_audit_chain(conn, at=()):
     return out
 
 
-def st_rf(conn, tables, lines=None, exempt=()):
+def st_rf(conn, tables, lines=None, exempt=(), gens=None):
     """(rf block, rf_rows parts): the RF digest over the three tables.
     EXEMPT: node ids whose rows are left out (phase2-spec 1.2, compare
     --exempt-nodes: the in-stack node of a source install, whose edge_data
-    comes back with the restore point)."""
+    comes back with the restore point). GENS, a list, gets (fence, key,
+    generation) of each generation row, key being the hash of its tenant,
+    node, stream and hour alone: the bridge keeps one row per hour and
+    replaces it in place with a newer generation, which extends the older
+    one (storage/detection_summaries.py), so rf-check can tell a fence a
+    newer generation replaced from one that is gone."""
     h = hashlib.sha256()
     where, args = "", ()
     if exempt:
@@ -17936,8 +18197,11 @@ def st_rf(conn, tables, lines=None, exempt=()):
             if table == "rf_summary_streams":
                 streams.append(hashlib.sha256(st_canon_row(tuple(r)).encode()).hexdigest()[:32])
             elif table == "rf_summary_generations":
-                fences.append(hashlib.sha256(st_canon_row(tuple(r)[:6]).encode())
-                              .hexdigest()[:32])
+                fence = hashlib.sha256(st_canon_row(tuple(r)[:6]).encode()).hexdigest()[:32]
+                fences.append(fence)
+                if gens is not None:
+                    gens.append((fence, hashlib.sha256(st_canon_row(tuple(r)[:4]).encode())
+                                 .hexdigest()[:32], r[4]))
         rows[table] = n
     block = {"tables": present, "rows": {"streams": rows["rf_summary_streams"],
                                          "generations": rows["rf_summary_generations"],
@@ -18356,8 +18620,10 @@ def st_state(req, out, lines=None, verify=True):
                     .fetchone()[0] if "schema_version" in tables else None
                 marks = st_marks(conn, tables)
                 marks["summaries"], hours = st_summaries(conn, tables)
+                gens = []
                 rf, streams, fences = st_rf(conn, tables,
-                                            exempt=tuple(req.get("exempt_nodes") or ()))
+                                            exempt=tuple(req.get("exempt_nodes") or ()),
+                                            gens=gens)
                 reply["nodes"] = st_nodes(conn, tables)
                 c = reply["counts"]
                 c["users"] = st_count(conn, tables, "users")
@@ -18394,8 +18660,8 @@ def st_state(req, out, lines=None, verify=True):
                 lines.add({"tables": rf["tables"]})
                 for s in streams:
                     lines.add({"s": s})
-                for f in fences:
-                    lines.add({"f": f})
+                for f, k, g in gens:
+                    lines.add({"f": f, "k": k, "g": g})
                 for k in sorted(hours):
                     lines.add({"h": k, "v": hours[k]})
                 lines.flush()
@@ -18915,21 +19181,51 @@ def st_read_section(out):
     return data
 
 
+def st_fence_newer(kg, live):
+    """KG, a restore point fence's [key, generation]: the live row of the
+    same tenant, node, stream and hour (LIVE: key -> generation) holds a
+    newer generation. A lower or equal one (an equal generation whose
+    fence differs has another digest, which the bridge refuses), a missing
+    row or anything malformed is not."""
+    if not isinstance(kg, list) or len(kg) != 2:
+        return False
+    key, gen = kg
+    now = live.get(key) if isinstance(key, str) else None
+    return all(isinstance(x, int) and not isinstance(x, bool) for x in (gen, now)) \
+        and now > gen
+
+
 def st_op_rf_check(req, out):
+    """Every stream row and generation fence of the restore point's rows is
+    in the live data. A fence a newer generation of the same hour replaced
+    counts as kept (fences_newer): the bridge replaces an hour's row in
+    place. Rows without fence_generations (a point taken before they were
+    recorded) need every fence exactly."""
     rows = json.loads(st_read_section(out).decode("utf-8") or "{}")
     data = req["data_dir"]
+    gens = []
     conn = st_open(os.path.join(data, ST_DB), out)
     try:
         conn.execute("BEGIN")
         _, streams, fences = st_rf(conn, st_tables(conn),
-                                   exempt=tuple(req.get("exempt_nodes") or ()))
+                                   exempt=tuple(req.get("exempt_nodes") or ()), gens=gens)
     finally:
         conn.close()
     s, f = set(streams), set(fences)
+    live = dict((k, g) for _, k, g in gens)
+    known = rows.get("fence_generations")
+    known = known if isinstance(known, dict) else {}
     sm = [x for x in rows.get("streams") or [] if x not in s]
-    fm = [x for x in rows.get("fences") or [] if x not in f]
+    fm, newer = [], 0
+    for x in rows.get("fences") or []:
+        if x in f:
+            continue
+        if st_fence_newer(known.get(x), live):
+            newer += 1
+        else:
+            fm.append(x)
     return {"format": 1, "ok": True, "op": "rf-check", "streams_missing": len(sm),
-            "fences_missing": len(fm), "missing": len(sm) + len(fm)}
+            "fences_missing": len(fm), "fences_newer": newer, "missing": len(sm) + len(fm)}
 
 
 def st_op_export_audit(req, out):
@@ -19979,7 +20275,7 @@ def st_op_unmark(req, out):
 
 
 def st_phase(P):
-    info, state = st_read_json(os.path.join(P, ST_PHASE))
+    info, state = st_read_small_json(os.path.join(P, ST_PHASE))
     if state == "absent":
         return "none", None
     if state != "ok" or not isinstance(info, dict) or info.get("phase") not in ST_PHASES:
@@ -20231,13 +20527,17 @@ def st_op_finish(req, out):
     vol, V = st_volume_root(req)
     ids = req.get("ids")
     if ids is None:
-        ids = [n[len(ST_REPLACED):] for n in st_entries(V) if n.startswith(ST_REPLACED)]
+        ids = [n[len(ST_REPLACED):] for n in st_entries(V)
+               if n.startswith(ST_REPLACED) and ST_ID.match(n[len(ST_REPLACED):])]
     freed, removed = 0, []
     for rid in ids:
         if not ST_ID.match(str(rid)):
             raise StError("unsafe", "not a rollback id: %r" % str(rid)[:40])
         P = os.path.join(V, ST_REPLACED + rid)
-        if not os.path.isdir(P):
+        try:
+            if not stat.S_ISDIR(os.lstat(P).st_mode):
+                continue
+        except OSError:
             continue
         phase, _ = st_phase(P)
         if phase not in ("done", "none") or (phase == "none" and os.path.lexists(
@@ -20753,7 +21053,11 @@ lc_rp_failed() {
             --snapshot "$snap" </dev/null >/dev/null 2>&1 || true
     fi
     if [ "$(lc_jget was_running)" = 1 ]; then
-        docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1 || rc=2
+        if docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1; then
+            lc_start_hook --no-recreate
+        else
+            rc=2
+        fi
     fi
     echo "" >&2
     if [ "$kind" = quick-check ]; then
@@ -20793,7 +21097,8 @@ print(" ".join(x.get("id", "") for x in (json.loads(t) if t else []) if isinstan
     img=$(lc_image_id "ghcr.io/${OWNER}/sigrift-bridge:${VERSION:-main}")
     [ -n "$img" ] || img=$(docker inspect --format '{{.Image}}' "$(lc_tool project-bridge "$LC_PROJECT" </dev/null)" 2>/dev/null) || img=""
     for id in $pending; do
-        if LC_ST_QUIET=1 lc_st finish --dir . --project "$LC_PROJECT" --image "$img" --id "$id"; then
+        # shellcheck disable=SC2046
+        if LC_ST_QUIET=1 lc_st finish --dir . --project "$LC_PROJECT" --image "$img" --id "$id" $(lc_finish_vols); then
             bytes=$(lc_st_get freed_bytes)
             total=$((total + ${bytes:-0}))
             lc_tool write-host-record --dir . --op finish --project "$LC_PROJECT" --install-type "$LC_INSTALL_TYPE" \
@@ -21059,7 +21364,11 @@ lc_rb_rp() {
 # volumes hold this rollback's replaced copy in phase done (the swap's
 # own reply, journaled; an undo rewrites it).
 lc_rb_swapped() {
+    local edge pki
+    edge=$(lc_jget swap_phases.edge_data)
+    pki=$(lc_jget swap_phases.opt-sigrift-pki)
     if [ "$(lc_jget swap_phases.bridge_data)" != "done" ] || [ "$(lc_jget swap_phases.bridge_secrets)" != "done" ] \
+            || { [ -n "$edge" ] && [ "$edge" != "done" ]; } || { [ -n "$pki" ] && [ "$pki" != "done" ]; } \
             || [ "$(lc_jget state)" = aborting ]; then
         lc_refuse "$(lc_here_cmd --status)" "the swap of this rollback is not complete (an abort may have undone it)."
     fi
@@ -21068,6 +21377,9 @@ lc_rb_swapped() {
 lc_step_rb_stage() {
     local rc=0 reserve
     lc_st lc-clean --project "$LC_PROJECT" --dir . >/dev/null || true
+    # The engine (uid 1500) stages into the root of each volume: a source
+    # install's edge_data from an older edge image is root-owned.
+    fix_volume_ownership "$LC_PROJECT" edge_data
     reserve=$(lc_jget reserve)
     if [ "${reserve:-0}" = 0 ]; then
         # A journal without the plan's reserve: the space plan's, now.
@@ -21109,8 +21421,9 @@ lc_rb_late_refuse() {
     fsnap=$(lc_jget files_snapshot)
     rb=$(lc_jget rb_id)
     qsc=$(lc_jget qs_from_commit)
+    # shellcheck disable=SC2046
     lc_st discard-staging --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" \
-        --rb-id "$(lc_jget rb_id)" >/dev/null 2>&1 || true
+        --rb-id "$(lc_jget rb_id)" $(lc_rb_vols all) >/dev/null 2>&1 || true
     lc_unhold
     LC_JOURNAL_KEEP=1
     if [ "$cause" = interrupted-upgrade ]; then
@@ -21200,6 +21513,70 @@ lc_rb_manifest_path() {
     printf '%s/%s/manifest.json' "$root" "$(lc_rb_rp)"
 }
 
+# lc_rb_parts — the parts the restore point holds beside the two data
+# volumes, one per line: edge_data (a source install's point) and
+# opt-sigrift-pki (the PKI overlay's /opt/sigrift/pki). rb-stage stages
+# every part of the point, so every rb step and the undo act on them too
+# (phase2-spec 8.3): the in-stack node's summary journal comes back with
+# the restored bridge rows, as the RF guard's --exempt-nodes counts on, and
+# the scanners' client certificate with the CA that issued it. The point's
+# manifest decides, as it does for the staging.
+lc_rb_parts() {
+    python3 -I -c 'import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        m = json.load(f)
+except (OSError, ValueError):
+    sys.exit(0)
+vols = m.get("volumes") if isinstance(m, dict) else None
+names = set(v.get("name") for v in vols or [] if isinstance(v, dict))
+for p in ("edge_data", "opt-sigrift-pki"):
+    if p in names:
+        print(p)' "$(lc_rb_manifest_path)"
+}
+
+# lc_rb_vols all|extra — an rb step's --volumes when the point holds more
+# than the two data volumes: all (swap, unswap, discard-staging: every
+# part) or extra (mark, unmark: edge_data, the one other part with a
+# marker). Nothing for a point without them (a release install's).
+lc_rb_vols() {
+    local parts list="bridge_secrets,bridge_data"
+    parts=$(lc_rb_parts)
+    case "$1" in
+        all)
+            [ -n "$parts" ] || return 0
+            ! grep -qx edge_data <<<"$parts" || list+=",edge_data"
+            ! grep -qx opt-sigrift-pki <<<"$parts" || list+=",pki"
+            printf -- '--volumes %s' "$list" ;;
+        extra)
+            ! grep -qx edge_data <<<"$parts" || printf -- '--volumes edge_data' ;;
+    esac
+}
+
+# lc_rb_also VOLS — the parts beside the two data volumes that VOLS (an
+# lc_rb_vols all) names, for a progress line: " and edge_data", ...
+lc_rb_also() {
+    local out=""
+    [[ "$1" != *edge_data* ]] || out+=" and edge_data"
+    [[ "$1" != *pki* ]] || out+=" and /opt/sigrift/pki"
+    printf '%s' "$out"
+}
+
+# lc_finish_vols — finish's --volumes: edge_data too when the project has
+# it, and the pki part when the project uses the PKI overlay (a source
+# install's rollback keeps its replaced copy there as well). Never the pki
+# part otherwise: a missing /opt/sigrift/pki would be made as root.
+lc_finish_vols() {
+    local list="bridge_secrets,bridge_data" more=0
+    if lc_mv_has_volume "$LC_PROJECT" edge_data; then
+        list+=",edge_data" more=1
+    fi
+    if lc_st pki-detect --project "$LC_PROJECT" >/dev/null 2>&1 && [ "$(lc_st_get pki)" = 1 ]; then
+        list+=",pki" more=1
+    fi
+    [ "$more" = 0 ] || printf -- '--volumes %s' "$list"
+}
+
 lc_step_rb_carry() {
     local args
     args=(carry --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)"
@@ -21240,19 +21617,28 @@ lc_step_rb_audit() {
 }
 
 lc_step_rb_mark() {
+    local vols
+    vols=$(lc_rb_vols extra)
+    # shellcheck disable=SC2086
     lc_st_step mark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-        --rp "$(lc_rb_rp)" >/dev/null || exit "$LC_EXIT_FAILED"
+        --rp "$(lc_rb_rp)" $vols >/dev/null || exit "$LC_EXIT_FAILED"
     # --status reads the markers from here while the rollback runs (E37).
     lc_rb_cache_facts
-    lc_op_progress "restore marker written in both volumes"
+    lc_op_progress "restore marker written in both volumes${vols:+ and edge_data}"
 }
 
 lc_step_rb_swap() {
+    local vols phases
+    vols=$(lc_rb_vols all)
+    # shellcheck disable=SC2086
     if ! lc_st_step swap --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-            --rp "$(lc_rb_rp)"; then
+            --rp "$(lc_rb_rp)" $vols; then
         exit "$LC_EXIT_FAILED"
     fi
-    lc_jset_json swap_phases "{\"bridge_data\": \"$(lc_st_get bridge_data.phase)\", \"bridge_secrets\": \"$(lc_st_get bridge_secrets.phase)\"}"
+    phases="\"bridge_data\": \"$(lc_st_get bridge_data.phase)\", \"bridge_secrets\": \"$(lc_st_get bridge_secrets.phase)\""
+    [[ "$vols" != *edge_data* ]] || phases+=", \"edge_data\": \"$(lc_st_get edge_data.phase)\""
+    [[ "$vols" != *pki* ]] || phases+=", \"opt-sigrift-pki\": \"$(lc_st_get opt-sigrift-pki.phase)\""
+    lc_jset_json swap_phases "{${phases}}"
     lc_rb_cache_facts
     lc_rb_swapped
     lc_op_progress "restored data swapped in; the state before the rollback is in .sigrift-replaced-$(lc_jget rb_id) in each volume"
@@ -21283,10 +21669,13 @@ lc_step_rb_images() {
 }
 
 lc_step_rb_unmark() {
+    local vols
     lc_rb_swapped
+    vols=$(lc_rb_vols extra)
+    # shellcheck disable=SC2086
     lc_st_step unmark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-        >/dev/null || exit "$LC_EXIT_FAILED"
-    lc_op_progress "restore marker removed from both volumes"
+        $vols >/dev/null || exit "$LC_EXIT_FAILED"
+    lc_op_progress "restore marker removed from both volumes${vols:+ and edge_data}"
 }
 
 # lc_rb_start_failed SERVICE — M-RB-START-FAILED; exit 4.
@@ -21326,6 +21715,9 @@ lc_step_rb_start_rest() {
         lc_rb_start_failed gateway
     fi
     lc_op_progress "gateway healthy after ${LC_WAITED:-?} s"
+    # Before rb-verify: no scanner writes the audit log (ingest is not
+    # audited), so the head it checks stays the restore point's.
+    lc_start_hook --recreate
 }
 
 lc_step_rb_verify() {
@@ -21396,10 +21788,10 @@ lc_step_rb_record() {
     # (the next run's prev tags and its "same install" test read it).
     [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_rb_record_args
     lc_tool write-host-record --dir . --op rollback --project "$LC_PROJECT" --install-type "$LC_INSTALL_TYPE" \
-        "${LC_MV_RB_ARGS[@]}" \
+        ${LC_MV_RB_ARGS[@]+"${LC_MV_RB_ARGS[@]}"} \
         --from "$cur" --to "$v" --installer "${LC_RUN_SCRIPT:-$(pwd -P)/install-release.sh}" \
         --installer-version "${INSTALLER_RELEASE:-dev}" --snapshot "$(lc_jget files_snapshot)" \
-        --with-journal "${up[@]}" --cause "$cause" --restore-point "$rp" --replaced "$rb" \
+        --with-journal ${up[@]+"${up[@]}"} --cause "$cause" --restore-point "$rp" --replaced "$rb" \
         --automatic "$auto" --compose-template "${tmpl:-custom}" ${sha:+--compose-template-sha256 "$sha"} \
         --compose-files-now ${export_sha:+--audit-export-sha256 "$export_sha"} \
         --finish-pending-add "${rb}:${bytes:-0}:${cur}" --last-op rollback --restored-from "$rp" \
@@ -21468,8 +21860,9 @@ sys.exit(0 if any(x.get("id") == sys.argv[2] for x in f["lifecycle"].get("replac
 lc_step_ab_mark() {
     case "$(lc_jget abort.forward_done)" in
         *'"rb-mark"'*)
+            # shellcheck disable=SC2046
             lc_st_step mark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-                --rp "$(lc_rb_rp)" >/dev/null || exit "$LC_EXIT_FAILED"
+                --rp "$(lc_rb_rp)" $(lc_rb_vols extra) >/dev/null || exit "$LC_EXIT_FAILED"
             lc_op_progress "restore marker written in both volumes for the undo"
             ;;
         *) lc_op_progress "nothing swapped yet: no marker needed" ;;
@@ -21477,7 +21870,11 @@ lc_step_ab_mark() {
 }
 
 lc_step_ab_unswap() {
-    local rc=0
+    local rc=0 vols gone='"bridge_data": "gone", "bridge_secrets": "gone"'
+    vols=$(lc_rb_vols all)
+    [[ "$vols" != *edge_data* ]] || gone+=', "edge_data": "gone"'
+    [[ "$vols" != *pki* ]] || gone+=', "opt-sigrift-pki": "gone"'
+    gone="{${gone}}"
     lc_rb_has_replaced || rc=$?
     if [ "$rc" -eq 2 ]; then
         echo "Error: the volumes could not be read (a facts run in $(lc_rb_engine) failed), so the undo cannot tell whether the swap began; nothing was moved." >&2
@@ -21485,14 +21882,16 @@ lc_step_ab_unswap() {
         exit "$LC_EXIT_STOPPED"
     fi
     if [ "$rc" -eq 0 ]; then
+        # shellcheck disable=SC2086
         lc_st_step unswap --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-            --rp "$(lc_rb_rp)" >/dev/null || exit "$LC_EXIT_FAILED"
-        lc_jset_json swap_phases '{"bridge_data": "gone", "bridge_secrets": "gone"}'
-        lc_op_progress "the data before the rollback is back in place in both volumes"
+            --rp "$(lc_rb_rp)" $vols >/dev/null || exit "$LC_EXIT_FAILED"
+        lc_jset_json swap_phases "$gone"
+        lc_op_progress "the data before the rollback is back in place in both volumes$(lc_rb_also "$vols")"
     else
+        # shellcheck disable=SC2086
         lc_st_step discard-staging --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" \
-            --rb-id "$(lc_jget rb_id)" >/dev/null || exit "$LC_EXIT_FAILED"
-        lc_jset_json swap_phases '{"bridge_data": "gone", "bridge_secrets": "gone"}'
+            --rb-id "$(lc_jget rb_id)" $vols >/dev/null || exit "$LC_EXIT_FAILED"
+        lc_jset_json swap_phases "$gone"
         lc_op_progress "the staged copy removed"
     fi
 }
@@ -21507,8 +21906,9 @@ lc_step_ab_files() {
 }
 
 lc_step_ab_unmark() {
+    # shellcheck disable=SC2046
     lc_st_step unmark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-        >/dev/null || exit "$LC_EXIT_FAILED"
+        $(lc_rb_vols extra) >/dev/null || exit "$LC_EXIT_FAILED"
     # --status reads the facts an operation cached last while a journal is
     # active (a taken-over upgrade's is again after this undo): the volumes
     # as the undo left them, not as rb-mark and rb-swap saw them (recheck
@@ -21550,6 +21950,7 @@ lc_step_ab_start() {
             echo "WARNING: $(lc_jget from_version) did not start; $(lc_in_here docker compose up -d) starts it." >&2
         fi
     fi
+    [ "$started" = 0 ] || lc_start_hook --recreate
     LC_COMPOSE_FILES=()
     if [ "${LC_INSTALLER:-release}" = quickstart ]; then
         # For the undo's closing message (qs_abort_advice): written once the
@@ -21629,7 +22030,9 @@ lc_abort_snapshot() {
     fi
     lc_unhold
     if [ "$(lc_jget was_running)" = 1 ]; then
-        docker compose up -d --pull never --remove-orphans >/dev/null 2>&1 || true
+        if docker compose up -d --pull never --remove-orphans >/dev/null 2>&1; then
+            lc_start_hook
+        fi
     fi
     lc_journal_state aborted
     lc_tool lock-owner . --release </dev/null
@@ -21684,7 +22087,7 @@ lc_rb_main() {
     lc_rb_leftovers
     # 4. the target and its checks
     [ -z "${LC_RB_ID:-}" ] || rid=(--id "$LC_RB_ID")
-    lc_st rp-resolve --dir . "${rid[@]}" --current "$cur" --project "$LC_PROJECT" || exit "$?"
+    lc_st rp-resolve --dir . ${rid[@]+"${rid[@]}"} --current "$cur" --project "$LC_PROJECT" || exit "$?"
     resf="$LC_RB_TMP/resolve.json"
     lc_save_json "$resf" "$LC_ST_JSON"
     rp=$(lc_st_get id)
@@ -21717,12 +22120,12 @@ lc_rb_main() {
     # 7. what it would discard, keep and bring back
     [ "${LC_DRY_RUN:-0}" = 1 ] || guard=(--rf-guard)
     [ "${LC_ACCEPT_SUMMARY_RESET:-0}" = 0 ] || [ "${#guard[@]}" -eq 0 ] || guard+=(--accept-summary-reset)
-    lc_st compare --project "$LC_PROJECT" --image "$engine" --rp "$rp" --dir . "${guard[@]}" || exit "$?"
+    lc_st compare --project "$LC_PROJECT" --image "$engine" --rp "$rp" --dir . ${guard[@]+"${guard[@]}"} || exit "$?"
     cmpf="$LC_RB_TMP/compare.json"
     lc_save_json "$cmpf" "$LC_ST_JSON"
     lc_rb_flag_args
     if [ "${LC_DRY_RUN:-0}" != 1 ]; then
-        lc_tool rb-guards --compare "$cmpf" --resolve "$resf" --cmd "$cmd" "${LC_RB_FLAG_ARGS[@]}" </dev/null
+        lc_tool rb-guards --compare "$cmpf" --resolve "$resf" --cmd "$cmd" ${LC_RB_FLAG_ARGS[@]+"${LC_RB_FLAG_ARGS[@]}"} </dev/null
     fi
     # 8. room to stage it
     lc_st space-plan --dir . --project "$LC_PROJECT" --image "$engine" --kind rollback --rp "$rp" \
@@ -21735,7 +22138,7 @@ lc_rb_main() {
     [ "$was" != 1 ] || gw=1
     lc_tool rb-plan --compare "$cmpf" --resolve "$resf" --images "$imgf" --space "$spf" \
         --current "$cur" --dry-run "${LC_DRY_RUN:-0}" --stack-running "$gw" --cmd "$cmd" \
-        --out "$decf" "${LC_RB_FLAG_ARGS[@]}" </dev/null
+        --out "$decf" ${LC_RB_FLAG_ARGS[@]+"${LC_RB_FLAG_ARGS[@]}"} </dev/null
     if [ "${LC_DRY_RUN:-0}" = 1 ]; then
         exit 0
     fi
@@ -21851,27 +22254,41 @@ sys.exit(0 if isinstance(f, dict) and isinstance(f.get("lifecycle"), dict)
     fi
 }
 
-# lc_rb_leftovers — M-RB-LEFTOVER: a marker, a staging directory or a
-# replaced copy not in phase done that no journal names.
+# lc_rb_leftovers [replaced] — M-RB-LEFTOVER: a marker, a staging directory or a
+# replaced copy not in phase done that no journal names. replaced
+# (--rollback --finish): a replaced copy finish would not remove (phase
+# neither done nor none), refused before its journal starts. The refusal
+# names the Docker volume (TROUBLESHOOTING.md says how to remove one), and
+# every value read from the volumes is escaped (Appendix C).
 lc_rb_leftovers() {
-    local out
+    local out vol name
     out=$(python3 -I -c 'import json, sys
+def esc(t):
+    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
+                   "\\u%04x" % ord(c) if 0xd800 <= ord(c) <= 0xdfff else c for c in str(t))
 try:
     f = json.loads(sys.argv[1] or "{}")
 except ValueError:
     f = {}
 lc = f.get("lifecycle") or {}
-for vol, m in sorted((f.get("markers") or {}).items()):
-    if m:
-        print("%s holds .sigrift-restore-incomplete (%s %s)" % (vol, m.get("op") or "?", m.get("id") or "?")); sys.exit()
-for s in lc.get("staging") or []:
-    print("%s holds .sigrift-restore-%s" % (s.get("volume"), s.get("id"))); sys.exit()
+def hold(vol, what):
+    print("%s\t%s holds %s" % (esc(vol), esc(vol), esc(what)))
+    sys.exit()
+if sys.argv[2] != "replaced":
+    for vol, m in sorted((f.get("markers") or {}).items()):
+        if m:
+            hold(vol, ".sigrift-restore-incomplete (%s %s)" % (m.get("op") or "?", m.get("id") or "?"))
+    for s in lc.get("staging") or []:
+        hold(s.get("volume"), ".sigrift-restore-%s" % s.get("id"))
 for r in lc.get("replaced") or []:
-    if r.get("phase") != "done":
-        print("%s holds .sigrift-replaced-%s (phase %s)" % (r.get("volume"), r.get("id"), r.get("phase"))); sys.exit()' "${LC_FACTS_JSON:-}")
-    if [ -n "$out" ]; then
-        lc_refuse "$(lc_here_cmd --status)" "${out} from an earlier restore that no journal here names, so this run does not touch the data."
-    fi
+    if r.get("phase") not in (("done", "none") if sys.argv[2] == "replaced" else ("done",)):
+        hold(r.get("volume"), ".sigrift-replaced-%s (phase %s)" % (r.get("id"), r.get("phase")))' \
+        "${LC_FACTS_JSON:-}" "${1:-all}")
+    [ -n "$out" ] || return 0
+    vol=${out%%$'\t'*}
+    name=$(docker volume ls -q --filter "label=com.docker.compose.project=${LC_PROJECT}" \
+        --filter "label=com.docker.compose.volume=${vol}" 2>/dev/null | head -1) || name=""
+    lc_refuse "$(lc_here_cmd --status)" "${out#*$'\t'} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, \".sigrift-replaced-* or .sigrift-restore-* in a data volume\", says how to remove it."
 }
 
 # ── --snapshot (6.5) ─────────────────────────────────────────────────
@@ -21965,6 +22382,7 @@ lc_finish_main() {
     engine=$(docker inspect --format '{{.Image}}' "${LC_BRIDGE_CONTAINER:-none}" 2>/dev/null || true)
     [ -n "$engine" ] || engine=$(lc_image_id "ghcr.io/${OWNER}/sigrift-bridge:${LC_FROM_VERSION:-$VERSION}")
     lc_facts_or_refuse "$engine"
+    lc_rb_leftovers replaced
     ids=$(python3 -I -c 'import json, sys
 try:
     f = json.loads(sys.argv[1] or "{}")
@@ -21993,7 +22411,7 @@ except ValueError:
     f = {}
 print(sum(r.get("bytes") or 0 for r in (f.get("lifecycle") or {}).get("replaced") or []))' "${LC_FACTS_JSON:-}")
     if [ "${LC_DRY_RUN:-0}" = 1 ]; then
-        echo "==> --rollback --finish would remove (--dry-run: nothing was changed): .sigrift-replaced-${ids// /, .sigrift-replaced-} from both data volumes ($(lc_human <<<"${total:-0}")); the running stack is not stopped."
+        echo "==> --rollback --finish would remove (--dry-run: nothing was changed): .sigrift-replaced-${ids// /, .sigrift-replaced-} from every volume that holds it ($(lc_human <<<"${total:-0}")); the running stack is not stopped."
         exit 0
     fi
     lc_journal_vars | lc_tool journal-new --dir . --op finish --steps "${LC_FINISH_STEPS// /,}" \
@@ -22007,7 +22425,9 @@ print(sum(r.get("bytes") or 0 for r in (f.get("lifecycle") or {}).get("replaced"
 lc_step_finish_delete() {
     local id total=0 b
     for id in $(lc_tool journal-get . ids </dev/null | tr -d '[]",'); do
-        if ! lc_st_step finish --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --id "$id" >/dev/null; then
+        # shellcheck disable=SC2046
+        if ! lc_st_step finish --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --id "$id" \
+                $(lc_finish_vols) >/dev/null; then
             exit "$LC_EXIT_FAILED"
         fi
         b=$(lc_st_get freed_bytes)
@@ -24045,7 +24465,9 @@ lc_mv_edge_staged() {
 # its files-only point, the key and the host part; the journal aborted.
 lc_mv_import_undo() {
     local v net vols="" kept=""
-    ! lc_mv_edge_staged || vols="--volumes edge_data"
+    # discard-staging's --volumes is the whole list of parts it acts on:
+    # every part this import staged (6.2), not edge_data alone.
+    ! lc_mv_edge_staged || vols="--volumes bridge_secrets,edge_data,bridge_data"
     # shellcheck disable=SC2086
     lc_st discard-staging --dir . --project "$LC_PROJECT" --image "$(lc_mv_img)" --rb-id "$(lc_jget id)" \
         $vols >/dev/null 2>&1 || true
@@ -24089,7 +24511,9 @@ lc_mv_import_undo() {
         [ ! -e tls/cert.pem ] || [ ! -e tls/key.pem ] || secure_tls_files tls/cert.pem tls/key.pem
         if [ "$(lc_jget was_running)" = 1 ]; then
             LC_START_FAIL_NEXT=$(lc_in_here docker compose up -d)
-            docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1 || true
+            if docker compose up -d --pull never ${LC_UP_EXTRA[@]+"${LC_UP_EXTRA[@]}"} --no-recreate --remove-orphans >/dev/null 2>&1; then
+                lc_start_hook --no-recreate
+            fi
         fi
     else
         lc_tool snapshot-restore . "$(lc_jget snapshot)" </dev/null >/dev/null 2>&1 || true
@@ -24190,6 +24614,10 @@ print(json.dumps(out))' "$envb")"
 lc_step_im_stage() {
     local jdir rc=0 args backend cur="" err
     jdir=$(lc_mv_jdir)
+    # ar-stage (and im-mark) write into the root of edge_data as uid 1500:
+    # one im-volumes just made (docker volume create), or one from an older
+    # edge image, is root-owned. A release target has none.
+    fix_volume_ownership "$LC_PROJECT" edge_data
     if [ -f "${jdir}/staged.json" ] && [ -f "${jdir}/payload/manifest.json" ]; then
         # Resumed after ar-stage finished (its key is gone): the env-import.
         LC_ST_JSON=$(cat -- "${jdir}/staged.json")
@@ -24759,7 +25187,7 @@ lc_mv_verify_failed() {
 }
 
 lc_mv_record_import() {
-    local volrec="$1" imported entry replaced="" jdir
+    local volrec="$1" imported entry replaced="" jdir bytes=0
     jdir=$(lc_mv_jdir)
     imported=$(python3 -I - "$(lc_jget archive_id)" "$(lc_tool journal-get . meta </dev/null)" \
         "${jdir}/payload/files/.sigrift/install.json" "${jdir}/nodes.json" \
@@ -24800,6 +25228,9 @@ print(json.dumps({"replaced": {"install_id": sys.argv[2] or hr.get("install_id")
                                "imported_from": hr.get("imported_from"),
                                "restore_point": sys.argv[3] or None}}))' \
             "$(lc_state_path)/install.json" "$(lc_jget pre_install_id)" "$(lc_jget restore_point)")
+        # The size of what the import replaced, in every volume that keeps
+        # a copy (an upgrade's plan and --status show it).
+        bytes=$(lc_replaced_bytes "$(lc_jget id)")
     fi
     entry=$(python3 -I -c 'import json, sys
 e = {"archive_id": sys.argv[1], "switch": sys.argv[2] or None}
@@ -24809,7 +25240,7 @@ print(json.dumps(e))' "$(lc_jget archive_id)" "$(lc_jget switch)" "${replaced:-}
         --from "$(lc_jget from_version)" --to "$(lc_jget to_version)" --snapshot "$(lc_jget snapshot)" \
         --with-journal --set-install-id "$(lc_jget source_install_id)" --entry-extra "$entry" \
         --record-extra "$imported" --last-op import \
-        ${replaced:+--finish-pending-add "$(lc_jget id):0:$(lc_jget from_version)"} \
+        ${replaced:+--finish-pending-add "$(lc_jget id):${bytes:-0}:$(lc_jget from_version)"} \
         --volume-record "$volrec" </dev/null >/dev/null
     if [ "$(lc_mv_bool moved_folder)" = 1 ]; then
         lc_tool moved-archive . </dev/null
@@ -25595,7 +26026,7 @@ refs = set()
 for m in (json.load(open(sys.argv[1])).get("images") or {}, json.loads(sys.argv[2] or "{}")):
     refs.update(x["ref"] for x in m.values() if isinstance(x, dict) and x.get("ref"))
 print("\n".join(sorted(refs)))' "$resf" "${LC_QS_CURRENT_IMAGES:-{\}}" 2>/dev/null)
-        lc_qs_hold_tags "${tags[@]}"
+        lc_qs_hold_tags ${tags[@]+"${tags[@]}"}
         inputs=$(lc_qs_build_inputs)
         for line in "${LC_QS_RB_TODO[@]}"; do
             svc=${line%% *}

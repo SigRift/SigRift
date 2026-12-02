@@ -630,15 +630,33 @@ the plan showed.
 ## .sigrift-replaced-* or .sigrift-restore-* in a data volume
 
 `.sigrift-replaced-<id>/` holds the data a rollback replaced (the version
-before it, or the failed upgrade's), kept so you can still get it back by
-hand. It doubles that disk use until `bash install-release.sh --rollback
---finish` (`scripts/quickstart.sh --rollback --finish` in a source checkout)
-or the next upgrade that succeeds removes it; the bridge's
-disk-usage warning may count it meanwhile. `.sigrift-restore-<id>/` is a
-restore point being staged by a rollback; a leftover one belongs to an
-interrupted rollback (`--status`). An upgrade or rollback refuses while a
-staging directory, or a replaced copy that is not finished, exists that no
-journal names ("from an earlier restore that no journal here names").
+before it, or the failed upgrade's), or an `--import --replace` replaced,
+kept so you can still get it back by hand; in a source checkout,
+`edge_data` holds one too. It doubles that disk use until `bash
+install-release.sh --rollback --finish` (`scripts/quickstart.sh --rollback
+--finish` in a source checkout) or the next upgrade that succeeds removes
+it; the bridge's disk-usage warning may count it meanwhile.
+`.sigrift-restore-<id>/` is a restore point being staged by a rollback or
+an import; a leftover one belongs to an interrupted one (`--status`).
+
+A staging directory, or a replaced copy that is not finished, that no
+journal names ("from an earlier restore that no journal here names"; the
+message names the Docker volume) makes these refuse: with
+`install-release.sh`, every run on an install with data (an upgrade or a
+re-run) and `--rollback`, `--snapshot` and `--export`; with
+`scripts/quickstart.sh`, `--rollback`, `--snapshot` and `--export`, but
+not its upgrade or re-run. `--rollback --finish` refuses on a replaced
+copy it cannot remove, before it changes anything. Only a directory whose
+`<id>` is a rollback or import id (like `20261202T185206Z`) counts:
+anything else with these names is neither listed nor removed. A
+v0.2.0-rc1 rollback left a staging directory in `edge_data` only where
+`edge_data` had been given to uid 1500 by hand.
+
+To remove such a leftover once `--status` shows no operation in progress,
+name the volume and the entry the message named, for example:
+
+    docker run --rm --network none -v sigrift_edge_data:/v alpine:3.22 \
+        rm -rf /v/.sigrift-restore-20261201T120000Z
 
 ---
 
@@ -653,7 +671,9 @@ data may be half swapped. The phase file `.sigrift-phase` inside each
 With the stack stopped, a volume in phase `done` holds the restored data
 and the replaced copy beside it; one in an earlier phase still needs its
 entries moved back from the replaced copy. Only once both volumes hold
-one consistent tree, remove `.sigrift-restore-incomplete` from both.
+one consistent tree, remove `.sigrift-restore-incomplete` from both. In a
+source checkout, `edge_data` may hold a marker and a replaced copy too;
+`--status` does not show its marker, so check and clear it the same way.
 
 ---
 
@@ -1109,8 +1129,12 @@ The edge scanner only persists learned anomaly baselines when
 from zero on every restart.
 
 - **Docker compose:** the stock `docker-compose.yml` already sets
-  `MLRF_DATA_DIR=/app/data` on the `edge` service, backed by the
-  `edge_data` volume. If you copied an older compose file, add both.
+  `MLRF_DATA_DIR=/app/data` on the `scan` service (the RF scanner),
+  backed by the `edge_data` volume. If you copied an older compose file,
+  add both. In a checkout set up before v0.2.0 that volume may be owned
+  by root, which the scanner (uid 1500) cannot write: its log shows
+  `Failed to save baselines` with `Permission denied`. Re-run
+  `scripts/quickstart.sh`; it gives the volume to uid 1500.
 - **systemd installs:** the unit sets
   `MLRF_DATA_DIR=/var/lib/sigrift-edge` and
   `StateDirectory=sigrift-edge` (systemd creates and chowns the

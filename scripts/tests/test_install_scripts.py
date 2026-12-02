@@ -1207,6 +1207,350 @@ def test_volume_fix_touches_only_this_projects_volumes(stubs, tmp_path):
     assert "chown -R 1500:1500 /data && chmod 0700 /data" in secrets
 
 
+def volume_fix_stub(stubs, tmp_path, config_rc=0):
+    """A docker that names project proj (or fails `compose config`), has
+    proj's three volumes and another install's, and logs every call."""
+    log = tmp_path / "docker.log"
+    stubs.add_command(
+        "docker",
+        textwrap.dedent(f"""\
+            #!/bin/sh
+            printf '%s\\n' "$*" >> "{log}"
+            case "$*" in
+                "compose config --format json")
+                    [ {config_rc} -eq 0 ] || exit {config_rc}
+                    echo '{{"name": "proj"}}' ;;
+                *"label=com.docker.compose.project=proj"*"volume=bridge_data"*) echo proj_bridge_data ;;
+                *"label=com.docker.compose.project=proj"*"volume=bridge_secrets"*) echo proj_bridge_secrets ;;
+                *"label=com.docker.compose.project=proj"*"volume=edge_data"*) echo proj_edge_data ;;
+                "volume ls --format {{{{.Name}}}}")
+                    printf 'other_bridge_data\\nother_bridge_secrets\\nother_edge_data\\n' ;;
+            esac
+            """),
+    )
+    lib = source_blocks(
+        tmp_path,
+        shared_block(QUICKSTART, "tls-key-perms"),
+        shared_block(QUICKSTART, "volumes"),
+    )
+    return lib, log
+
+
+def test_volume_fix_gives_a_checkouts_edge_data_to_uid_1500(stubs, tmp_path):
+    """The RF scanner (rf_scan's MLRF_DATA_DIR) and the lifecycle engine
+    write edge_data's root as uid 1500; an older edge image left it owned
+    by root."""
+    lib, log = volume_fix_stub(stubs, tmp_path)
+    r = bash(f'source "{lib}"; fix_volume_ownership', env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    runs = [c for c in log.read_text().splitlines() if c.startswith("run ")]
+    assert len(runs) == 3
+    edge = next(c for c in runs if "proj_edge_data:/data" in c)
+    assert "--network none" in edge and "@sha256:" in edge
+    assert edge.endswith("sh -c chown -R 1500:1500 /data")
+
+
+def test_volume_fix_finds_edge_data_by_its_labels_only(stubs, tmp_path):
+    """Without a project (`compose config` failed) the bridge's volumes are
+    still found by name, as before; edge_data is not: a release install has
+    none, and a name match could be another install's."""
+    lib, log = volume_fix_stub(stubs, tmp_path, config_rc=1)
+    r = bash(f'source "{lib}"; fix_volume_ownership', env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    runs = [c for c in log.read_text().splitlines() if c.startswith("run ")]
+    assert sorted(c.split(" -v ")[1].split()[0] for c in runs) == [
+        "other_bridge_data:/data", "other_bridge_secrets:/data"]
+
+
+def test_volume_fix_of_a_lifecycle_step_takes_its_project_and_volumes(stubs, tmp_path):
+    """fix_volume_ownership PROJECT edge_data (rollback's rb-stage, the
+    import's im-stage): that project's edge_data only, without asking the
+    folder's compose file; nothing where there is none (a release install)."""
+    lib, log = volume_fix_stub(stubs, tmp_path, config_rc=1)
+    r = bash(f'source "{lib}"; fix_volume_ownership proj edge_data',
+             env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    calls = log.read_text().splitlines()
+    assert not [c for c in calls if c.startswith("compose")]
+    assert [c for c in calls if c.startswith("volume ls")] == [
+        "volume ls -q --filter label=com.docker.compose.project=proj "
+        "--filter label=com.docker.compose.volume=edge_data"]
+    assert [c.split(" -v ")[1].split()[0] for c in calls if c.startswith("run ")] == [
+        "proj_edge_data:/data"]
+    log.unlink()
+    r = bash(f'source "{lib}"; fix_volume_ownership release-proj edge_data',
+             env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    assert not [c for c in log.read_text().splitlines() if not c.startswith("volume ls")]
+
+
+# The steps that write into edge_data's root (staging, markers, the swap).
+EDGE_DATA_WRITERS = ("rb-stage", "rb-mark", "rb-swap", "mv-mark", "im-stage", "im-mark",
+                     "im-swap")
+
+
+def fixes_edge_data_owner(body: str) -> int:
+    """Where BODY gives edge_data to uid 1500 (-1: it does not): a bare
+    fix_volume_ownership (every volume) or one that names edge_data."""
+    m = re.search(r"^\s*fix_volume_ownership(\s*$|\s.*\bedge_data\b)", body, re.M)
+    return m.start() if m else -1
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("steps", ["LC_ROLLBACK_STEPS", "LC_AUTO_ROLLBACK_STEPS",
+                                   "LC_MOVE_STEPS", "LC_IMPORT_STEPS",
+                                   "LC_IMPORT_REPLACE_STEPS"])
+def test_each_lifecycle_op_gives_edge_data_to_uid_1500_before_writing_it(path, steps):
+    """The engine runs as 1500 with no capabilities: before the first step
+    of an operation that writes edge_data, a step (or that step itself,
+    before its engine call) fixes the owner."""
+    text = path.read_text()
+    order = re.search(rf'^{steps}="([^"]+)"', text, re.M).group(1).split()
+    first = next(s for s in order if s in EDGE_DATA_WRITERS)
+    earlier = [s for s in order[:order.index(first)]
+               if fixes_edge_data_owner(function_text(path, "lc_step_" + s.replace("-", "_"))) >= 0]
+    body = function_text(path, "lc_step_" + first.replace("-", "_"))
+    at = fixes_edge_data_owner(body)
+    engine = re.search(r"^\s*(LC_ST_QUIET=1 )?lc_st(_step)? (?!lc-clean)", body, re.M)
+    assert earlier or (at >= 0 and engine and at < engine.start()), (steps, first)
+
+
+def rb_helpers(tmp_path, path, stubs=""):
+    lib = tmp_path / "rb.sh"
+    lib.write_text(stubs + "".join(function_text(path, f) for f in (
+        "lc_rb_parts", "lc_rb_vols", "lc_rb_also", "lc_finish_vols")))
+    return lib
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("extra,all_parts,marked", [
+    ((), None, ""),
+    (("edge_data",), {"edge_data"}, "--volumes edge_data"),
+    (("opt-sigrift-pki",), {"opt-sigrift-pki"}, ""),
+    (("edge_data", "opt-sigrift-pki"), {"edge_data", "opt-sigrift-pki"}, "--volumes edge_data"),
+    (None, None, ""),
+])
+def test_the_rb_steps_act_on_every_part_the_restore_point_holds(tmp_path, path, extra,
+                                                                 all_parts, marked):
+    """phase2-spec 8.3: rb-stage stages every part of the point, so the
+    swap, its undo and the discards act on edge_data and the pki part too
+    (all); mark and unmark on edge_data, the one other part with a marker
+    (extra). A release point (or an unreadable manifest) gets nothing."""
+    from lifecycle_fakes import load_state_tool
+    manifest = tmp_path / "manifest.json"
+    if extra is not None:
+        manifest.write_text(json.dumps({"volumes": [
+            {"name": n} for n in ("bridge_secrets", "bridge_data") + extra]}))
+    lib = rb_helpers(tmp_path, path, 'lc_rb_manifest_path() { printf %s "$MANIFEST"; }\n')
+    env = {"PATH": os.environ["PATH"], "MANIFEST": str(manifest)}
+    r = bash(f'source "{lib}"; lc_rb_vols all; echo; lc_rb_vols extra; echo; '
+             f'lc_rb_also "$(lc_rb_vols all)"', env=env)
+    assert r.returncode == 0, r.stderr
+    got_all, got_extra, also = r.stdout.split("\n")[:3]
+    assert got_extra == marked
+    if all_parts is None:
+        assert got_all == "" and also == ""
+        return
+    parts = load_state_tool().parts_arg({"volumes": got_all.split("--volumes ", 1)[1]})
+    assert set(parts) == {"bridge_secrets", "bridge_data"} | all_parts
+    assert ("edge_data" in also) == ("edge_data" in all_parts)
+    assert ("/opt/sigrift/pki" in also) == ("opt-sigrift-pki" in all_parts)
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("edge,pki,want", [
+    (False, False, None),
+    (True, False, {"edge_data"}),
+    (False, True, {"opt-sigrift-pki"}),
+    (True, True, {"edge_data", "opt-sigrift-pki"}),
+])
+def test_finish_removes_the_replaced_copy_from_every_part_the_project_uses(tmp_path, path,
+                                                                           edge, pki, want):
+    """--rollback --finish and the next upgrade's finish: edge_data when the
+    project has it, the pki part only when it uses the PKI overlay (a
+    missing /opt/sigrift/pki would be made as root by the mount)."""
+    from lifecycle_fakes import load_state_tool
+    stubs = ('lc_mv_has_volume() { [ "$2" = edge_data ] && [ "$EDGE" = 1 ]; }\n'
+             'lc_st() { [ "$1" = pki-detect ]; }\n'
+             'lc_st_get() { [ "$1" = pki ] && echo "$PKI"; }\n'
+             'LC_PROJECT=proj\n')
+    lib = rb_helpers(tmp_path, path, stubs)
+    r = bash(f'source "{lib}"; lc_finish_vols',
+             env={"PATH": os.environ["PATH"], "EDGE": "1" if edge else "0",
+                  "PKI": "1" if pki else "0"})
+    assert r.returncode == 0, r.stderr
+    if want is None:
+        assert r.stdout == ""
+        return
+    parts = load_state_tool().parts_arg({"volumes": r.stdout.split("--volumes ", 1)[1]})
+    assert set(parts) == {"bridge_secrets", "bridge_data"} | want
+
+
+IMPORT_UNDO_STUBS = """
+lc_mv_edge_staged() { [ "$EDGE" = 1 ]; }
+lc_st() { printf '%s\\n' "$*" >> "$LOG"; return 0; }
+lc_st_get() { :; }
+lc_jget() { case "$1" in id) echo 20261202T100000Z ;; *) echo "" ;; esac; }
+lc_mv_bool() { echo 0; }
+lc_mv_img() { echo engine-image; }
+lc_mv_compose_file() { echo held.yml; }
+lc_mv_files_undo() { :; }
+lc_tool() { :; }
+lc_state_path() { echo "$PWD/state"; }
+lc_step_ar_forget() { :; }
+lc_journal_state() { :; }
+docker() { :; }
+LC_PROJECT=proj
+"""
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("edge", [True, False])
+def test_the_undo_of_an_import_discards_every_staged_part(tmp_path, path, edge):
+    """6.2 im-stage: the undo discards the staging of every part. With
+    edge_data staged (an archive with it, into a checkout), --volumes
+    edge_data alone left the two data volumes' staging behind on an
+    --import --replace refused late (im-relate, im-guard)."""
+    from lifecycle_fakes import load_state_tool
+    log = tmp_path / "lc_st.log"
+    lib = tmp_path / "undo.sh"
+    lib.write_text(IMPORT_UNDO_STUBS + function_text(path, "lc_mv_import_undo"))
+    r = bash(f'source "{lib}"; lc_mv_import_undo "refused"',
+             env={"PATH": os.environ["PATH"], "LOG": str(log), "EDGE": "1" if edge else "0"},
+             cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    [call] = [c for c in log.read_text().splitlines() if c.startswith("discard-staging ")]
+    m = re.search(r"--volumes (\S+)", call)
+    parts = load_state_tool().parts_arg({"volumes": m.group(1) if m else None})
+    assert set(parts) == ({"bridge_secrets", "bridge_data", "edge_data"} if edge
+                          else {"bridge_secrets", "bridge_data"}), call
+
+
+# Each start that brings a stopped stack back, and the mode its own `up`
+# used: quickstart's selected scanners sit behind a compose profile that no
+# plain `up` activates, so each start calls the hook (lc_start_hook) that
+# starts them the same way. A rollback recreated the stack; an --abort
+# starts its containers as they were (an upgrade's tags may already name
+# the newer build that they do not run).
+STACK_STARTS = {
+    "lc_start_rest": "lc_start_hook\n",
+    "lc_step_rb_start_rest": "lc_start_hook --recreate\n",
+    "lc_step_ab_start": "lc_start_hook --recreate\n",
+    "lc_abort": "lc_start_hook --no-recreate\n",
+    "lc_rp_failed": "lc_start_hook --no-recreate\n",
+    "lc_mv_import_undo": "lc_start_hook --no-recreate\n",
+    "lc_abort_snapshot": "lc_start_hook\n",
+    "lc_stop_stack": "lc_start_hook --no-recreate\n",
+}
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("name", sorted(STACK_STARTS))
+def test_every_start_that_brings_the_stack_back_starts_the_scanners(path, name):
+    body = function_text(path, name)
+    call = STACK_STARTS[name]
+    assert body.count("lc_start_hook") == 1 and (" " + call) in body, body
+    if name == "lc_step_rb_start_rest":
+        # After the gateway is healthy and before rb-verify (its own step):
+        # no scanner writes the audit log, whose head rb-verify checks.
+        assert body.index('lc_op_progress "gateway healthy') < body.index(call)
+
+
+def test_the_leftover_refusal_escapes_what_the_volumes_hold_and_names_the_volume(tmp_path):
+    r"""lc_rb_leftovers: marker fields, ids and phases are escaped (C0, C1,
+    DEL as \xNN, a lone surrogate from a name that is not UTF-8 as \uNNNN)
+    and never end the check with a traceback; the refusal names the Docker
+    volume and the TROUBLESHOOTING section. Its replaced mode (--rollback
+    --finish) passes phase none and done and refuses any other before the
+    finish journal starts."""
+    for script in (QUICKSTART, INSTALL_RELEASE):
+        lib = tmp_path / "leftovers.sh"
+        lib.write_text(function_text(script, "lc_rb_leftovers")
+                       + 'lc_here_cmd() { echo "x --status"; }\n'
+                       'lc_refuse() { printf "Next: %s\\n%s\\n" "$1" "$2" >&2; exit 3; }\n'
+                       'docker() { [ "$1 $2" = "volume ls" ] && printf "lab_%s\\n" "${7##*=}"; }\n'
+                       "LC_PROJECT=lab\n")
+
+        def run(facts, mode="all"):
+            return subprocess.run([BASH, "-c", f'source "{lib}"; lc_rb_leftovers "$1"; echo ok', "-",
+                                   mode], capture_output=True, text=True,
+                                  env={"PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8",
+                                       "LC_FACTS_JSON": json.dumps(facts)})
+
+        marker = {"op": "roll\x1b[2Jback\x9b", "id": "\udcff\x7f"}
+        r = run({"markers": {"bridge_data": marker}, "lifecycle": {}})
+        assert r.returncode == 3 and "Traceback" not in r.stderr, r.stderr
+        assert ("bridge_data holds .sigrift-restore-incomplete (roll\\x1b[2Jback\\x9b \\udcff\\x7f)"
+                " from an earlier restore that no journal here names, so this run does not touch "
+                "the data (in the Docker volume lab_bridge_data); TROUBLESHOOTING.md, "
+                "\".sigrift-replaced-* or .sigrift-restore-* in a data volume\", says how to remove "
+                "it.") in r.stderr, r.stderr
+        assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", r.stderr)
+        staging = {"markers": {}, "lifecycle": {"staging": [
+            {"volume": "edge_data", "id": "20261201T000000Z"}], "replaced": []}}
+        r = run(staging)
+        assert r.returncode == 3 and "edge_data holds .sigrift-restore-20261201T000000Z from an " \
+            "earlier restore" in r.stderr, r.stderr
+        assert run(staging, "replaced").stdout == "ok\n"
+        for phase, refused in (("done", False), ("none", False), ("unparsed", True), ("out", True)):
+            facts = {"markers": {}, "lifecycle": {"staging": [], "replaced": [
+                {"volume": "edge_data", "id": "20261201T000000Z", "phase": phase}]}}
+            r = run(facts, "replaced")
+            assert (r.returncode == 3) == refused, (phase, r.stdout + r.stderr)
+            if refused:
+                assert "edge_data holds .sigrift-replaced-20261201T000000Z (phase %s)" % phase \
+                    in r.stderr
+            r = run(facts)
+            assert (r.returncode == 3) == (phase != "done"), (phase, r.stderr)
+
+
+def test_the_scanner_start_hook_passes_its_mode_logs_and_never_fails(tmp_path):
+    """qs_start_scanners: nothing without a selection; with one, the mode
+    goes to scanner_setup.py start, whose lines reach the operation's log
+    and which reads no stdin; a start that fails is one WARNING that names
+    the command, and the operation goes on."""
+    body = function_text(QUICKSTART, "qs_start_scanners")
+    assert ">/dev/null" not in body and "|| true" not in body
+    assert 'LC_START_REST_HOOK=qs_start_scanners' in QUICKSTART.read_text()
+    assert "LC_START_REST_HOOK=" not in INSTALL_RELEASE.read_text()
+    lib = tmp_path / "hook.sh"
+    lib.write_text(function_text(QUICKSTART, "lc_in_here") + function_text(QUICKSTART, "lc_start_hook")
+                   + body + "LC_START_REST_HOOK=qs_start_scanners\n")
+    d = tmp_path / "checkout"
+    (d / "scripts").mkdir(parents=True)
+    (d / "scripts" / "scanner_setup.py").write_text(
+        "import pathlib, sys\n"
+        "with open('calls', 'a') as f:\n"
+        "    f.write(' '.join(sys.argv[1:]) + ' stdin=' + repr(sys.stdin.read()) + '\\n')\n"
+        "if pathlib.Path('fail').exists():\n"
+        "    print('Error: no scanner', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "print('==> Selected scanner processes started.')\n")
+
+    def run(*args):
+        return subprocess.run([BASH, "-c", f'source "{lib}"; lc_start_hook "$@"; echo "rc=$?"', "-",
+                               *args], capture_output=True, text=True, cwd=d, input="typed\n",
+                              env={"PATH": os.environ["PATH"], "LC_ALL": "C"})
+
+    r = run("--recreate")
+    assert r.stdout == "rc=0\n" and not (d / "calls").exists(), r.stdout + r.stderr
+    (d / ".sigrift-scanners.yml").write_text("")
+    for mode in ("--recreate", "--no-recreate"):
+        r = run(mode)
+        assert r.stdout == "==> Selected scanner processes started.\nrc=0\n", r.stdout + r.stderr
+    r = run()
+    assert (d / "calls").read_text().splitlines() == [
+        "start --recreate stdin=''", "start --no-recreate stdin=''", "start stdin=''"]
+    (d / "fail").write_text("")
+    r = run("--recreate")
+    assert r.stdout == "rc=0\n"
+    assert r.stderr == ("Error: no scanner\nWARNING: the selected scanners did not start; "
+                        "python3 scripts/scanner_setup.py start --recreate starts them.\n")
+    lib.write_text(function_text(QUICKSTART, "lc_start_hook"))
+    r = run("--recreate")
+    assert r.stdout == "rc=0\n" and r.stderr == ""
+
+
 # ── install-release.sh: production by default (I1) ───────────────────────
 
 
@@ -2119,7 +2463,8 @@ def test_backend_subnet_block_identical_in_both_installers():
 def test_every_installer_checks_the_backend_subnet_before_starting():
     qs = QUICKSTART.read_text()
     assert qs.index("\nensure_backend_subnet .env\n") < qs.index(
-        '\ndocker compose "${SCANNER_COMPOSE_ARGS[@]}" build "${QUICKSTART_SERVICES[@]}"\n'
+        '\ndocker compose ${SCANNER_COMPOSE_ARGS[@]+"${SCANNER_COMPOSE_ARGS[@]}"} build '
+        '${QUICKSTART_SERVICES[@]+"${QUICKSTART_SERVICES[@]}"}\n'
     )
     rel = INSTALL_RELEASE.read_text()
     # A new install: before its start. A re-run and an upgrade: the switch

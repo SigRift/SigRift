@@ -156,6 +156,165 @@ def test_move_and_import_markers_with_edge_data(v):
         "op"] == "rollback"
 
 
+def test_the_facts_list_edge_datas_copies_and_skip_what_they_cannot_read(v, ns):
+    """A source install's rollback or import swaps edge_data with the
+    bridge's volumes (the same swap op): its replaced copy ends in phase
+    done. The facts list it (and edge_data's staging) when the facts op
+    gets edge_dir, never edge_data's marker; without edge_dir (a release
+    install) nothing of it. An entry the engine (uid 1500) cannot read,
+    as a v0.1.0 edge_data's root-owned files were, never stops the facts."""
+    seed_tree(v.data, v.secrets)
+    S = v.edge / (".sigrift-restore-" + RB)
+    S.mkdir()
+    (S / "journal.db").write_bytes(b"restored")
+    (S / ".sigrift-staged").write_text("{}")
+    (v.edge / "journal.db").write_bytes(b"live" * 100)
+    rc, r, _ = v.call("swap", volume="edge_data", rb_id=RB, edge_dir=str(v.edge))
+    assert rc == 0 and r["phase"] == "done", r
+    rc, r, _ = v.call("mark", rb_id=RB, edge_dir=str(v.edge))
+    assert rc == 0 and "edge_data" in r["written"]
+    other = v.edge / ".sigrift-restore-20261201T000300Z"
+    other.mkdir()
+    locked = v.edge / (".sigrift-replaced-" + RB) / "root-owned"
+    locked.mkdir()
+    (locked / "x").write_bytes(b"x" * 50)
+    unreadable = [locked, other]
+    for p_ in unreadable:
+        p_.chmod(0)
+    try:
+        f = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets),
+                            "edge_dir": str(v.edge)})
+        plain = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets)})
+    finally:
+        for p_ in unreadable:
+            p_.chmod(0o700)
+    assert f["ok"] and sorted(f["markers"]) == ["bridge_data", "bridge_secrets"]
+    [rep] = [x for x in f["lifecycle"]["replaced"] if x["volume"] == "edge_data"]
+    assert rep["id"] == RB and rep["phase"] == "done" and rep["bytes"] >= 400, rep
+    assert [(x["volume"], x["id"]) for x in f["lifecycle"]["staging"]] == [
+        ("edge_data", "20261201T000300Z")]
+    assert not [x for x in plain["lifecycle"]["replaced"] + plain["lifecycle"]["staging"]
+                if x["volume"] == "edge_data"]
+
+
+def deep_tree(top, levels):
+    """LEVELS nested directories under TOP, made through directory fds (a
+    path that long is past PATH_MAX); a file at the bottom."""
+    fd = os.open(top, os.O_RDONLY)
+    try:
+        for _ in range(levels):
+            os.mkdir("a", 0o700, dir_fd=fd)
+            nfd = os.open("a", os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        wfd = os.open("x", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd)
+        os.write(wfd, b"x" * 10)
+        os.close(wfd)
+    finally:
+        os.close(fd)
+
+
+def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
+    """edge_data is the RF scanner's data directory: what code there could
+    plant never stops, hangs or crashes the facts, and nothing but a real
+    directory with a rollback or import id is listed (finish removes no
+    other). Skipped: an invalid id, ESC or a non-UTF-8 byte in a name, a
+    symlinked entry. Listed as unparsed: a FIFO or oversized phase file, a
+    phase that is not a phase. A tree deeper than the recursion limit is
+    sized (iteratively); a valid copy is still listed in phase done."""
+    seed_tree(v.data, v.secrets)
+    S = v.edge / (".sigrift-restore-" + RB)
+    S.mkdir()
+    (S / "journal.db").write_bytes(b"restored")
+    (S / ".sigrift-staged").write_text("{}")
+    (v.edge / "journal.db").write_bytes(b"live")
+    rc, r, _ = v.call("swap", volume="edge_data", rb_id=RB, edge_dir=str(v.edge))
+    assert rc == 0 and r["phase"] == "done", r
+    done = json.dumps({"format": 1, "phase": "done"})
+
+    def copy(name, phase=done):
+        p_ = v.edge / name
+        p_.mkdir()
+        if phase is not None:
+            (p_ / ".sigrift-phase").write_text(phase)
+        return p_
+
+    copy(".sigrift-replaced-not-an-id")
+    copy(".sigrift-replaced-20261201T000100Z\x1b[2J")
+    copy(".sigrift-restore-..")
+    try:
+        os.mkdir(os.path.join(os.fsencode(v.edge), b".sigrift-replaced-20261201T000101Z\xff"))
+    except OSError:
+        pass  # APFS takes UTF-8 names only; the Linux runs plant it
+    (v.edge / ".sigrift-replaced-20261201T000102Z").symlink_to(v.data)
+    (v.edge / ".sigrift-restore-20261201T000103Z").symlink_to(v.secrets)
+    fifo = copy(".sigrift-replaced-20261201T001200Z", None)
+    os.mkfifo(fifo / ".sigrift-phase")
+    copy(".sigrift-replaced-20261201T001300Z",
+         json.dumps({"phase": "done", "pad": "x" * ns["ST_SMALL_JSON"]}))
+    copy(".sigrift-replaced-20261201T001400Z", json.dumps({"phase": "\x1b]0;x\x07done"}))
+    copy(".sigrift-replaced-20261201T001500Z", "[1, 2]")
+    deep = copy(".sigrift-replaced-20261201T001600Z")
+    deep_tree(deep, 2000)
+    staged = v.edge / ".sigrift-restore-20261201T001700Z"
+    staged.mkdir()
+    (staged / ".sigrift-staged").symlink_to(v.data / "detections.db")
+    f = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets),
+                        "edge_dir": str(v.edge)})
+    text = json.dumps(f)
+    assert f["ok"] and "\\u001b" not in text and "not-an-id" not in text
+    got = dict((x["id"], x["phase"]) for x in f["lifecycle"]["replaced"] if x["volume"] == "edge_data")
+    assert got == {RB: "done", "20261201T001200Z": "unparsed", "20261201T001300Z": "unparsed",
+                   "20261201T001400Z": "unparsed", "20261201T001500Z": "unparsed",
+                   "20261201T001600Z": "done"}, got
+    [d] = [x for x in f["lifecycle"]["replaced"] if x["id"] == "20261201T001600Z"]
+    assert d["bytes"] > 0 and "partial" not in d
+    assert [(x["id"], x["staged"]) for x in f["lifecycle"]["staging"]] == [
+        ("20261201T001700Z", False)]
+    # The walk's cap: the size is then at least what was counted.
+    size, n, complete = ns["st_tree_size"](str(deep), 5)
+    assert (n, complete) == (5, False) and size > 0
+    assert ns["st_tree_size"](str(v.edge / "journal.db"))[2] is True
+    # finish takes the valid ids only, and never a symlinked copy.
+    rc, r, _ = v.call("finish", volume="edge_data", ids=[RB, "20261201T000102Z"],
+                      edge_dir=str(v.edge))
+    assert rc == 0 and r["removed"] == [RB], r
+    assert (v.edge / ".sigrift-replaced-20261201T000102Z").is_symlink() and (v.data / "detections.db").exists()
+
+
+def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns, tmp_path):
+    """st_rmtree (finish, swap's staging, discard) works down a stack of
+    directory fds: a tree deeper than the recursion limit and longer than
+    PATH_MAX is removed (shutil.rmtree recursed, RecursionError on the
+    bridge image's Python 3.11), as are directories whose modes forbid it;
+    a symlink inside is removed, its target kept."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("kept")
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    top.mkdir()
+    deep_tree(top, 2000)
+    locked = top / "locked"
+    (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "f").write_text("x")
+    (top / "link").symlink_to(outside)
+    (top / "file").write_text("y")
+    (locked / "inner").chmod(0o500)
+    locked.chmod(0)
+    try:
+        ns["st_rmtree"](str(top))
+    finally:
+        if locked.exists():
+            locked.chmod(0o700)
+    assert not os.path.lexists(top)
+    assert (outside / "keep").read_text() == "kept"
+    link = tmp_path / "a-link"
+    link.symlink_to(outside)
+    ns["st_rmtree"](str(link))
+    assert not os.path.lexists(link) and (outside / "keep").exists()
+    ns["st_rmtree"](str(tmp_path / "gone"))
+
+
 def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, monkeypatch):
     pki = v.tmp / "pki"
     (pki / "certs").mkdir(parents=True)
@@ -185,6 +344,54 @@ def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, m
                       members_file_sha256=hashlib.sha256(good).hexdigest(), **req)
     assert rc == 0, e
     assert sorted(chowned) == [("ca.pem", 1500, 1500), ("certs", 1500, 1500)]
+
+
+def test_a_rollback_swaps_the_pki_part_in_and_out_and_finishes_it(v, ns, monkeypatch):
+    """phase2-spec 8.3: a source point that holds the pki part is staged
+    with the rest, so the rollback's swap, its undo (unswap), a late
+    refusal's discard-staging and --finish act on /opt/sigrift/pki too."""
+    pki = v.tmp / "pki"
+    (pki / "certs").mkdir(parents=True)
+    (pki / "certs" / "client.pem").write_text("restore point copy\n")
+    rc, r, fr = v.call("snapshot-volume", volume="opt-sigrift-pki", pki_dir=str(pki), excludes=[])
+    assert rc == 0, r
+    arch = b"".join(p for k, p in fr if k == b"D")
+    mem = b"".join(p for k, p in fr if k == b"M").replace(
+        ('"o":"%d:%d"' % (os.getuid(), os.getgid())).encode(), b'"o":"1500:1500"')
+    monkeypatch.setitem(ns, "CHOWN", lambda *a, **kw: None)
+    (pki / "certs" / "client.pem").write_text("issued after the point\n")
+
+    def stage():
+        rc, e, _ = v.call("stage", section(mem) + section(arch), volume="opt-sigrift-pki",
+                          pki_dir=str(pki), rb_id=RB, restore_point="x",
+                          members_file_sha256=hashlib.sha256(mem).hexdigest(),
+                          archive_sha256=r["archive_sha256"], archive_bytes=r["archive_bytes"],
+                          keep_back=[], excludes=[], reserve_bytes=0)
+        assert rc == 0, e
+
+    def op(name, **kw):
+        rc, e, _ = v.call(name, volume="opt-sigrift-pki", pki_dir=str(pki), rb_id=RB,
+                          keep_back=[], **kw)
+        assert rc == 0, e
+        return e
+
+    def live():
+        return (pki / "certs" / "client.pem").read_text()
+
+    stage()
+    op("discard-staging")
+    assert sorted(p.name for p in pki.iterdir()) == ["certs"]
+    stage()
+    assert op("swap")["phase"] == "done" and live() == "restore point copy\n"
+    assert (pki / (".sigrift-replaced-" + RB) / "certs" / "client.pem").read_text() == \
+        "issued after the point\n"
+    op("unswap")
+    assert live() == "issued after the point\n" and sorted(p.name for p in pki.iterdir()) == ["certs"]
+    stage()
+    op("swap")
+    rc, e, _ = v.call("finish", volume="opt-sigrift-pki", pki_dir=str(pki), ids=[RB])
+    assert rc == 0 and e["removed"] == [RB], e
+    assert live() == "restore point copy\n" and sorted(p.name for p in pki.iterdir()) == ["certs"]
 
 
 # ── the state tool on the fake host ─────────────────────────────────────

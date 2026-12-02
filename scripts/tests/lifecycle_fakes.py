@@ -717,22 +717,24 @@ def record_of(vol):
     except (OSError, ValueError):
         return None
 
-def real_lifecycle(data_vol, secrets_vol):
+def real_lifecycle(data_vol, secrets_vol, edge_vol=None, listing=True):
     """markers, lifecycle and premigration from the real volume directories
-    (as the state engine's facts additions compute them)."""
+    (as the state engine's facts additions compute them): EDGE_VOL's
+    staging and replaced copies too, never its marker. LISTING False: no
+    lifecycle entries (the engine's own st_lifecycle lists them)."""
     markers, info, lc = [], {"bridge_data": None, "bridge_secrets": None}, {"replaced": [], "staging": []}
-    for key, vol in (("bridge_data", data_vol), ("bridge_secrets", secrets_vol)):
+    for key, vol in (("bridge_data", data_vol), ("bridge_secrets", secrets_vol), ("edge_data", edge_vol)):
         root = vol_dir(vol) if vol else None
         if not root or not os.path.isdir(root):
             continue
         m = os.path.join(root, ".sigrift-restore-incomplete")
-        if os.path.lexists(m):
+        if key != "edge_data" and os.path.lexists(m):
             markers.append(key)
             try:
                 info[key] = json.load(open(m))
             except (OSError, ValueError):
                 info[key] = {"unparsed": True}
-        for n in sorted(os.listdir(root)):
+        for n in sorted(os.listdir(root)) if listing else ():
             p = os.path.join(root, n)
             size = sum(os.lstat(os.path.join(r, f)).st_size for r, ds, fs in os.walk(p) for f in fs + ds) if os.path.isdir(p) else 0
             if n.startswith(".sigrift-replaced-"):
@@ -863,6 +865,14 @@ def engine(image):
     for i, a in enumerate(args):
         if a == "-v" and ":/app/secrets" in args[i + 1]:
             svol = args[i + 1].split(":", 1)[0]
+    # edge_data: the facts op's only, read-only, at the request's edge_dir.
+    evol = None
+    for i, a in enumerate(args):
+        if a == "-v" and ":/app/edge_data" in args[i + 1]:
+            evol, target = args[i + 1].split(":", 1)
+            if req["op"] != "facts" or target != req.get("edge_dir", "") + ":ro":
+                sys.stderr.write("fake engine: %s mounts edge_data as %s\n" % (req["op"], target))
+                sys.exit(97)
     data = (st.get("data") or {}).get(vol or "", {})
     op = req["op"]
     replies = st.get("engine_replies") or {}
@@ -904,7 +914,23 @@ def engine(image):
     if data.get("encrypted") or data.get("db_error"):
         # The engine could not read the database: every count unknown.
         counts = dict((k, None) for k in counts)
-    real_markers, marker_info, lifecycle, premig = real_lifecycle(vol, svol)
+    engine_lists = b"def st_lifecycle(" in src
+    real_markers, marker_info, lifecycle, premig = real_lifecycle(vol, svol, evol,
+                                                                  listing=not engine_lists)
+    engine_ns = {}
+
+    def engine_fn(name):
+        # The engine sent on stdin, compiled once for this run.
+        if not engine_ns:
+            engine_ns["__name__"] = "lc_fake_facts"
+            exec(compile(src, "<sigrift-engine>", "exec"), engine_ns)
+        return engine_ns[name]
+    if engine_lists:
+        # The lifecycle entries as the engine sent on stdin lists them (its
+        # checks of what edge_data holds), on the real volume directories.
+        lifecycle = engine_fn("st_lifecycle")([(k, vol_dir(x)) for k, x in (
+            ("bridge_data", vol), ("bridge_secrets", svol), ("edge_data", evol))
+            if x and os.path.isdir(vol_dir(x))])
     markers = [m for m in ("bridge_data", "bridge_secrets") if m in (
         data.get("restore_markers") or (["bridge_data"] if data.get("restore_marker") else []))
         or m in real_markers]
@@ -934,11 +960,9 @@ def engine(image):
             facts["audit_chain"] = {"chain": "unreadable", "head_id": None, "head_tag": None, "at": {}}
         elif dbp and os.path.isfile(dbp):
             import sqlite3
-            ns = {"__name__": "lc_fake_facts"}
-            exec(compile(src, "<sigrift-engine>", "exec"), ns)
             conn = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True)
             try:
-                facts["audit_chain"] = ns["st_audit_chain"](
+                facts["audit_chain"] = engine_fn("st_audit_chain")(
                     conn, [i for i in req.get("audit_at") or () if type(i) is int])
             finally:
                 conn.close()
@@ -1363,6 +1387,17 @@ if cmd == "run":
         engine(image)
         sys.exit(0)
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    if st.get("root_owned") and any(a.startswith("chown -R 1500:1500 /data") for a in args):
+        # fix_volume_ownership's helper (root in a container) gives the
+        # volume at /data to uid 1500. root_owned (FakeDockerHost.root_owned)
+        # are volumes whose root uid 1500 cannot write: writable again.
+        for m in mounts:
+            vol, _, mnt = m.partition(":")
+            if mnt.split(":")[0] == "/data" and vol in st["root_owned"]:
+                os.chmod(vol_dir(vol), 0o755)
+                st["root_owned"].remove(vol)
+                save(st)
+        sys.exit(0)
     tls = [m for m in mounts if m.split(":")[1:2] == ["/tls"]]
     if tls and "cat" in args and args[-1].startswith("/tls/"):
         # The helper (root in a container) reads a file this user cannot.
@@ -1718,6 +1753,24 @@ class FakeDockerHost:
         """The real directory of volume NAME (the state engine works on it)."""
         return self.dir / "volumes" / name
 
+    def add_volume(self, project, volume) -> Path:
+        """Compose volume VOLUME of PROJECT (e.g. a checkout's edge_data)."""
+        self.load()
+        self.state["volumes"].append({"name": f"{project}_{volume}", "project": project,
+                                      "volume": volume})
+        self.save()
+        path = self.volume(f"{project}_{volume}")
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def root_owned(self, name) -> None:
+        """Volume NAME's root as uid 1500 sees one owned by root (mode 755):
+        not writable until fix_volume_ownership's helper chowns it."""
+        self.volume(name).chmod(0o555)
+        self.load()
+        self.state.setdefault("root_owned", []).append(name)
+        self.save()
+
     def build_images(self, project, services, env=None):
         """`docker compose -p PROJECT build SERVICES` on this host (in a
         store mode: images from the fake git's HEAD, as fake_build makes
@@ -1824,6 +1877,44 @@ def unpacked_release(tmp_path: Path, version="v0.2.0", name=None) -> Path:
     (d / "THIRD-PARTY-NOTICES.txt").write_text("notices\n")
     (d / "README-INSTALL.txt").write_text("readme\n")
     return d
+
+
+# A checkout's selected scanners (.sigrift-scanners.yml) sit behind a
+# compose profile that no plain `up` activates: quickstart starts them with
+# scripts/scanner_setup.py, here a stand-in that logs its arguments to
+# TMP/scanner-calls (plan answers "no scanners") and whose start fails
+# with status 3 while TMP/scanner-fail exists.
+SCANNER_STARTED = "==> Selected scanner processes started (stand-in)"
+SCANNER_STUB = """import pathlib, sys
+here = pathlib.Path(%r)
+with open(here / "scanner-calls", "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1:2] == ["plan"]:
+    print("{}")
+if sys.argv[1:2] == ["start"]:
+    if (here / "scanner-fail").exists():
+        print("Error: the stand-in scanner start failed", file=sys.stderr)
+        sys.exit(3)
+    print(%r)
+"""
+
+
+def scanner_stub(d: Path, tmp: Path, fail=False) -> Path:
+    """The stand-in in checkout D (its start fails when FAIL); the log's path."""
+    (d / ".sigrift-scanners.yml").write_text("services: {}\n")
+    (d / "scripts" / "scanner_setup.py").write_text(SCANNER_STUB % (str(tmp), SCANNER_STARTED))
+    flag = tmp / "scanner-fail"
+    if fail:
+        flag.write_text("")
+    elif flag.exists():
+        flag.unlink()
+    return tmp / "scanner-calls"
+
+
+def scanner_starts(log: Path) -> list:
+    """The stand-in's start calls so far, with their arguments."""
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [x for x in lines if x.split(" ", 1)[0] == "start"]
 
 
 def source_checkout(tmp_path: Path, name="SigRift", env=None) -> Path:

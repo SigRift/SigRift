@@ -850,6 +850,40 @@ def test_the_upgrades_verify_calls_the_chain_valid_only_when_every_entry_verifie
     assert line in out.getvalue(), out.getvalue()
 
 
+@pytest.mark.parametrize("rf,rc,line", [
+    ({"streams_missing": 0, "fences_missing": 0, "fences_newer": 2}, 0,
+     "RF fences kept (2 by a newer generation of the same hour)"),
+    ({"streams_missing": 0, "fences_missing": 0, "fences_newer": 0}, 0, "RF fences kept\n"),
+    ({"streams_missing": 0, "fences_missing": 1, "fences_newer": 3}, 1,
+     "0 RF summary stream rows and 1 generation fences of the restore point are missing"),
+])
+def test_the_upgrades_verify_counts_fences_a_newer_generation_kept(tmp_path, monkeypatch, rf,
+                                                                    rc, line):
+    """F1: a fence the same hour's newer generation replaced is kept, and
+    the verify line says how many; a missing one still fails the check."""
+    lc = load_lifecycle_tool()
+    d = tmp_path / "inst"
+    (d / ".sigrift").mkdir(parents=True)
+    (d / ".sigrift" / "journal.json").write_text(json.dumps(
+        {"format": 1, "id": JID, "op": "upgrade", "state": "running",
+         "pre": {"audit_ok": True, "audit_head_id": 3, "audit_rows": 3, "totp_fernet": 0}}))
+    facts = {"ok": True, "db": {"present": True, "schema": 56},
+             "counts": {"users": 1, "totp_fernet": 0, "audit_rows": 4, "audit_head_id": 4},
+             "candidates": {"env": {"mfa": "n/a", "audit": {
+                 "result": "ok", "source": "env-key", "checked": 4, "mismatches": 0}}}}
+    monkeypatch.setenv("LC_FACTS_JSON", json.dumps(facts))
+    rf_file = tmp_path / "rf.json"
+    rf_file.write_text(json.dumps(dict(rf, ok=True, op="rf-check")))
+    out = io.StringIO()
+    code = 0
+    with redirect_stdout(out):
+        try:
+            lc.main(["verify-upgrade", str(d), "--target-schema", "56", "--rf-file", str(rf_file)])
+        except SystemExit as e:
+            code = e.code or 0
+    assert (code != 0) == bool(rc) and line in out.getvalue(), out.getvalue()
+
+
 def test_the_repairable_keys_are_lc_tools_data_bound_keys_and_the_master_key():
     """REPAIRABLE_KEYS (state tool) must name every key lc_tool's env plan
     can repair (DATA_BOUND, and the master key the audit chain falls back

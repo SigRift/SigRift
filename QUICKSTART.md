@@ -377,6 +377,14 @@ At a commit of v0.2.0 or later, `scripts/quickstart.sh --rollback` works
 too; the copy in the state directory always does. Without an ID it goes
 to the point `--list-snapshots` marks as the default `--rollback` target.
 
+Once the gateway is healthy again, the rollback also starts the scanners
+you selected (`.sigrift-scanners.yml`), as an `--abort` does when it starts
+the stack again; a scanner that does not start is a `WARNING` that names
+the command to run, and the rollback still finishes. The copy that
+v0.2.0-rc1 kept in the state directory leaves them stopped: after a
+rollback with it, run `python3 scripts/scanner_setup.py start --recreate`
+in the checkout.
+
 **From v0.1.0.** v0.1.0 records no commit. The first `scripts/quickstart.sh`
 of v0.2.0 or later in that checkout looks it up in git's reflog (normally
 the commit before your last checkout or pull): a commit whose source files

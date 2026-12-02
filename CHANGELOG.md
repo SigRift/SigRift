@@ -251,6 +251,45 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   deauthentication frames observed" whenever its count was 0, which was
   always the case in summary mode. It now says "No deauthentication or
   disassociation frames counted".
+- **The RF scanner's `edge_data` volume in a source checkout was owned by
+  root.** The edge image had no `/app/data`, so Docker created the volume
+  owned by root, and the scanner, which runs as uid 1500, could not write
+  to it: with `MLRF_SUMMARIZE=1` it exited at start ("Cannot open durable
+  RF summary journal") and kept restarting, and with `MLRF_ANOMALY=1` it
+  never saved its learned baselines. The rollback, move and import of a
+  checkout with the RF scanner, which write there as uid 1500 too, would
+  have failed. The edge image now has `/app/data` owned by uid 1500, and
+  `scripts/quickstart.sh` gives an existing `edge_data` to uid 1500 as it
+  already did for the bridge's volumes; rollback, move and import do the
+  same before they write there.
+- **A source install's rollback left the selected scanners stopped
+  (v0.2.0-rc1).** After `--rollback --confirm`, and after an `--abort` that
+  started the stack again, the scanners selected in `.sigrift-scanners.yml`
+  stayed stopped: they sit behind a Compose profile that the installer's
+  own start does not activate. These operations now start them once the
+  gateway is healthy (`scanner_setup.py start --recreate` after a
+  rollback, the new `start --no-recreate` after an `--abort`, which starts
+  the containers as they were); a scanner that does not start is a
+  warning that names the command, and the operation still succeeds. After
+  a rollback with the copy of `quickstart.sh` that v0.2.0-rc1 kept, run
+  `python3 scripts/scanner_setup.py start --recreate` in the checkout.
+- **On macOS, `--dashboard-only` and the lifecycle commands stopped with
+  "unbound variable" (v0.2.0-rc1).** macOS's `/bin/bash` 3.2 treats the
+  expansion of an empty array as an unset variable under `set -u`:
+  `scripts/quickstart.sh --dashboard-only` stopped at its build, and an
+  upgrade, `--resume`, `--rollback`, a release re-run and the check after
+  an upgrade that took no restore point stopped too. These expansions now
+  give the same words on every bash version, and a test keeps new ones
+  out. Reported and fixed by courier6 (#12, #13).
+- **An `--import --replace` recorded the copies it kept as 0 B
+  (v0.2.0-rc1).** The next upgrade's plan then said "(0 B)"; it now
+  records their size. In a source checkout, `--status`, `--list-snapshots`
+  and `--rollback --finish` count the copy that a rollback or an import
+  keeps in `edge_data` along with the bridge's two. What they read in
+  `edge_data`, which the RF scanner writes, is checked: only a real
+  directory with a rollback or import id is listed, a phase file is read
+  only when small and regular, a deep tree is sized without recursion,
+  and nothing read from the volumes reaches the terminal unescaped.
 
 ### Security
 - **GHSA-cw6m-jh4x-mh3g: a viewer could read the whole audit log.**
@@ -278,7 +317,8 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   name is not masked. A webhook created without a name used to be named
   after its full address, which then reached the audit log, the delivery
   log and the bridge log; it is now named after the masked form, and the
-  bridge log's delivery warnings write the masked form too. Entries
+  bridge log's delivery warnings, the "delivery backlog full" one
+  included, write the masked form too. Entries
   written before this release are not rewritten (the audit chain signs
   them) and still hold full addresses, readable by admins in the audit
   log, its exports and backups. If an account you do not trust had the

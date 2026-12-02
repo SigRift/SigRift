@@ -2411,7 +2411,10 @@ def stale_scanners(command, chosen):
     ]
 
 
-def start(root, *, recreate=False):
+def start(root, *, recreate=False, keep=False):
+    """keep (--no-recreate): the selected scanners' containers start as they
+    were, as the rest of the stack does after an installer --abort (its
+    images may be newer builds that the containers do not run yet)."""
     selection = check(root)
     if not selection:
         return
@@ -2419,8 +2422,8 @@ def start(root, *, recreate=False):
     chosen = services(selection)
     # Core services already built the shared edge image; this does not build,
     # pull, alter host drivers, or recreate gateway/bridge dependencies.
-    options = ["--force-recreate"] if recreate else []
-    stale = [] if recreate else stale_scanners(command, chosen)
+    options = ["--force-recreate"] if recreate else ["--no-recreate"] if keep else []
+    stale = [] if recreate or keep else stale_scanners(command, chosen)
     if stale:
         print(
             "==> Recreating " + ", ".join(stale) + " so it sees the host's current "
@@ -2479,7 +2482,9 @@ def main():
     parser.add_argument("--scanners")
     parser.add_argument("--wifi-interface")
     parser.add_argument("--usb")
-    parser.add_argument("--recreate", action="store_true")
+    recreate = parser.add_mutually_exclusive_group()
+    recreate.add_argument("--recreate", action="store_true")
+    recreate.add_argument("--no-recreate", action="store_true")
     parser.add_argument("--honor-profiles", action="store_true")
     parser.add_argument("--print-udev-rule", action="store_true")
     parser.add_argument("--print", dest="print_only", action="store_true")
@@ -2552,7 +2557,7 @@ def main():
         elif args.action == "check":
             check(root)
         else:
-            start(root, recreate=args.recreate)
+            start(root, recreate=args.recreate, keep=args.no_recreate)
     except (SetupError, OSError, ValueError, KeyError, TypeError) as exc:
         if isinstance(exc, SetupError):
             print("Error: " + str(exc), file=sys.stderr)
