@@ -187,6 +187,54 @@ def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, m
     assert sorted(chowned) == [("ca.pem", 1500, 1500), ("certs", 1500, 1500)]
 
 
+def test_a_rollback_swaps_the_pki_part_in_and_out_and_finishes_it(v, ns, monkeypatch):
+    """phase2-spec 8.3: a source point that holds the pki part is staged
+    with the rest, so the rollback's swap, its undo (unswap), a late
+    refusal's discard-staging and --finish act on /opt/sigrift/pki too."""
+    pki = v.tmp / "pki"
+    (pki / "certs").mkdir(parents=True)
+    (pki / "certs" / "client.pem").write_text("restore point copy\n")
+    rc, r, fr = v.call("snapshot-volume", volume="opt-sigrift-pki", pki_dir=str(pki), excludes=[])
+    assert rc == 0, r
+    arch = b"".join(p for k, p in fr if k == b"D")
+    mem = b"".join(p for k, p in fr if k == b"M").replace(
+        ('"o":"%d:%d"' % (os.getuid(), os.getgid())).encode(), b'"o":"1500:1500"')
+    monkeypatch.setitem(ns, "CHOWN", lambda *a, **kw: None)
+    (pki / "certs" / "client.pem").write_text("issued after the point\n")
+
+    def stage():
+        rc, e, _ = v.call("stage", section(mem) + section(arch), volume="opt-sigrift-pki",
+                          pki_dir=str(pki), rb_id=RB, restore_point="x",
+                          members_file_sha256=hashlib.sha256(mem).hexdigest(),
+                          archive_sha256=r["archive_sha256"], archive_bytes=r["archive_bytes"],
+                          keep_back=[], excludes=[], reserve_bytes=0)
+        assert rc == 0, e
+
+    def op(name, **kw):
+        rc, e, _ = v.call(name, volume="opt-sigrift-pki", pki_dir=str(pki), rb_id=RB,
+                          keep_back=[], **kw)
+        assert rc == 0, e
+        return e
+
+    def live():
+        return (pki / "certs" / "client.pem").read_text()
+
+    stage()
+    op("discard-staging")
+    assert sorted(p.name for p in pki.iterdir()) == ["certs"]
+    stage()
+    assert op("swap")["phase"] == "done" and live() == "restore point copy\n"
+    assert (pki / (".sigrift-replaced-" + RB) / "certs" / "client.pem").read_text() == \
+        "issued after the point\n"
+    op("unswap")
+    assert live() == "issued after the point\n" and sorted(p.name for p in pki.iterdir()) == ["certs"]
+    stage()
+    op("swap")
+    rc, e, _ = v.call("finish", volume="opt-sigrift-pki", pki_dir=str(pki), ids=[RB])
+    assert rc == 0 and e["removed"] == [RB], e
+    assert live() == "restore point copy\n" and sorted(p.name for p in pki.iterdir()) == ["certs"]
+
+
 # ── the state tool on the fake host ─────────────────────────────────────
 
 

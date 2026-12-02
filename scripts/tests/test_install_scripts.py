@@ -1315,6 +1315,77 @@ def test_each_lifecycle_op_gives_edge_data_to_uid_1500_before_writing_it(path, s
     assert earlier or (at >= 0 and engine and at < engine.start()), (steps, first)
 
 
+def rb_helpers(tmp_path, path, stubs=""):
+    lib = tmp_path / "rb.sh"
+    lib.write_text(stubs + "".join(function_text(path, f) for f in (
+        "lc_rb_parts", "lc_rb_vols", "lc_rb_also", "lc_finish_vols")))
+    return lib
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("extra,all_parts,marked", [
+    ((), None, ""),
+    (("edge_data",), {"edge_data"}, "--volumes edge_data"),
+    (("opt-sigrift-pki",), {"opt-sigrift-pki"}, ""),
+    (("edge_data", "opt-sigrift-pki"), {"edge_data", "opt-sigrift-pki"}, "--volumes edge_data"),
+    (None, None, ""),
+])
+def test_the_rb_steps_act_on_every_part_the_restore_point_holds(tmp_path, path, extra,
+                                                                 all_parts, marked):
+    """phase2-spec 8.3: rb-stage stages every part of the point, so the
+    swap, its undo and the discards act on edge_data and the pki part too
+    (all); mark and unmark on edge_data, the one other part with a marker
+    (extra). A release point (or an unreadable manifest) gets nothing."""
+    from lifecycle_fakes import load_state_tool
+    manifest = tmp_path / "manifest.json"
+    if extra is not None:
+        manifest.write_text(json.dumps({"volumes": [
+            {"name": n} for n in ("bridge_secrets", "bridge_data") + extra]}))
+    lib = rb_helpers(tmp_path, path, 'lc_rb_manifest_path() { printf %s "$MANIFEST"; }\n')
+    env = {"PATH": os.environ["PATH"], "MANIFEST": str(manifest)}
+    r = bash(f'source "{lib}"; lc_rb_vols all; echo; lc_rb_vols extra; echo; '
+             f'lc_rb_also "$(lc_rb_vols all)"', env=env)
+    assert r.returncode == 0, r.stderr
+    got_all, got_extra, also = r.stdout.split("\n")[:3]
+    assert got_extra == marked
+    if all_parts is None:
+        assert got_all == "" and also == ""
+        return
+    parts = load_state_tool().parts_arg({"volumes": got_all.split("--volumes ", 1)[1]})
+    assert set(parts) == {"bridge_secrets", "bridge_data"} | all_parts
+    assert ("edge_data" in also) == ("edge_data" in all_parts)
+    assert ("/opt/sigrift/pki" in also) == ("opt-sigrift-pki" in all_parts)
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("edge,pki,want", [
+    (False, False, None),
+    (True, False, {"edge_data"}),
+    (False, True, {"opt-sigrift-pki"}),
+    (True, True, {"edge_data", "opt-sigrift-pki"}),
+])
+def test_finish_removes_the_replaced_copy_from_every_part_the_project_uses(tmp_path, path,
+                                                                           edge, pki, want):
+    """--rollback --finish and the next upgrade's finish: edge_data when the
+    project has it, the pki part only when it uses the PKI overlay (a
+    missing /opt/sigrift/pki would be made as root by the mount)."""
+    from lifecycle_fakes import load_state_tool
+    stubs = ('lc_mv_has_volume() { [ "$2" = edge_data ] && [ "$EDGE" = 1 ]; }\n'
+             'lc_st() { [ "$1" = pki-detect ]; }\n'
+             'lc_st_get() { [ "$1" = pki ] && echo "$PKI"; }\n'
+             'LC_PROJECT=proj\n')
+    lib = rb_helpers(tmp_path, path, stubs)
+    r = bash(f'source "{lib}"; lc_finish_vols',
+             env={"PATH": os.environ["PATH"], "EDGE": "1" if edge else "0",
+                  "PKI": "1" if pki else "0"})
+    assert r.returncode == 0, r.stderr
+    if want is None:
+        assert r.stdout == ""
+        return
+    parts = load_state_tool().parts_arg({"volumes": r.stdout.split("--volumes ", 1)[1]})
+    assert set(parts) == {"bridge_secrets", "bridge_data"} | want
+
+
 IMPORT_UNDO_STUBS = """
 lc_mv_edge_staged() { [ "$EDGE" = 1 ]; }
 lc_st() { printf '%s\\n' "$*" >> "$LOG"; return 0; }

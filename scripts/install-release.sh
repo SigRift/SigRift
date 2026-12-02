@@ -21121,10 +21121,12 @@ lc_rb_rp() {
 # volumes hold this rollback's replaced copy in phase done (the swap's
 # own reply, journaled; an undo rewrites it).
 lc_rb_swapped() {
-    local edge
+    local edge pki
     edge=$(lc_jget swap_phases.edge_data)
+    pki=$(lc_jget swap_phases.opt-sigrift-pki)
     if [ "$(lc_jget swap_phases.bridge_data)" != "done" ] || [ "$(lc_jget swap_phases.bridge_secrets)" != "done" ] \
-            || { [ -n "$edge" ] && [ "$edge" != "done" ]; } || [ "$(lc_jget state)" = aborting ]; then
+            || { [ -n "$edge" ] && [ "$edge" != "done" ]; } || { [ -n "$pki" ] && [ "$pki" != "done" ]; } \
+            || [ "$(lc_jget state)" = aborting ]; then
         lc_refuse "$(lc_here_cmd --status)" "the swap of this rollback is not complete (an abort may have undone it)."
     fi
 }
@@ -21268,42 +21270,68 @@ lc_rb_manifest_path() {
     printf '%s/%s/manifest.json' "$root" "$(lc_rb_rp)"
 }
 
-# lc_rb_edge — the restore point holds edge_data (a source install's
-# point). rb-stage stages every part of the point, so every rb step and
-# the undo act on edge_data too (phase2-spec 8.3): the in-stack node's
-# summary journal comes back with the restored bridge rows, as the RF
-# guard's --exempt-nodes counts on. The point's manifest decides, as it
-# does for the staging.
-lc_rb_edge() {
+# lc_rb_parts — the parts the restore point holds beside the two data
+# volumes, one per line: edge_data (a source install's point) and
+# opt-sigrift-pki (the PKI overlay's /opt/sigrift/pki). rb-stage stages
+# every part of the point, so every rb step and the undo act on them too
+# (phase2-spec 8.3): the in-stack node's summary journal comes back with
+# the restored bridge rows, as the RF guard's --exempt-nodes counts on, and
+# the scanners' client certificate with the CA that issued it. The point's
+# manifest decides, as it does for the staging.
+lc_rb_parts() {
     python3 -I -c 'import json, sys
 try:
     with open(sys.argv[1]) as f:
         m = json.load(f)
 except (OSError, ValueError):
-    sys.exit(1)
+    sys.exit(0)
 vols = m.get("volumes") if isinstance(m, dict) else None
-sys.exit(0 if any(isinstance(v, dict) and v.get("name") == "edge_data"
-                  for v in vols or []) else 1)' "$(lc_rb_manifest_path)"
+names = set(v.get("name") for v in vols or [] if isinstance(v, dict))
+for p in ("edge_data", "opt-sigrift-pki"):
+    if p in names:
+        print(p)' "$(lc_rb_manifest_path)"
 }
 
-# lc_rb_vols all|extra — an rb step's --volumes when the point holds
-# edge_data: all (swap, unswap, discard-staging: every part in write
-# order) or extra (mark, unmark: the part beside the two data volumes).
-# Nothing for a point without it (a release install's).
+# lc_rb_vols all|extra — an rb step's --volumes when the point holds more
+# than the two data volumes: all (swap, unswap, discard-staging: every
+# part) or extra (mark, unmark: edge_data, the one other part with a
+# marker). Nothing for a point without them (a release install's).
 lc_rb_vols() {
-    lc_rb_edge || return 0
+    local parts list="bridge_secrets,bridge_data"
+    parts=$(lc_rb_parts)
     case "$1" in
-        all) printf -- '--volumes bridge_secrets,edge_data,bridge_data' ;;
-        extra) printf -- '--volumes edge_data' ;;
+        all)
+            [ -n "$parts" ] || return 0
+            ! grep -qx edge_data <<<"$parts" || list+=",edge_data"
+            ! grep -qx opt-sigrift-pki <<<"$parts" || list+=",pki"
+            printf -- '--volumes %s' "$list" ;;
+        extra)
+            ! grep -qx edge_data <<<"$parts" || printf -- '--volumes edge_data' ;;
     esac
 }
 
+# lc_rb_also VOLS — the parts beside the two data volumes that VOLS (an
+# lc_rb_vols all) names, for a progress line: " and edge_data", ...
+lc_rb_also() {
+    local out=""
+    [[ "$1" != *edge_data* ]] || out+=" and edge_data"
+    [[ "$1" != *pki* ]] || out+=" and /opt/sigrift/pki"
+    printf '%s' "$out"
+}
+
 # lc_finish_vols — finish's --volumes: edge_data too when the project has
-# it (a source install's rollback keeps its replaced copy there as well).
+# it, and the pki part when the project uses the PKI overlay (a source
+# install's rollback keeps its replaced copy there as well). Never the pki
+# part otherwise: a missing /opt/sigrift/pki would be made as root.
 lc_finish_vols() {
+    local list="bridge_secrets,bridge_data" more=0
     if lc_mv_has_volume "$LC_PROJECT" edge_data; then
-        printf -- '--volumes bridge_secrets,edge_data,bridge_data'
+        list+=",edge_data" more=1
     fi
+    if lc_st pki-detect --project "$LC_PROJECT" >/dev/null 2>&1 && [ "$(lc_st_get pki)" = 1 ]; then
+        list+=",pki" more=1
+    fi
+    [ "$more" = 0 ] || printf -- '--volumes %s' "$list"
 }
 
 lc_step_rb_carry() {
@@ -21365,7 +21393,8 @@ lc_step_rb_swap() {
         exit "$LC_EXIT_FAILED"
     fi
     phases="\"bridge_data\": \"$(lc_st_get bridge_data.phase)\", \"bridge_secrets\": \"$(lc_st_get bridge_secrets.phase)\""
-    [ -z "$vols" ] || phases+=", \"edge_data\": \"$(lc_st_get edge_data.phase)\""
+    [[ "$vols" != *edge_data* ]] || phases+=", \"edge_data\": \"$(lc_st_get edge_data.phase)\""
+    [[ "$vols" != *pki* ]] || phases+=", \"opt-sigrift-pki\": \"$(lc_st_get opt-sigrift-pki.phase)\""
     lc_jset_json swap_phases "{${phases}}"
     lc_rb_cache_facts
     lc_rb_swapped
@@ -21595,9 +21624,11 @@ lc_step_ab_mark() {
 }
 
 lc_step_ab_unswap() {
-    local rc=0 vols gone='{"bridge_data": "gone", "bridge_secrets": "gone"}'
+    local rc=0 vols gone='"bridge_data": "gone", "bridge_secrets": "gone"'
     vols=$(lc_rb_vols all)
-    [ -z "$vols" ] || gone='{"bridge_data": "gone", "bridge_secrets": "gone", "edge_data": "gone"}'
+    [[ "$vols" != *edge_data* ]] || gone+=', "edge_data": "gone"'
+    [[ "$vols" != *pki* ]] || gone+=', "opt-sigrift-pki": "gone"'
+    gone="{${gone}}"
     lc_rb_has_replaced || rc=$?
     if [ "$rc" -eq 2 ]; then
         echo "Error: the volumes could not be read (a facts run in $(lc_rb_engine) failed), so the undo cannot tell whether the swap began; nothing was moved." >&2
@@ -21609,7 +21640,7 @@ lc_step_ab_unswap() {
         lc_st_step unswap --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
             --rp "$(lc_rb_rp)" $vols >/dev/null || exit "$LC_EXIT_FAILED"
         lc_jset_json swap_phases "$gone"
-        lc_op_progress "the data before the rollback is back in place in both volumes${vols:+ and edge_data}"
+        lc_op_progress "the data before the rollback is back in place in both volumes$(lc_rb_also "$vols")"
     else
         # shellcheck disable=SC2086
         lc_st_step discard-staging --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" \
