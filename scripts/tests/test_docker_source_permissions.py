@@ -1,6 +1,8 @@
 """Public image source is readable without making runtime secrets public."""
 
 from pathlib import Path
+import posixpath
+import re
 import shlex
 import stat
 import subprocess
@@ -89,3 +91,60 @@ def test_public_legal_notices_have_explicit_readable_copy_permissions(image):
             "COPY --chmod=0644 licenses/gateway/THIRD-PARTY-NOTICES.txt "
             "/app/THIRD-PARTY-NOTICES.txt"
         ) in dockerfile
+
+
+def runtime_stage(dockerfile: str) -> list[str]:
+    """The last stage's instructions, continuation lines joined."""
+    lines = [
+        line.strip()
+        for line in re.sub(r"\\\n", " ", dockerfile).splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    start = max(i for i, line in enumerate(lines) if line.startswith("FROM "))
+    return lines[start:]
+
+
+def appuser_directories(dockerfile: str) -> set[str]:
+    """Directories the last stage makes (mkdir -p) and gives to appuser
+    (chown -R appuser:appuser) before USER appuser, as absolute paths."""
+    workdir, made, owned = "/", set(), set()
+    for line in runtime_stage(dockerfile):
+        word, _, rest = line.partition(" ")
+        if word == "WORKDIR":
+            workdir = posixpath.join(workdir, rest.strip())
+        elif word == "USER" and rest.strip() == "appuser":
+            break
+        elif word == "RUN":
+            for command in rest.split("&&"):
+                argv = shlex.split(command)
+                paths = {posixpath.normpath(posixpath.join(workdir, a)) for a in argv[2:]}
+                if argv[:2] == ["mkdir", "-p"]:
+                    made |= paths
+                elif argv[:3] == ["chown", "-R", "appuser:appuser"]:
+                    owned |= {posixpath.normpath(posixpath.join(workdir, a)) for a in argv[3:]}
+    return {d for d in made if any(d == o or d.startswith(o + "/") for o in owned)}
+
+
+def test_every_named_volume_mounts_on_an_appuser_directory_of_its_image():
+    """Docker gives a new named volume the owner of the image's directory at
+    its mount point, and root's when the image has none. Every service runs
+    as uid 1500 (appuser), as does the installers' lifecycle engine, which
+    writes into each volume's root: the edge image once lacked /app/data, so
+    a source install's edge_data came up owned by root."""
+    yaml = pytest.importorskip("yaml")
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    named = set(compose.get("volumes") or {})
+    checked = []
+    for service, spec in compose["services"].items():
+        build = spec.get("build")
+        if not isinstance(build, dict):
+            continue
+        directories = appuser_directories((ROOT / build["dockerfile"]).read_text())
+        for mount in spec.get("volumes") or []:
+            volume, _, target = str(mount).partition(":")
+            if volume not in named:
+                continue
+            assert target.split(":")[0] in directories, (service, mount, build["dockerfile"])
+            checked.append(mount)
+    assert {"bridge_data:/app/data", "bridge_secrets:/app/secrets",
+            "edge_data:/app/data"} <= set(checked), checked

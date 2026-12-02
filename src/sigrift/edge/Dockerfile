@@ -77,11 +77,14 @@ COPY --chmod=0644 LICENSE NOTICE /app/
 
 # Pin uid/gid 1500 — matches bridge + gateway so any shared volume
 # semantics stay consistent across the stack. Pre-create the writable
-# log dir for rf_scan (MLRF_LOG_DIR points here in compose).
+# log dir for rf_scan (MLRF_LOG_DIR points here in compose) and its data
+# dir (MLRF_DATA_DIR, the edge_data volume in compose): Docker gives a new
+# volume the owner of the image's directory, so rf_scan and the
+# installers' lifecycle engine (both uid 1500) can write the volume.
 RUN groupadd -r -g 1500 appuser \
     && useradd -r -u 1500 -g appuser -s /bin/false appuser \
-    && mkdir -p /app/logs \
-    && chown -R appuser:appuser /app/logs
+    && mkdir -p /app/logs /app/data \
+    && chown -R appuser:appuser /app/logs /app/data
 
 USER appuser
 

@@ -1069,22 +1069,38 @@ print(str(env.get("BRIDGE_ENV", "")).strip().lower())
 # >>> shared: volumes (keep byte-identical in scripts/quickstart.sh and
 #     scripts/install-release.sh; scripts/tests/test_install_scripts.py checks)
 #
-# fix_volume_ownership — the bridge and gateway run as uid/gid 1500. On a
-# fresh install compose creates their volumes with that owner (copied from
-# the images); a volume from older images may carry another uid.
-# bridge_secrets (the CA private key) is also kept 0700. Only this
-# project's volumes are touched — compose labels the volumes it creates.
-# Idempotent; a failure is ignored (the containers then report it).
+# fix_volume_ownership [PROJECT [VOLUME...]] — the bridge, the gateway, a
+# source install's RF scanner (edge_data, its MLRF_DATA_DIR) and the
+# lifecycle engine, which writes into the root of every data volume, run
+# as uid/gid 1500. On a fresh install compose creates the volumes with
+# that owner (copied from the images); a volume from older images may
+# carry another uid, and edge_data came up root-owned while the edge image
+# had no /app/data. bridge_secrets (the CA private key) is also kept 0700.
+# Only this project's volumes are touched — compose labels the volumes it
+# creates. PROJECT is the project a lifecycle step acts on (without it,
+# the folder's `docker compose config` names it); VOLUMEs limit the fix to
+# those (default: bridge_data bridge_secrets edge_data). edge_data is found
+# by its labels only: a release install has none, and a name could be
+# another install's. Idempotent; a failure is ignored (the containers then
+# report it).
 fix_volume_ownership() {
-    local project vol name fix
-    project=$(docker compose config --format json 2>/dev/null \
-        | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("name", ""))' 2>/dev/null) \
-        || project=""
-    for vol in bridge_data bridge_secrets; do
+    local project="${1:-}" vols="bridge_data bridge_secrets edge_data" vol name fix
+    if [ "$#" -gt 1 ]; then
+        shift
+        vols="$*"
+    fi
+    if [ -z "$project" ]; then
+        project=$(docker compose config --format json 2>/dev/null \
+            | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("name", ""))' 2>/dev/null) \
+            || project=""
+    fi
+    for vol in $vols; do
         if [ -n "$project" ]; then
             name=$(docker volume ls -q \
                 --filter "label=com.docker.compose.project=${project}" \
                 --filter "label=com.docker.compose.volume=${vol}" | head -1)
+        elif [ "$vol" = edge_data ]; then
+            continue
         else
             name=$(docker volume ls --format '{{.Name}}' | grep -E "_${vol}\$" | head -1) || name=""
         fi
@@ -21068,6 +21084,9 @@ lc_rb_swapped() {
 lc_step_rb_stage() {
     local rc=0 reserve
     lc_st lc-clean --project "$LC_PROJECT" --dir . >/dev/null || true
+    # The engine (uid 1500) stages into the root of each volume: a source
+    # install's edge_data from an older edge image is root-owned.
+    fix_volume_ownership "$LC_PROJECT" edge_data
     reserve=$(lc_jget reserve)
     if [ "${reserve:-0}" = 0 ]; then
         # A journal without the plan's reserve: the space plan's, now.
@@ -24190,6 +24209,10 @@ print(json.dumps(out))' "$envb")"
 lc_step_im_stage() {
     local jdir rc=0 args backend cur="" err
     jdir=$(lc_mv_jdir)
+    # ar-stage (and im-mark) write into the root of edge_data as uid 1500:
+    # one im-volumes just made (docker volume create), or one from an older
+    # edge image, is root-owned. A release target has none.
+    fix_volume_ownership "$LC_PROJECT" edge_data
     if [ -f "${jdir}/staged.json" ] && [ -f "${jdir}/payload/manifest.json" ]; then
         # Resumed after ar-stage finished (its key is gone): the env-import.
         LC_ST_JSON=$(cat -- "${jdir}/staged.json")

@@ -1109,8 +1109,12 @@ The edge scanner only persists learned anomaly baselines when
 from zero on every restart.
 
 - **Docker compose:** the stock `docker-compose.yml` already sets
-  `MLRF_DATA_DIR=/app/data` on the `edge` service, backed by the
-  `edge_data` volume. If you copied an older compose file, add both.
+  `MLRF_DATA_DIR=/app/data` on the `scan` service (the RF scanner),
+  backed by the `edge_data` volume. If you copied an older compose file,
+  add both. In a checkout set up before v0.2.0 that volume may be owned
+  by root, which the scanner (uid 1500) cannot write: its log shows
+  `Failed to save baselines` with `Permission denied`. Re-run
+  `scripts/quickstart.sh`; it gives the volume to uid 1500.
 - **systemd installs:** the unit sets
   `MLRF_DATA_DIR=/var/lib/sigrift-edge` and
   `StateDirectory=sigrift-edge` (systemd creates and chowns the

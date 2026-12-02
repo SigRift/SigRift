@@ -1207,6 +1207,114 @@ def test_volume_fix_touches_only_this_projects_volumes(stubs, tmp_path):
     assert "chown -R 1500:1500 /data && chmod 0700 /data" in secrets
 
 
+def volume_fix_stub(stubs, tmp_path, config_rc=0):
+    """A docker that names project proj (or fails `compose config`), has
+    proj's three volumes and another install's, and logs every call."""
+    log = tmp_path / "docker.log"
+    stubs.add_command(
+        "docker",
+        textwrap.dedent(f"""\
+            #!/bin/sh
+            printf '%s\\n' "$*" >> "{log}"
+            case "$*" in
+                "compose config --format json")
+                    [ {config_rc} -eq 0 ] || exit {config_rc}
+                    echo '{{"name": "proj"}}' ;;
+                *"label=com.docker.compose.project=proj"*"volume=bridge_data"*) echo proj_bridge_data ;;
+                *"label=com.docker.compose.project=proj"*"volume=bridge_secrets"*) echo proj_bridge_secrets ;;
+                *"label=com.docker.compose.project=proj"*"volume=edge_data"*) echo proj_edge_data ;;
+                "volume ls --format {{{{.Name}}}}")
+                    printf 'other_bridge_data\\nother_bridge_secrets\\nother_edge_data\\n' ;;
+            esac
+            """),
+    )
+    lib = source_blocks(
+        tmp_path,
+        shared_block(QUICKSTART, "tls-key-perms"),
+        shared_block(QUICKSTART, "volumes"),
+    )
+    return lib, log
+
+
+def test_volume_fix_gives_a_checkouts_edge_data_to_uid_1500(stubs, tmp_path):
+    """The RF scanner (rf_scan's MLRF_DATA_DIR) and the lifecycle engine
+    write edge_data's root as uid 1500; an older edge image left it owned
+    by root."""
+    lib, log = volume_fix_stub(stubs, tmp_path)
+    r = bash(f'source "{lib}"; fix_volume_ownership', env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    runs = [c for c in log.read_text().splitlines() if c.startswith("run ")]
+    assert len(runs) == 3
+    edge = next(c for c in runs if "proj_edge_data:/data" in c)
+    assert "--network none" in edge and "@sha256:" in edge
+    assert edge.endswith("sh -c chown -R 1500:1500 /data")
+
+
+def test_volume_fix_finds_edge_data_by_its_labels_only(stubs, tmp_path):
+    """Without a project (`compose config` failed) the bridge's volumes are
+    still found by name, as before; edge_data is not: a release install has
+    none, and a name match could be another install's."""
+    lib, log = volume_fix_stub(stubs, tmp_path, config_rc=1)
+    r = bash(f'source "{lib}"; fix_volume_ownership', env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    runs = [c for c in log.read_text().splitlines() if c.startswith("run ")]
+    assert sorted(c.split(" -v ")[1].split()[0] for c in runs) == [
+        "other_bridge_data:/data", "other_bridge_secrets:/data"]
+
+
+def test_volume_fix_of_a_lifecycle_step_takes_its_project_and_volumes(stubs, tmp_path):
+    """fix_volume_ownership PROJECT edge_data (rollback's rb-stage, the
+    import's im-stage): that project's edge_data only, without asking the
+    folder's compose file; nothing where there is none (a release install)."""
+    lib, log = volume_fix_stub(stubs, tmp_path, config_rc=1)
+    r = bash(f'source "{lib}"; fix_volume_ownership proj edge_data',
+             env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    calls = log.read_text().splitlines()
+    assert not [c for c in calls if c.startswith("compose")]
+    assert [c for c in calls if c.startswith("volume ls")] == [
+        "volume ls -q --filter label=com.docker.compose.project=proj "
+        "--filter label=com.docker.compose.volume=edge_data"]
+    assert [c.split(" -v ")[1].split()[0] for c in calls if c.startswith("run ")] == [
+        "proj_edge_data:/data"]
+    log.unlink()
+    r = bash(f'source "{lib}"; fix_volume_ownership release-proj edge_data',
+             env={"PATH": stubs.path})
+    assert r.returncode == 0, r.stderr
+    assert not [c for c in log.read_text().splitlines() if not c.startswith("volume ls")]
+
+
+# The steps that write into edge_data's root (staging, markers, the swap).
+EDGE_DATA_WRITERS = ("rb-stage", "rb-mark", "rb-swap", "mv-mark", "im-stage", "im-mark",
+                     "im-swap")
+
+
+def fixes_edge_data_owner(body: str) -> int:
+    """Where BODY gives edge_data to uid 1500 (-1: it does not): a bare
+    fix_volume_ownership (every volume) or one that names edge_data."""
+    m = re.search(r"^\s*fix_volume_ownership(\s*$|\s.*\bedge_data\b)", body, re.M)
+    return m.start() if m else -1
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("steps", ["LC_ROLLBACK_STEPS", "LC_AUTO_ROLLBACK_STEPS",
+                                   "LC_MOVE_STEPS", "LC_IMPORT_STEPS",
+                                   "LC_IMPORT_REPLACE_STEPS"])
+def test_each_lifecycle_op_gives_edge_data_to_uid_1500_before_writing_it(path, steps):
+    """The engine runs as 1500 with no capabilities: before the first step
+    of an operation that writes edge_data, a step (or that step itself,
+    before its engine call) fixes the owner."""
+    text = path.read_text()
+    order = re.search(rf'^{steps}="([^"]+)"', text, re.M).group(1).split()
+    first = next(s for s in order if s in EDGE_DATA_WRITERS)
+    earlier = [s for s in order[:order.index(first)]
+               if fixes_edge_data_owner(function_text(path, "lc_step_" + s.replace("-", "_"))) >= 0]
+    body = function_text(path, "lc_step_" + first.replace("-", "_"))
+    at = fixes_edge_data_owner(body)
+    engine = re.search(r"^\s*(LC_ST_QUIET=1 )?lc_st(_step)? (?!lc-clean)", body, re.M)
+    assert earlier or (at >= 0 and engine and at < engine.start()), (steps, first)
+
+
 # ── install-release.sh: production by default (I1) ───────────────────────
 
 

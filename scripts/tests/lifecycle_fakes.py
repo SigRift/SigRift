@@ -1363,6 +1363,17 @@ if cmd == "run":
         engine(image)
         sys.exit(0)
     mounts = [args[i + 1] for i, a in enumerate(args) if a == "-v"]
+    if st.get("root_owned") and any(a.startswith("chown -R 1500:1500 /data") for a in args):
+        # fix_volume_ownership's helper (root in a container) gives the
+        # volume at /data to uid 1500. root_owned (FakeDockerHost.root_owned)
+        # are volumes whose root uid 1500 cannot write: writable again.
+        for m in mounts:
+            vol, _, mnt = m.partition(":")
+            if mnt.split(":")[0] == "/data" and vol in st["root_owned"]:
+                os.chmod(vol_dir(vol), 0o755)
+                st["root_owned"].remove(vol)
+                save(st)
+        sys.exit(0)
     tls = [m for m in mounts if m.split(":")[1:2] == ["/tls"]]
     if tls and "cat" in args and args[-1].startswith("/tls/"):
         # The helper (root in a container) reads a file this user cannot.
@@ -1717,6 +1728,24 @@ class FakeDockerHost:
     def volume(self, name) -> Path:
         """The real directory of volume NAME (the state engine works on it)."""
         return self.dir / "volumes" / name
+
+    def add_volume(self, project, volume) -> Path:
+        """Compose volume VOLUME of PROJECT (e.g. a checkout's edge_data)."""
+        self.load()
+        self.state["volumes"].append({"name": f"{project}_{volume}", "project": project,
+                                      "volume": volume})
+        self.save()
+        path = self.volume(f"{project}_{volume}")
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def root_owned(self, name) -> None:
+        """Volume NAME's root as uid 1500 sees one owned by root (mode 755):
+        not writable until fix_volume_ownership's helper chowns it."""
+        self.volume(name).chmod(0o555)
+        self.load()
+        self.state.setdefault("root_owned", []).append(name)
+        self.save()
 
     def build_images(self, project, services, env=None):
         """`docker compose -p PROJECT build SERVICES` on this host (in a

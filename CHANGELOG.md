@@ -251,6 +251,17 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   deauthentication frames observed" whenever its count was 0, which was
   always the case in summary mode. It now says "No deauthentication or
   disassociation frames counted".
+- **The RF scanner's `edge_data` volume in a source checkout was owned by
+  root.** The edge image had no `/app/data`, so Docker created the volume
+  owned by root, and the scanner, which runs as uid 1500, could not write
+  to it: with `MLRF_SUMMARIZE=1` it exited at start ("Cannot open durable
+  RF summary journal") and kept restarting, and with `MLRF_ANOMALY=1` it
+  never saved its learned baselines. The rollback, move and import of a
+  checkout with the RF scanner, which write there as uid 1500 too, would
+  have failed. The edge image now has `/app/data` owned by uid 1500, and
+  `scripts/quickstart.sh` gives an existing `edge_data` to uid 1500 as it
+  already did for the bridge's volumes; rollback, move and import do the
+  same before they write there.
 
 ### Security
 - **GHSA-cw6m-jh4x-mh3g: a viewer could read the whole audit log.**

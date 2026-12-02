@@ -223,21 +223,38 @@ def test_state_dir_and_pointer_resolution_with_another_home(tmp_path, monkeypatc
     assert all("Next: cat .sigrift-state" in x for x in refusals)
 
 
+# A checkout's edge_data (the RF scanner's volume). An edge image without
+# /app/data gave a new one to root, whose root rf_scan and the lifecycle
+# engine (uid 1500, no capabilities) cannot write; FakeDockerHost.root_owned
+# models that until fix_volume_ownership's helper chowns it.
+EDGE_CHOWN = "-v sigrift_edge_data:/data"
+
+
+def edge_volume(host):
+    edge = host.add_volume("sigrift", "edge_data")
+    (edge / "journal.db").write_bytes(b"edge")
+    return edge
+
+
+def edge_chowns(host):
+    return [a for a in host.argvs()
+            if a.startswith("run ") and EDGE_CHOWN in a and "chown -R 1500:1500 /data" in a]
+
+
 def test_guarded_upgrade_tags_prev_takes_a_point_and_never_rolls_back(qs, host, tmp_path):
     """14.4 #3, #4, #6, #7, #9, #16: the first guarded run tags
     sigrift-prev-unknown and its point has no commit (its rollback refuses);
     a re-run at the same HEAD takes no point; HEAD B is a guarded upgrade
     with the prev tag of A, edge_data in the point; a failed start exits 4
-    without an automatic rollback; --status exists."""
+    without an automatic rollback; --status exists. A root-owned edge_data
+    gets uid 1500 from the guarded run's prechecks and from a re-run."""
     d, git = qs
-    st = json.loads(host.state_path.read_text())
-    st["volumes"].append({"name": "sigrift_edge_data", "project": "sigrift", "volume": "edge_data"})
-    host.state_path.write_text(json.dumps(st))
-    host.volume("sigrift_edge_data").mkdir(parents=True, exist_ok=True)
-    (host.volume("sigrift_edge_data") / "journal.db").write_bytes(b"edge")
+    edge_volume(host)
+    host.root_owned("sigrift_edge_data")
     r = qrun(d, host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "no commit is recorded for this install yet" in r.stdout
+    assert host.load()["root_owned"] == [] and edge_chowns(host)
     sd = state_dir(tmp_path)
     assert (d / ".sigrift-state").read_text().strip() == str(sd)
     assert stat_mode(sd) == 0o700
@@ -253,9 +270,13 @@ def test_guarded_upgrade_tags_prev_takes_a_point_and_never_rolls_back(qs, host, 
     r = qrun(d, "--rollback", host=host, git=git)
     assert r.returncode == 3 and "does not know the commit its images came from" in r.stderr, \
         r.stdout + r.stderr
-    # The same HEAD and images again: a re-run, no new point.
+    # The same HEAD and images again: a re-run, no new point. Its smoke
+    # fails against the fake; the owner fix comes before `up`.
+    host.root_owned("sigrift_edge_data")
+    host.clear_log()
     r = qrun(d, host=host, git=git)
     assert "Guarded upgrade" not in r.stdout, r.stdout + r.stderr
+    assert host.load()["root_owned"] == [] and edge_chowns(host)
     assert len([p for p in (sd / "snapshots").iterdir() if p.name.endswith("-full")]) == 1
     # HEAD B: a guarded upgrade with A's prev tag; the bridge never gets healthy.
     git.at(COMMIT_B)
@@ -282,8 +303,11 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     """14.4 #10, #11, #5: at B --rollback refuses (M-QS-RB-HEAD), a modified
     tracked compose file refuses (M-QS-RB-DIRTY); at A, clean, the rollback
     re-tags the kept images and starts with --no-build; a failed build
-    changes nothing."""
+    changes nothing. rb-stage writes the point's edge_data into the
+    volume's root: a root-owned one (an older edge image's) gets uid 1500
+    first."""
     d, git = qs
+    edge_volume(host)
     r = qrun(d, host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
     git.at(COMMIT_B)
@@ -302,9 +326,11 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     r = qrun(d, "--rollback", host=host, git=git)
     assert r.returncode == 3 and "differ from commit aaaaaaaaaaaa" in r.stderr, r.stdout + r.stderr
     git.at(COMMIT_A)
+    host.root_owned("sigrift_edge_data")
     host.clear_log()
     r = qrun(d, "--rollback", "--confirm", "aaaaaaaaaaaa", host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
+    assert host.load()["root_owned"] == [] and edge_chowns(host)
     argv = host.argvs()
     assert any(a.startswith("compose up -d --pull never --no-build") for a in argv), argv
     assert any(a.startswith("tag ") for a in argv)
