@@ -5846,7 +5846,9 @@ def cmd_verify_upgrade(argv):
             problems.append("%d RF summary stream rows and %d generation fences of the restore "
                             "point are missing" % (sm, fm))
         else:
-            done.append("RF fences kept")
+            nw = n_of(rf.get("fences_newer"))
+            done.append("RF fences kept" + (" (%d by a newer generation of the same hour)" % nw
+                                            if nw else ""))
     if notes:
         j = journal_load(d) or {}
         j["verify_notes"] = notes
@@ -12510,6 +12512,9 @@ def rf_rows_from_lines(path):
                 rows["streams"].append(obj["s"])
             elif "f" in obj:
                 rows["fences"].append(obj["f"])
+                if "k" in obj and "g" in obj:
+                    # rf-check: a newer generation of the same hour keeps it.
+                    rows.setdefault("fence_generations", {})[obj["f"]] = [obj["k"], obj["g"]]
             elif "h" in obj:
                 rows["summary_hours"][obj["h"]] = obj["v"]
     return rows
@@ -18050,11 +18055,16 @@ def st_audit_chain(conn, at=()):
     return out
 
 
-def st_rf(conn, tables, lines=None, exempt=()):
+def st_rf(conn, tables, lines=None, exempt=(), gens=None):
     """(rf block, rf_rows parts): the RF digest over the three tables.
     EXEMPT: node ids whose rows are left out (phase2-spec 1.2, compare
     --exempt-nodes: the in-stack node of a source install, whose edge_data
-    comes back with the restore point)."""
+    comes back with the restore point). GENS, a list, gets (fence, key,
+    generation) of each generation row, key being the hash of its tenant,
+    node, stream and hour alone: the bridge keeps one row per hour and
+    replaces it in place with a newer generation, which extends the older
+    one (storage/detection_summaries.py), so rf-check can tell a fence a
+    newer generation replaced from one that is gone."""
     h = hashlib.sha256()
     where, args = "", ()
     if exempt:
@@ -18078,8 +18088,11 @@ def st_rf(conn, tables, lines=None, exempt=()):
             if table == "rf_summary_streams":
                 streams.append(hashlib.sha256(st_canon_row(tuple(r)).encode()).hexdigest()[:32])
             elif table == "rf_summary_generations":
-                fences.append(hashlib.sha256(st_canon_row(tuple(r)[:6]).encode())
-                              .hexdigest()[:32])
+                fence = hashlib.sha256(st_canon_row(tuple(r)[:6]).encode()).hexdigest()[:32]
+                fences.append(fence)
+                if gens is not None:
+                    gens.append((fence, hashlib.sha256(st_canon_row(tuple(r)[:4]).encode())
+                                 .hexdigest()[:32], r[4]))
         rows[table] = n
     block = {"tables": present, "rows": {"streams": rows["rf_summary_streams"],
                                          "generations": rows["rf_summary_generations"],
@@ -18498,8 +18511,10 @@ def st_state(req, out, lines=None, verify=True):
                     .fetchone()[0] if "schema_version" in tables else None
                 marks = st_marks(conn, tables)
                 marks["summaries"], hours = st_summaries(conn, tables)
+                gens = []
                 rf, streams, fences = st_rf(conn, tables,
-                                            exempt=tuple(req.get("exempt_nodes") or ()))
+                                            exempt=tuple(req.get("exempt_nodes") or ()),
+                                            gens=gens)
                 reply["nodes"] = st_nodes(conn, tables)
                 c = reply["counts"]
                 c["users"] = st_count(conn, tables, "users")
@@ -18536,8 +18551,8 @@ def st_state(req, out, lines=None, verify=True):
                 lines.add({"tables": rf["tables"]})
                 for s in streams:
                     lines.add({"s": s})
-                for f in fences:
-                    lines.add({"f": f})
+                for f, k, g in gens:
+                    lines.add({"f": f, "k": k, "g": g})
                 for k in sorted(hours):
                     lines.add({"h": k, "v": hours[k]})
                 lines.flush()
@@ -19057,21 +19072,51 @@ def st_read_section(out):
     return data
 
 
+def st_fence_newer(kg, live):
+    """KG, a restore point fence's [key, generation]: the live row of the
+    same tenant, node, stream and hour (LIVE: key -> generation) holds a
+    newer generation. A lower or equal one (an equal generation whose
+    fence differs has another digest, which the bridge refuses), a missing
+    row or anything malformed is not."""
+    if not isinstance(kg, list) or len(kg) != 2:
+        return False
+    key, gen = kg
+    now = live.get(key) if isinstance(key, str) else None
+    return all(isinstance(x, int) and not isinstance(x, bool) for x in (gen, now)) \
+        and now > gen
+
+
 def st_op_rf_check(req, out):
+    """Every stream row and generation fence of the restore point's rows is
+    in the live data. A fence a newer generation of the same hour replaced
+    counts as kept (fences_newer): the bridge replaces an hour's row in
+    place. Rows without fence_generations (a point taken before they were
+    recorded) need every fence exactly."""
     rows = json.loads(st_read_section(out).decode("utf-8") or "{}")
     data = req["data_dir"]
+    gens = []
     conn = st_open(os.path.join(data, ST_DB), out)
     try:
         conn.execute("BEGIN")
         _, streams, fences = st_rf(conn, st_tables(conn),
-                                   exempt=tuple(req.get("exempt_nodes") or ()))
+                                   exempt=tuple(req.get("exempt_nodes") or ()), gens=gens)
     finally:
         conn.close()
     s, f = set(streams), set(fences)
+    live = dict((k, g) for _, k, g in gens)
+    known = rows.get("fence_generations")
+    known = known if isinstance(known, dict) else {}
     sm = [x for x in rows.get("streams") or [] if x not in s]
-    fm = [x for x in rows.get("fences") or [] if x not in f]
+    fm, newer = [], 0
+    for x in rows.get("fences") or []:
+        if x in f:
+            continue
+        if st_fence_newer(known.get(x), live):
+            newer += 1
+        else:
+            fm.append(x)
     return {"format": 1, "ok": True, "op": "rf-check", "streams_missing": len(sm),
-            "fences_missing": len(fm), "missing": len(sm) + len(fm)}
+            "fences_missing": len(fm), "fences_newer": newer, "missing": len(sm) + len(fm)}
 
 
 def st_op_export_audit(req, out):

@@ -313,11 +313,22 @@ A full restore point (the source of every archive) is a directory:
 ```
 manifest.json                    the manifest (below)
 COMPLETE                         hmac-sha256 of manifest.json under the install's rp.key (not carried)
-rf_rows.json                     {"format": 1, "tables": bool, "streams": [...], "fences": [...], "summary_hours": {...}}
+rf_rows.json                     {"format": 1, "tables": bool, "streams": [...], "fences": [...], "summary_hours": {...}[, "fence_generations": {...}]}
 files/<path>                     the install's files (.env, compose, tls/cert.pem, tls/key.pem, ...)
 volumes/<name>.members.json      one JSON line per member of the volume, in walk order
 volumes/<name>.tar.gz            the volume as a gzip'd PAX tar, in the same order
 ```
+
+**RF rows.** `streams` and `fences` hold the first 32 hex digits of the
+sha256 of each `rf_summary_streams` row (tenant, node, stream) and of each
+`rf_summary_generations` row (tenant, node, stream, hour, generation,
+digest). `fence_generations`, when present, maps a fence to `[key,
+generation]`, where the key hashes that row's tenant, node, stream and hour
+alone. The bridge replaces an hour's row in place with a newer generation
+that extends the older one, so an upgrade's check counts a fence as kept
+when the same hour now holds a newer generation. Without
+`fence_generations` (a point from v0.2.0-rc1) every fence must match
+exactly. Readers ignore keys they do not know.
 
 **Members file.** One compact JSON object per line, sorted keys, in walk order
 (the tuple of path components compared as bytes, a directory's subtree before

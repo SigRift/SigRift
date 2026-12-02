@@ -1346,7 +1346,8 @@ What the run does, in order:
 9. **Check and record**: the schema the new bridge knows, TOTP secrets and
    the audit chain still verify, the newest audit entry and detection are
    not older than before, and every RF summary stream and generation fence
-   of the restore point is still there (other tables whose newest row went
+   of the restore point is still there, or that hour now holds a newer
+   generation from the same stream (other tables whose newest row went
    back, a queue the stack drained or retention, are noted, not failed).
    Then `.sigrift/install.json` and a record in the data volume (no
    secrets) are written, so a later run recognises a renamed, copied or
