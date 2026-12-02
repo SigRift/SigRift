@@ -136,6 +136,7 @@ def test_adopt_project_takes_a_renamed_checkouts_data(host, tmp_path):
 
 import json  # noqa: E402
 import os  # noqa: E402
+import re  # noqa: E402
 
 from lifecycle_fakes import load_lifecycle_tool, seed_volume  # noqa: E402
 
@@ -379,6 +380,46 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
 
 
 LEFTOVER = "from an earlier restore that no journal here names"
+RAW = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+
+
+def plant_edge_data(edge, host):
+    """Entries the RF scanner (edge_data is its /app/data) could make that
+    the facts must skip; -> their paths (bytes)."""
+    done = '{"format": 1, "phase": "done"}'
+    out = []
+    for n in (".sigrift-replaced-not-an-id", ".sigrift-replaced-20261201T000100Z\x1b[2J",
+              ".sigrift-restore-.."):
+        (edge / n).mkdir(exist_ok=True)
+        (edge / n / ".sigrift-phase").write_text(done)
+        out.append(os.fsencode(edge / n))
+    try:
+        p_ = os.path.join(os.fsencode(edge), b".sigrift-replaced-20261201T000101Z\xff")
+        os.mkdir(p_)
+        out.append(p_)
+    except OSError:
+        pass  # APFS takes UTF-8 names only; the Linux runs plant it
+    link = edge / ".sigrift-replaced-20261201T000102Z"
+    link.symlink_to(host.volume("sigrift_bridge_secrets"))
+    out.append(os.fsencode(link))
+    return out
+
+
+def deep_tree(top, levels):
+    """LEVELS nested directories under TOP, made through directory fds (a
+    path that long is past PATH_MAX), a file at the bottom."""
+    fd = os.open(top, os.O_RDONLY)
+    try:
+        for _ in range(levels):
+            os.mkdir("a", 0o700, dir_fd=fd)
+            nfd = os.open("a", os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        wfd = os.open("x", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd)
+        os.write(wfd, b"x" * 10)
+        os.close(wfd)
+    finally:
+        os.close(fd)
 VOLUMES = ("bridge_data", "bridge_secrets", "edge_data")
 
 
@@ -424,24 +465,51 @@ def test_a_source_rollback_lists_its_edge_data_copy_and_refuses_nothing_after(qs
     assert fp["id"] == rb and fp["bytes"] == total, (fp, total)
     assert s["markers"] == {"bridge_data": None, "bridge_secrets": None}
     assert not (edge / ".sigrift-restore-incomplete").exists()
-    r = qrun(d, "--list-snapshots", host=host, git=git)
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert "replaced %s in edge_data (phase done" % rb in r.stdout, r.stdout
-    for args in (("--snapshot",), ("--export", str(tmp_path / "lab.sigrift-archive"), "--dry-run")):
+    # What code in the RF scanner could plant in edge_data (its /app/data)
+    # is skipped: an invalid id, ESC or a non-UTF-8 byte in a name, a
+    # symlinked entry; a tree deeper than the recursion limit is sized.
+    plants = plant_edge_data(edge, host)
+    deep_tree(edge / name, 1200)  # past the recursion limit (1000)
+    s2 = json.loads(qrun(d, "--status", "--json", host=host, git=git).stdout)
+    assert [(x["volume"], x["id"]) for x in s2["replaced"]] == \
+        [(x["volume"], x["id"]) for x in s["replaced"]], s2["replaced"]
+    assert [x["bytes"] for x in s2["replaced"] if x["volume"] == "edge_data"][0] > \
+        reps["edge_data"]["bytes"]
+    for args in (("--list-snapshots",), ("--status",), ("--snapshot",),
+                 ("--export", str(tmp_path / "lab.sigrift-archive"), "--dry-run")):
         r = qrun(d, *args, host=host, git=git)
         assert LEFTOVER not in r.stdout + r.stderr, (args, r.stdout + r.stderr)
-        assert r.returncode == 0, (args, r.stdout + r.stderr)
+        assert r.returncode == 0 and "Traceback" not in r.stderr, (args, r.stdout + r.stderr)
+        assert not RAW.search(r.stdout + r.stderr), (args, r.stdout + r.stderr)
+        if args == ("--list-snapshots",):
+            assert "replaced %s in edge_data (phase done" % rb in r.stdout, r.stdout
     # Past the leftover check (3) to the target's (4): no upgrade point is
     # left to roll back to.
     r = qrun(d, "--rollback", "--dry-run", host=host, git=git)
     assert LEFTOVER not in r.stderr and "there is nothing to roll back here" in r.stderr, \
         r.stdout + r.stderr
+    # A copy with a valid id whose phase file is a FIFO: listed unparsed
+    # (no hang); --rollback --finish refuses it before its journal starts,
+    # naming the Docker volume, and runs once it is removed.
+    fifo = edge / ".sigrift-replaced-20261201T000300Z"
+    fifo.mkdir()
+    os.mkfifo(fifo / ".sigrift-phase")
+    r = qrun(d, "--status", host=host, git=git)
+    assert r.returncode == 0 and "edge_data (0 B, phase unparsed)" in r.stdout, r.stdout + r.stderr
+    r = qrun(d, "--rollback", "--finish", host=host, git=git)
+    assert r.returncode == 3 and "edge_data holds .sigrift-replaced-20261201T000300Z (phase " \
+        "unparsed) " + LEFTOVER in r.stderr and "(in the Docker volume sigrift_edge_data)" \
+        in r.stderr, r.stdout + r.stderr
+    (fifo / ".sigrift-phase").unlink()
+    fifo.rmdir()
     r = qrun(d, "--rollback", "--finish", "--dry-run", host=host, git=git)
     assert r.returncode == 0 and "from every volume that holds it" in r.stdout, r.stdout + r.stderr
     r = qrun(d, "--rollback", "--finish", host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "from every volume that held it" in r.stdout, r.stdout
-    assert kept_copies(host) == {v: [] for v in VOLUMES}
+    assert all(name not in names for names in kept_copies(host).values())
+    # finish removes nothing it did not list.
+    assert all(os.path.lexists(p_) for p_ in plants), plants
     s = json.loads(qrun(d, "--status", "--json", host=host, git=git).stdout)
     assert s["replaced"] == [] and s["finish_pending"] == [], s
 

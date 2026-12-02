@@ -273,14 +273,15 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   warning that names the command, and the operation still succeeds. After
   a rollback with the copy of `quickstart.sh` that v0.2.0-rc1 kept, run
   `python3 scripts/scanner_setup.py start --recreate` in the checkout.
-- **`--status` and `--list-snapshots` left out the copy that a source
-  install's rollback or `--import --replace` kept in `edge_data`
-  (v0.2.0-rc1).** They listed `.sigrift-replaced-<id>` in the bridge's two
-  volumes only, so the size shown left the RF scanner's copy out. They now
-  read `edge_data` too, read-only. `--rollback --finish` and the next
-  upgrade removed that copy before and still do. An `--import --replace`
-  also recorded the copies it kept as 0 B, on any install, so the next
-  upgrade's plan said "(0 B)"; it now records their size.
+- **An `--import --replace` recorded the copies it kept as 0 B
+  (v0.2.0-rc1).** The next upgrade's plan then said "(0 B)"; it now
+  records their size. In a source checkout, `--status`, `--list-snapshots`
+  and `--rollback --finish` count the copy that a rollback or an import
+  keeps in `edge_data` along with the bridge's two. What they read in
+  `edge_data`, which the RF scanner writes, is checked: only a real
+  directory with a rollback or import id is listed, a phase file is read
+  only when small and regular, a deep tree is sized without recursion,
+  and nothing read from the volumes reaches the terminal unescaped.
 
 ### Security
 - **GHSA-cw6m-jh4x-mh3g: a viewer could read the whole audit log.**

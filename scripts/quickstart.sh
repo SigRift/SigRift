@@ -6176,7 +6176,7 @@ def cmd_status(argv):
     if on:
         m0 = markers[on[0]] or {}
         say("  marker    RESTORE INCOMPLETE in %s (%s %s, step %s)" % (
-            " and ".join(on), m0.get("op") or "?", m0.get("id") or "?",
+            " and ".join(on), esc(m0.get("op") or "?"), esc(m0.get("id") or "?"),
             (j or {}).get("next") or "?") + ("" if j and journal_active(j) else
                                               "; no journal names it: TROUBLESHOOTING.md, "
                                               "\"A restore marker without a journal\""))
@@ -6209,9 +6209,10 @@ def cmd_status(argv):
         by_id.setdefault(r["id"], []).append(r)
     for rid, rs in sorted(by_id.items()):
         say("  kept      .sigrift-replaced-%s in %s; remove with --rollback --finish" % (
-            rid, " and ".join("%s (%s%s)" % (r["volume"], human_bytes(r.get("bytes") or 0),
-                                             "" if r.get("phase") == "done" else
-                                             ", phase %s" % r.get("phase")) for r in rs)))
+            esc(rid), " and ".join("%s (%s%s)" % (esc(r["volume"]), human_bytes(r.get("bytes") or 0),
+                                                  "" if r.get("phase") == "done" else
+                                                  ", phase %s" % esc(r.get("phase")))
+                                   for r in rs)))
     say("  TLS       %s" % tls_line(d))
     for p in sorted(others, key=lambda p: p.name):
         say("  others    %s (%s, %s, %s)" % (p.name, p.kind, p.state, p.folder or "folder not known"))
@@ -7965,7 +7966,8 @@ def cmd_msg(argv):
         return
     if kind == "finished":
         say("==> Freed %s: removed .sigrift-replaced-%s from every volume that held it." % (
-            human_bytes(int(a.get("size") or 0)), ", .sigrift-replaced-".join(j.get("ids") or [])))
+            human_bytes(int(a.get("size") or 0)),
+            ", .sigrift-replaced-".join(esc(x) for x in j.get("ids") or [])))
         return
     sys.exit("lc_tool msg: unknown message %r" % kind)
 
@@ -7974,8 +7976,11 @@ def cmd_msg(argv):
 
 
 def esc(text):
-    """TEXT with C0, C1 and DEL escaped as \\xNN (phase2-spec 11, Appendix C, P)."""
-    return "".join("\\x%02x" % ord(ch) if ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f else ch
+    """TEXT with C0, C1 and DEL escaped as \\xNN (phase2-spec 11, Appendix C, P),
+    and a lone surrogate (a name that is not UTF-8) as \\uNNNN, which no
+    terminal write can fail on."""
+    return "".join("\\x%02x" % ord(ch) if ord(ch) < 0x20 or 0x7f <= ord(ch) <= 0x9f else
+                   "\\u%04x" % ord(ch) if 0xd800 <= ord(ch) <= 0xdfff else ch
                    for ch in str(text))
 
 
@@ -13801,7 +13806,7 @@ def cmd_rp_list(a):
             say("%-36s incomplete  %s" % (r["id"], r["path"]))
         for r in out["replaced"]:
             say("replaced %s in %s (phase %s, %s): %s"
-                % (r["id"], r["volume"], r["phase"], human(r["bytes"]),
+                % (esc(r["id"]), esc(r["volume"]), esc(r["phase"]), human(r["bytes"]),
                    lifecycle_cmd("--rollback --finish", d)))
     if verify and any(r["status"] == "damaged" for r in out["restore_points"]):
         sys.exit(1)
@@ -14502,8 +14507,10 @@ AUDIT_VALUE_PLAIN = re.compile(r"[A-Za-z0-9._:+/=-]*")
 
 
 def esc(text):
-    """TEXT with C0, C1 and DEL escaped as \\xNN (Appendix C, P)."""
-    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else c
+    """TEXT with C0, C1 and DEL escaped as \\xNN (Appendix C, P), and a lone
+    surrogate (a name that is not UTF-8) as \\uNNNN."""
+    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
+                   "\\u%04x" % ord(c) if 0xd800 <= ord(c) <= 0xdfff else c
                    for c in str(text))
 
 
@@ -17464,6 +17471,12 @@ ST_SPACE_STEP = 64 << 20
 ST_RATIO_MIN = 64 << 20
 ST_PHASES = ("none", "out", "out-done", "in-done", "kept-done", "done",
              "undo-kept", "undo-in", "undo-out")
+# The facts list the lifecycle entries of edge_data too, which the RF
+# scanner writes: a phase or carried file larger than this is unparsed,
+# and a volume's listing walks at most ST_WALK_LIMIT entries (its sizes are
+# then at least what was counted).
+ST_SMALL_JSON = 16 << 10
+ST_WALK_LIMIT = 1000000
 ST_DB = "detections.db"
 ST_CAPTURES = ("iq_captures", "pcap_captures")
 ST_PCAP = re.compile(r"([0-9]+)\.pcap\.gz\Z")
@@ -17784,6 +17797,41 @@ def st_read_json(path):
         return None, "unparsed"
 
 
+def st_read_small_json(path, cap=ST_SMALL_JSON):
+    """st_read_json of a file anyone may have written (edge_data's): only a
+    regular file of at most CAP bytes is read, never through a symlink and
+    never blocking (a FIFO is unparsed, not waited on)."""
+    try:
+        s = os.lstat(path)
+    except FileNotFoundError:
+        return None, "absent"
+    except OSError:
+        return None, "unparsed"
+    if not stat.S_ISREG(s.st_mode) or s.st_size > cap:
+        return None, "unparsed"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None, "unparsed"
+    try:
+        s = os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_size > cap:
+            return None, "unparsed"
+        data = b""
+        while len(data) <= cap:
+            chunk = os.read(fd, cap + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > cap:
+            return None, "unparsed"
+        return json.loads(data.decode("utf-8")), "ok"
+    except (ValueError, OSError):
+        return None, "unparsed"
+    finally:
+        os.close(fd)
+
+
 def st_now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(CLOCK()))
 
@@ -17898,15 +17946,35 @@ def st_rmtree(path):
             os.unlink(path)
 
 
+def st_tree_size(path, limit=None):
+    """(bytes, entries, complete) of the tree at PATH: the lstat size of
+    everything under it, walked with a stack (no recursion, so no depth
+    limit), never through a symlink, skipping what cannot be read. With
+    LIMIT, at most that many entries are counted; complete is then False
+    and the size is at least bytes."""
+    total, n, stack = 0, 0, [path]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if limit is not None and n >= limit:
+                        return total, n, False
+                    n += 1
+                    try:
+                        s = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    total += s.st_size
+                    if stat.S_ISDIR(s.st_mode):
+                        stack.append(e.path)
+        except OSError:
+            continue
+    return total, n, True
+
+
 def st_tree_bytes(path):
-    total = 0
-    for root, dirs, files in os.walk(path):
-        for n in files + dirs:
-            try:
-                total += os.lstat(os.path.join(root, n)).st_size
-            except OSError:
-                pass
-    return total
+    return st_tree_size(path)[0]
 
 
 def st_walk(root, skip_top=None):
@@ -17953,29 +18021,57 @@ def st_marker_info(root):
 
 
 def st_lifecycle(roots):
-    """{replaced: [{volume, id, phase, bytes}], staging: [{volume, id, staged, carried}]}."""
+    """{replaced: [{volume, id, phase, bytes}], staging: [{volume, id, staged, carried}]}.
+
+    Only what a rollback or import makes is listed: a real directory (not
+    a symlink) named .sigrift-replaced-<id> or .sigrift-restore-<id> with
+    a rollback or import id (ST_ID, as finish requires). A phase that is
+    not one of ST_PHASES is "unparsed", and the phase and carried files are
+    read only when regular and small (st_read_small_json): edge_data's
+    root is the RF scanner's data directory. Each volume's sizes walk at
+    most ST_WALK_LIMIT entries ("partial": the size is at least bytes)."""
     out = {"replaced": [], "staging": []}
     for vol, root in roots:
         try:
             names = sorted(os.listdir(root))
         except OSError:
             continue
+        budget = ST_WALK_LIMIT
         for n in names:
-            p = os.path.join(root, n)
             if n.startswith(ST_REPLACED):
-                ph, state = st_read_json(os.path.join(p, ST_PHASE))
-                phase = ph.get("phase") if state == "ok" and isinstance(ph, dict) else (
-                    "none" if state == "absent" else "unparsed")
-                out["replaced"].append({"volume": vol, "id": n[len(ST_REPLACED):],
-                                        "phase": phase, "bytes": st_tree_bytes(p)})
-            elif n.startswith(ST_RESTORE) and n != ST_MARKER and os.path.isdir(p):
-                staged = os.path.exists(os.path.join(p, ST_STAGED))
-                c, cs = st_read_json(os.path.join(p, ST_CARRIED))
-                out["staging"].append({"volume": vol, "id": n[len(ST_RESTORE):],
-                                       "staged": staged,
-                                       "carried": bool(cs == "ok" and isinstance(c, dict)
-                                                       and c.get("complete")),
-                                       "bytes": st_tree_bytes(p)})
+                kind, rid = "replaced", n[len(ST_REPLACED):]
+            elif n.startswith(ST_RESTORE):
+                kind, rid = "staging", n[len(ST_RESTORE):]
+            else:
+                continue
+            if not ST_ID.match(rid):
+                continue
+            p = os.path.join(root, n)
+            try:
+                if not stat.S_ISDIR(os.lstat(p).st_mode):
+                    continue
+            except OSError:
+                continue
+            size, walked, complete = st_tree_size(p, max(budget, 0))
+            budget -= walked
+            if kind == "replaced":
+                ph, state = st_read_small_json(os.path.join(p, ST_PHASE))
+                phase = "none" if state == "absent" else (
+                    ph["phase"] if state == "ok" and isinstance(ph, dict)
+                    and ph.get("phase") in ST_PHASES else "unparsed")
+                entry = {"volume": vol, "id": rid, "phase": phase, "bytes": size}
+            else:
+                try:
+                    staged = stat.S_ISREG(os.lstat(os.path.join(p, ST_STAGED)).st_mode)
+                except OSError:
+                    staged = False
+                c, cs = st_read_small_json(os.path.join(p, ST_CARRIED))
+                entry = {"volume": vol, "id": rid, "staged": staged,
+                         "carried": bool(cs == "ok" and isinstance(c, dict) and c.get("complete")),
+                         "bytes": size}
+            if not complete:
+                entry["partial"] = True
+            out[kind].append(entry)
     return out
 
 
@@ -20199,7 +20295,7 @@ def st_op_unmark(req, out):
 
 
 def st_phase(P):
-    info, state = st_read_json(os.path.join(P, ST_PHASE))
+    info, state = st_read_small_json(os.path.join(P, ST_PHASE))
     if state == "absent":
         return "none", None
     if state != "ok" or not isinstance(info, dict) or info.get("phase") not in ST_PHASES:
@@ -20451,13 +20547,17 @@ def st_op_finish(req, out):
     vol, V = st_volume_root(req)
     ids = req.get("ids")
     if ids is None:
-        ids = [n[len(ST_REPLACED):] for n in st_entries(V) if n.startswith(ST_REPLACED)]
+        ids = [n[len(ST_REPLACED):] for n in st_entries(V)
+               if n.startswith(ST_REPLACED) and ST_ID.match(n[len(ST_REPLACED):])]
     freed, removed = 0, []
     for rid in ids:
         if not ST_ID.match(str(rid)):
             raise StError("unsafe", "not a rollback id: %r" % str(rid)[:40])
         P = os.path.join(V, ST_REPLACED + rid)
-        if not os.path.isdir(P):
+        try:
+            if not stat.S_ISDIR(os.lstat(P).st_mode):
+                continue
+        except OSError:
             continue
         phase, _ = st_phase(P)
         if phase not in ("done", "none") or (phase == "none" and os.path.lexists(
@@ -22174,27 +22274,41 @@ sys.exit(0 if isinstance(f, dict) and isinstance(f.get("lifecycle"), dict)
     fi
 }
 
-# lc_rb_leftovers — M-RB-LEFTOVER: a marker, a staging directory or a
-# replaced copy not in phase done that no journal names.
+# lc_rb_leftovers [replaced] — M-RB-LEFTOVER: a marker, a staging directory or a
+# replaced copy not in phase done that no journal names. replaced
+# (--rollback --finish): a replaced copy finish would not remove (phase
+# neither done nor none), refused before its journal starts. The refusal
+# names the Docker volume (TROUBLESHOOTING.md says how to remove one), and
+# every value read from the volumes is escaped (Appendix C).
 lc_rb_leftovers() {
-    local out
+    local out vol name
     out=$(python3 -I -c 'import json, sys
+def esc(t):
+    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
+                   "\\u%04x" % ord(c) if 0xd800 <= ord(c) <= 0xdfff else c for c in str(t))
 try:
     f = json.loads(sys.argv[1] or "{}")
 except ValueError:
     f = {}
 lc = f.get("lifecycle") or {}
-for vol, m in sorted((f.get("markers") or {}).items()):
-    if m:
-        print("%s holds .sigrift-restore-incomplete (%s %s)" % (vol, m.get("op") or "?", m.get("id") or "?")); sys.exit()
-for s in lc.get("staging") or []:
-    print("%s holds .sigrift-restore-%s" % (s.get("volume"), s.get("id"))); sys.exit()
+def hold(vol, what):
+    print("%s\t%s holds %s" % (esc(vol), esc(vol), esc(what)))
+    sys.exit()
+if sys.argv[2] != "replaced":
+    for vol, m in sorted((f.get("markers") or {}).items()):
+        if m:
+            hold(vol, ".sigrift-restore-incomplete (%s %s)" % (m.get("op") or "?", m.get("id") or "?"))
+    for s in lc.get("staging") or []:
+        hold(s.get("volume"), ".sigrift-restore-%s" % s.get("id"))
 for r in lc.get("replaced") or []:
-    if r.get("phase") != "done":
-        print("%s holds .sigrift-replaced-%s (phase %s)" % (r.get("volume"), r.get("id"), r.get("phase"))); sys.exit()' "${LC_FACTS_JSON:-}")
-    if [ -n "$out" ]; then
-        lc_refuse "$(lc_here_cmd --status)" "${out} from an earlier restore that no journal here names, so this run does not touch the data."
-    fi
+    if r.get("phase") not in (("done", "none") if sys.argv[2] == "replaced" else ("done",)):
+        hold(r.get("volume"), ".sigrift-replaced-%s (phase %s)" % (r.get("id"), r.get("phase")))' \
+        "${LC_FACTS_JSON:-}" "${1:-all}")
+    [ -n "$out" ] || return 0
+    vol=${out%%$'\t'*}
+    name=$(docker volume ls -q --filter "label=com.docker.compose.project=${LC_PROJECT}" \
+        --filter "label=com.docker.compose.volume=${vol}" 2>/dev/null | head -1) || name=""
+    lc_refuse "$(lc_here_cmd --status)" "${out#*$'\t'} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, \".sigrift-replaced-* or .sigrift-restore-* in a data volume\", says how to remove it."
 }
 
 # ── --snapshot (6.5) ─────────────────────────────────────────────────
@@ -22288,6 +22402,7 @@ lc_finish_main() {
     engine=$(docker inspect --format '{{.Image}}' "${LC_BRIDGE_CONTAINER:-none}" 2>/dev/null || true)
     [ -n "$engine" ] || engine=$(lc_image_id "ghcr.io/${OWNER}/sigrift-bridge:${LC_FROM_VERSION:-$VERSION}")
     lc_facts_or_refuse "$engine"
+    lc_rb_leftovers replaced
     ids=$(python3 -I -c 'import json, sys
 try:
     f = json.loads(sys.argv[1] or "{}")

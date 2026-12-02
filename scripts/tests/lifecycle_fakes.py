@@ -717,10 +717,11 @@ def record_of(vol):
     except (OSError, ValueError):
         return None
 
-def real_lifecycle(data_vol, secrets_vol, edge_vol=None):
+def real_lifecycle(data_vol, secrets_vol, edge_vol=None, listing=True):
     """markers, lifecycle and premigration from the real volume directories
     (as the state engine's facts additions compute them): EDGE_VOL's
-    staging and replaced copies too, never its marker."""
+    staging and replaced copies too, never its marker. LISTING False: no
+    lifecycle entries (the engine's own st_lifecycle lists them)."""
     markers, info, lc = [], {"bridge_data": None, "bridge_secrets": None}, {"replaced": [], "staging": []}
     for key, vol in (("bridge_data", data_vol), ("bridge_secrets", secrets_vol), ("edge_data", edge_vol)):
         root = vol_dir(vol) if vol else None
@@ -733,7 +734,7 @@ def real_lifecycle(data_vol, secrets_vol, edge_vol=None):
                 info[key] = json.load(open(m))
             except (OSError, ValueError):
                 info[key] = {"unparsed": True}
-        for n in sorted(os.listdir(root)):
+        for n in sorted(os.listdir(root)) if listing else ():
             p = os.path.join(root, n)
             size = sum(os.lstat(os.path.join(r, f)).st_size for r, ds, fs in os.walk(p) for f in fs + ds) if os.path.isdir(p) else 0
             if n.startswith(".sigrift-replaced-"):
@@ -913,7 +914,23 @@ def engine(image):
     if data.get("encrypted") or data.get("db_error"):
         # The engine could not read the database: every count unknown.
         counts = dict((k, None) for k in counts)
-    real_markers, marker_info, lifecycle, premig = real_lifecycle(vol, svol, evol)
+    engine_lists = b"def st_lifecycle(" in src
+    real_markers, marker_info, lifecycle, premig = real_lifecycle(vol, svol, evol,
+                                                                  listing=not engine_lists)
+    engine_ns = {}
+
+    def engine_fn(name):
+        # The engine sent on stdin, compiled once for this run.
+        if not engine_ns:
+            engine_ns["__name__"] = "lc_fake_facts"
+            exec(compile(src, "<sigrift-engine>", "exec"), engine_ns)
+        return engine_ns[name]
+    if engine_lists:
+        # The lifecycle entries as the engine sent on stdin lists them (its
+        # checks of what edge_data holds), on the real volume directories.
+        lifecycle = engine_fn("st_lifecycle")([(k, vol_dir(x)) for k, x in (
+            ("bridge_data", vol), ("bridge_secrets", svol), ("edge_data", evol))
+            if x and os.path.isdir(vol_dir(x))])
     markers = [m for m in ("bridge_data", "bridge_secrets") if m in (
         data.get("restore_markers") or (["bridge_data"] if data.get("restore_marker") else []))
         or m in real_markers]
@@ -943,11 +960,9 @@ def engine(image):
             facts["audit_chain"] = {"chain": "unreadable", "head_id": None, "head_tag": None, "at": {}}
         elif dbp and os.path.isfile(dbp):
             import sqlite3
-            ns = {"__name__": "lc_fake_facts"}
-            exec(compile(src, "<sigrift-engine>", "exec"), ns)
             conn = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True)
             try:
-                facts["audit_chain"] = ns["st_audit_chain"](
+                facts["audit_chain"] = engine_fn("st_audit_chain")(
                     conn, [i for i in req.get("audit_at") or () if type(i) is int])
             finally:
                 conn.close()

@@ -197,6 +197,91 @@ def test_the_facts_list_edge_datas_copies_and_skip_what_they_cannot_read(v, ns):
                 if x["volume"] == "edge_data"]
 
 
+def deep_tree(top, levels):
+    """LEVELS nested directories under TOP, made through directory fds (a
+    path that long is past PATH_MAX); a file at the bottom."""
+    fd = os.open(top, os.O_RDONLY)
+    try:
+        for _ in range(levels):
+            os.mkdir("a", 0o700, dir_fd=fd)
+            nfd = os.open("a", os.O_RDONLY, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        wfd = os.open("x", os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=fd)
+        os.write(wfd, b"x" * 10)
+        os.close(wfd)
+    finally:
+        os.close(fd)
+
+
+def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
+    """edge_data is the RF scanner's data directory: what code there could
+    plant never stops, hangs or crashes the facts, and nothing but a real
+    directory with a rollback or import id is listed (finish removes no
+    other). Skipped: an invalid id, ESC or a non-UTF-8 byte in a name, a
+    symlinked entry. Listed as unparsed: a FIFO or oversized phase file, a
+    phase that is not a phase. A tree deeper than the recursion limit is
+    sized (iteratively); a valid copy is still listed in phase done."""
+    seed_tree(v.data, v.secrets)
+    S = v.edge / (".sigrift-restore-" + RB)
+    S.mkdir()
+    (S / "journal.db").write_bytes(b"restored")
+    (S / ".sigrift-staged").write_text("{}")
+    (v.edge / "journal.db").write_bytes(b"live")
+    rc, r, _ = v.call("swap", volume="edge_data", rb_id=RB, edge_dir=str(v.edge))
+    assert rc == 0 and r["phase"] == "done", r
+    done = json.dumps({"format": 1, "phase": "done"})
+
+    def copy(name, phase=done):
+        p_ = v.edge / name
+        p_.mkdir()
+        if phase is not None:
+            (p_ / ".sigrift-phase").write_text(phase)
+        return p_
+
+    copy(".sigrift-replaced-not-an-id")
+    copy(".sigrift-replaced-20261201T000100Z\x1b[2J")
+    copy(".sigrift-restore-..")
+    try:
+        os.mkdir(os.path.join(os.fsencode(v.edge), b".sigrift-replaced-20261201T000101Z\xff"))
+    except OSError:
+        pass  # APFS takes UTF-8 names only; the Linux runs plant it
+    (v.edge / ".sigrift-replaced-20261201T000102Z").symlink_to(v.data)
+    (v.edge / ".sigrift-restore-20261201T000103Z").symlink_to(v.secrets)
+    fifo = copy(".sigrift-replaced-20261201T001200Z", None)
+    os.mkfifo(fifo / ".sigrift-phase")
+    copy(".sigrift-replaced-20261201T001300Z",
+         json.dumps({"phase": "done", "pad": "x" * ns["ST_SMALL_JSON"]}))
+    copy(".sigrift-replaced-20261201T001400Z", json.dumps({"phase": "\x1b]0;x\x07done"}))
+    copy(".sigrift-replaced-20261201T001500Z", "[1, 2]")
+    deep = copy(".sigrift-replaced-20261201T001600Z")
+    deep_tree(deep, 2000)
+    staged = v.edge / ".sigrift-restore-20261201T001700Z"
+    staged.mkdir()
+    (staged / ".sigrift-staged").symlink_to(v.data / "detections.db")
+    f = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets),
+                        "edge_dir": str(v.edge)})
+    text = json.dumps(f)
+    assert f["ok"] and "\\u001b" not in text and "not-an-id" not in text
+    got = dict((x["id"], x["phase"]) for x in f["lifecycle"]["replaced"] if x["volume"] == "edge_data")
+    assert got == {RB: "done", "20261201T001200Z": "unparsed", "20261201T001300Z": "unparsed",
+                   "20261201T001400Z": "unparsed", "20261201T001500Z": "unparsed",
+                   "20261201T001600Z": "done"}, got
+    [d] = [x for x in f["lifecycle"]["replaced"] if x["id"] == "20261201T001600Z"]
+    assert d["bytes"] > 0 and "partial" not in d
+    assert [(x["id"], x["staged"]) for x in f["lifecycle"]["staging"]] == [
+        ("20261201T001700Z", False)]
+    # The walk's cap: the size is then at least what was counted.
+    size, n, complete = ns["st_tree_size"](str(deep), 5)
+    assert (n, complete) == (5, False) and size > 0
+    assert ns["st_tree_size"](str(v.edge / "journal.db"))[2] is True
+    # finish takes the valid ids only, and never a symlinked copy.
+    rc, r, _ = v.call("finish", volume="edge_data", ids=[RB, "20261201T000102Z"],
+                      edge_dir=str(v.edge))
+    assert rc == 0 and r["removed"] == [RB], r
+    assert (v.edge / ".sigrift-replaced-20261201T000102Z").is_symlink() and (v.data / "detections.db").exists()
+
+
 def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, monkeypatch):
     pki = v.tmp / "pki"
     (pki / "certs").mkdir(parents=True)

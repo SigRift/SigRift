@@ -1456,6 +1456,54 @@ def test_every_start_that_brings_the_stack_back_starts_the_scanners(path, name):
         assert body.index('lc_op_progress "gateway healthy') < body.index(call)
 
 
+def test_the_leftover_refusal_escapes_what_the_volumes_hold_and_names_the_volume(tmp_path):
+    r"""lc_rb_leftovers: marker fields, ids and phases are escaped (C0, C1,
+    DEL as \xNN, a lone surrogate from a name that is not UTF-8 as \uNNNN)
+    and never end the check with a traceback; the refusal names the Docker
+    volume and the TROUBLESHOOTING section. Its replaced mode (--rollback
+    --finish) passes phase none and done and refuses any other before the
+    finish journal starts."""
+    for script in (QUICKSTART, INSTALL_RELEASE):
+        lib = tmp_path / "leftovers.sh"
+        lib.write_text(function_text(script, "lc_rb_leftovers")
+                       + 'lc_here_cmd() { echo "x --status"; }\n'
+                       'lc_refuse() { printf "Next: %s\\n%s\\n" "$1" "$2" >&2; exit 3; }\n'
+                       'docker() { [ "$1 $2" = "volume ls" ] && printf "lab_%s\\n" "${7##*=}"; }\n'
+                       "LC_PROJECT=lab\n")
+
+        def run(facts, mode="all"):
+            return subprocess.run([BASH, "-c", f'source "{lib}"; lc_rb_leftovers "$1"; echo ok', "-",
+                                   mode], capture_output=True, text=True,
+                                  env={"PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8",
+                                       "LC_FACTS_JSON": json.dumps(facts)})
+
+        marker = {"op": "roll\x1b[2Jback\x9b", "id": "\udcff\x7f"}
+        r = run({"markers": {"bridge_data": marker}, "lifecycle": {}})
+        assert r.returncode == 3 and "Traceback" not in r.stderr, r.stderr
+        assert ("bridge_data holds .sigrift-restore-incomplete (roll\\x1b[2Jback\\x9b \\udcff\\x7f)"
+                " from an earlier restore that no journal here names, so this run does not touch "
+                "the data (in the Docker volume lab_bridge_data); TROUBLESHOOTING.md, "
+                "\".sigrift-replaced-* or .sigrift-restore-* in a data volume\", says how to remove "
+                "it.") in r.stderr, r.stderr
+        assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", r.stderr)
+        staging = {"markers": {}, "lifecycle": {"staging": [
+            {"volume": "edge_data", "id": "20261201T000000Z"}], "replaced": []}}
+        r = run(staging)
+        assert r.returncode == 3 and "edge_data holds .sigrift-restore-20261201T000000Z from an " \
+            "earlier restore" in r.stderr, r.stderr
+        assert run(staging, "replaced").stdout == "ok\n"
+        for phase, refused in (("done", False), ("none", False), ("unparsed", True), ("out", True)):
+            facts = {"markers": {}, "lifecycle": {"staging": [], "replaced": [
+                {"volume": "edge_data", "id": "20261201T000000Z", "phase": phase}]}}
+            r = run(facts, "replaced")
+            assert (r.returncode == 3) == refused, (phase, r.stdout + r.stderr)
+            if refused:
+                assert "edge_data holds .sigrift-replaced-20261201T000000Z (phase %s)" % phase \
+                    in r.stderr
+            r = run(facts)
+            assert (r.returncode == 3) == (phase != "done"), (phase, r.stderr)
+
+
 def test_the_scanner_start_hook_passes_its_mode_logs_and_never_fails(tmp_path):
     """qs_start_scanners: nothing without a selection; with one, the mode
     goes to scanner_setup.py start, whose lines reach the operation's log
