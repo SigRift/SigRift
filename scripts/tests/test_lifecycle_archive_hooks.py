@@ -282,6 +282,39 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
     assert (v.edge / ".sigrift-replaced-20261201T000102Z").is_symlink() and (v.data / "detections.db").exists()
 
 
+def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns, tmp_path):
+    """st_rmtree (finish, swap's staging, discard) works down a stack of
+    directory fds: a tree deeper than the recursion limit and longer than
+    PATH_MAX is removed (shutil.rmtree recursed, RecursionError on the
+    bridge image's Python 3.11), as are directories whose modes forbid it;
+    a symlink inside is removed, its target kept."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("kept")
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    top.mkdir()
+    deep_tree(top, 2000)
+    locked = top / "locked"
+    (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "f").write_text("x")
+    (top / "link").symlink_to(outside)
+    (top / "file").write_text("y")
+    (locked / "inner").chmod(0o500)
+    locked.chmod(0)
+    try:
+        ns["st_rmtree"](str(top))
+    finally:
+        if locked.exists():
+            locked.chmod(0o700)
+    assert not os.path.lexists(top)
+    assert (outside / "keep").read_text() == "kept"
+    link = tmp_path / "a-link"
+    link.symlink_to(outside)
+    ns["st_rmtree"](str(link))
+    assert not os.path.lexists(link) and (outside / "keep").exists()
+    ns["st_rmtree"](str(tmp_path / "gone"))
+
+
 def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, monkeypatch):
     pki = v.tmp / "pki"
     (pki / "certs").mkdir(parents=True)

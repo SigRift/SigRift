@@ -17351,6 +17351,8 @@ ST_PHASES = ("none", "out", "out-done", "in-done", "kept-done", "done",
 # then at least what was counted).
 ST_SMALL_JSON = 16 << 10
 ST_WALK_LIMIT = 1000000
+# st_rmtree keeps at most this many directory fds open at once.
+ST_RMTREE_FDS = 64
 ST_DB = "detections.db"
 ST_CAPTURES = ("iq_captures", "pcap_captures")
 ST_PCAP = re.compile(r"([0-9]+)\.pcap\.gz\Z")
@@ -17800,24 +17802,128 @@ def st_free(path):
 
 
 def st_rmtree(path):
-    """rmtree that also removes trees whose modes forbid it."""
-    def onerror(func, p, exc):
+    """rmtree that also removes trees whose modes forbid it (each directory
+    is made 0700 when a removal in it fails). It works down an explicit
+    stack of directory fds, never through a symlink: a tree deeper than
+    the recursion limit (shutil.rmtree recurses on Python 3.11, the bridge
+    image's) or longer than PATH_MAX, as edge_data's RF scanner can make,
+    is removed too. Best effort, as before: what cannot be removed stays."""
+    if not os.path.lexists(path):
+        return
+    if not os.path.isdir(path) or os.path.islink(path):
+        os.unlink(path)
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def opendir(name, dir_fd):
         try:
-            parent = os.path.dirname(p)
-            os.chmod(parent, 0o700)
-            if os.path.isdir(p) and not os.path.islink(p):
-                os.chmod(p, 0o700)
-            func(p)
+            return os.open(name, flags, dir_fd=dir_fd)
+        except PermissionError:
+            try:
+                os.chmod(name, 0o700, dir_fd=dir_fd)
+                return os.open(name, flags, dir_fd=dir_fd)
+            except OSError:
+                return None
+        except OSError:
+            return None
+
+    def remove(name, dir_fd, is_dir):
+        for attempt in (0, 1):
+            try:
+                if is_dir:
+                    os.rmdir(name, dir_fd=dir_fd)
+                else:
+                    os.unlink(name, dir_fd=dir_fd)
+                return
+            except FileNotFoundError:
+                return
+            except OSError:
+                if attempt:
+                    return
+                try:
+                    os.chmod(dir_fd, 0o700)
+                except OSError:
+                    return
+
+    def listing(fd):
+        try:
+            with os.scandir(fd) as it:
+                return [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
+        except OSError:
+            return []
+
+    top = opendir(path, None)
+    if top is None:
+        try:
+            os.chmod(os.path.dirname(path) or ".", 0o700)
         except OSError:
             pass
-    if os.path.lexists(path):
-        if os.path.isdir(path) and not os.path.islink(path):
-            if sys.version_info >= (3, 12):
-                shutil.rmtree(path, onexc=onerror)
-            else:
-                shutil.rmtree(path, onerror=onerror)
-        else:
-            os.unlink(path)
+        top = opendir(path, None)
+        if top is None:
+            return
+    # Each frame: [fd, its name in the parent frame, entries, next]. Only
+    # the last ST_RMTREE_FDS frames keep their fd (stack[lo:]; the top one
+    # always does): going down closes the shallowest, and on the way back
+    # up the frames are opened again by name from the top (never through
+    # "..", never through a symlink), the last ST_RMTREE_FDS of them kept.
+    stack = [[top, None, listing(top), 0]]
+    lo = 1
+
+    def reopen():
+        nonlocal lo
+        last = len(stack) - 1
+        keep = max(1, last - ST_RMTREE_FDS + 1)
+        fd = stack[0][0]
+        for j in range(1, last + 1):
+            nfd = opendir(stack[j][1], fd)
+            if 1 <= j - 1 < keep:
+                os.close(fd)
+            if nfd is None:
+                # Moved or removed meanwhile: this frame and those below go.
+                del stack[j:]
+                break
+            if j >= keep:
+                stack[j][0] = nfd
+            fd = nfd
+        lo = min(keep, len(stack))
+
+    while stack:
+        if 1 < len(stack) and len(stack) - 1 < lo:
+            reopen()
+            continue
+        frame = stack[-1]
+        fd, entries = frame[0], frame[2]
+        if frame[3] < len(entries):
+            name, is_dir = entries[frame[3]]
+            frame[3] += 1
+            if not is_dir:
+                remove(name, fd, False)
+                continue
+            sub = opendir(name, fd)
+            if sub is not None:
+                stack.append([sub, name, listing(sub), 0])
+                if len(stack) - lo > ST_RMTREE_FDS:
+                    os.close(stack[lo][0])
+                    stack[lo][0] = None
+                    lo += 1
+            continue
+        stack.pop()
+        os.close(fd)
+        if not stack:
+            break
+        parent = stack[-1]
+        if 1 < len(stack) and len(stack) - 1 < lo:
+            reopen()
+        if stack and stack[-1] is parent:
+            remove(frame[1], parent[0], True)
+    try:
+        os.rmdir(path)
+    except OSError:
+        try:
+            os.chmod(os.path.dirname(path) or ".", 0o700)
+            os.rmdir(path)
+        except OSError:
+            pass
 
 
 def st_tree_size(path, limit=None):
