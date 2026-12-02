@@ -305,9 +305,11 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     re-tags the kept images and starts with --no-build; a failed build
     changes nothing. rb-stage writes the point's edge_data into the
     volume's root: a root-owned one (an older edge image's) gets uid 1500
-    first."""
+    first. The rollback swaps edge_data in with the bridge's volumes (the
+    in-stack node's summary journal comes back with the point: 8.3), keeps
+    the replaced journal, leaves no staging, and --finish removes the copy."""
     d, git = qs
-    edge_volume(host)
+    edge = edge_volume(host)
     r = qrun(d, host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
     git.at(COMMIT_B)
@@ -326,11 +328,20 @@ def test_rollback_head_gate_dirty_compose_and_retag(qs, host, tmp_path):
     r = qrun(d, "--rollback", host=host, git=git)
     assert r.returncode == 3 and "differ from commit aaaaaaaaaaaa" in r.stderr, r.stdout + r.stderr
     git.at(COMMIT_A)
+    (edge / "journal.db").write_bytes(b"edge at b")
     host.root_owned("sigrift_edge_data")
     host.clear_log()
     r = qrun(d, "--rollback", "--confirm", "aaaaaaaaaaaa", host=host, git=git)
     assert r.returncode == 0, r.stdout + r.stderr
     assert host.load()["root_owned"] == [] and edge_chowns(host)
+    assert "restore marker written in both volumes and edge_data" in r.stdout
+    assert (edge / "journal.db").read_bytes() == b"edge"
+    [kept] = [p for p in edge.iterdir() if p.name.startswith(".sigrift-")]
+    assert kept.name.startswith(".sigrift-replaced-") and (kept / "journal.db").read_bytes() \
+        == b"edge at b"
+    r = qrun(d, "--rollback", "--finish", host=host, git=git)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in edge.iterdir()) == ["journal.db"]
     argv = host.argvs()
     assert any(a.startswith("compose up -d --pull never --no-build") for a in argv), argv
     assert any(a.startswith("tag ") for a in argv)

@@ -290,17 +290,24 @@ def test_abort_of_a_failed_rollback_starts_the_images_of_before(w):
     """--abort after the rolled-back bridge failed: the images that ran
     before the rollback run again (not the restore point's, which the
     rollback put under the compose tags), and the record stays a source
-    install's (5)."""
+    install's (5). The undo puts edge_data back too, and leaves no staging
+    or replaced copy there (8.3)."""
+    edge = w.host.add_volume("sigrift", "edge_data")
+    (edge / "journal.db").write_bytes(b"edge")
     at_two_upgrades(w)
     b_images = w.running()
+    (edge / "journal.db").write_bytes(b"edge at b")
     w.git.at(A)
     w.host.update(exit_on_up={"bridge": True})
     r = w.run("--rollback", "--confirm", A[:12])
     assert r.returncode == 4, r.stdout + r.stderr
     assert w.compose_tags()["bridge"] != b_images["bridge"]
+    assert (edge / "journal.db").read_bytes() == b"edge"
     w.host.update(exit_on_up={})
     r = w.run("--abort", "--confirm", B[:12])
     assert r.returncode == 0, r.stdout + r.stderr
+    assert sorted(p.name for p in edge.iterdir()) == ["journal.db"]
+    assert (edge / "journal.db").read_bytes() == b"edge at b"
     run = w.running()
     assert run["bridge"] == b_images["bridge"] and run["gateway"] == b_images["gateway"]
     assert w.compose_tags()["bridge"] == b_images["bridge"]

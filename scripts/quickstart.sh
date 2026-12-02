@@ -20935,7 +20935,8 @@ print(" ".join(x.get("id", "") for x in (json.loads(t) if t else []) if isinstan
     img=$(lc_image_id "ghcr.io/${OWNER}/sigrift-bridge:${VERSION:-main}")
     [ -n "$img" ] || img=$(docker inspect --format '{{.Image}}' "$(lc_tool project-bridge "$LC_PROJECT" </dev/null)" 2>/dev/null) || img=""
     for id in $pending; do
-        if LC_ST_QUIET=1 lc_st finish --dir . --project "$LC_PROJECT" --image "$img" --id "$id"; then
+        # shellcheck disable=SC2046
+        if LC_ST_QUIET=1 lc_st finish --dir . --project "$LC_PROJECT" --image "$img" --id "$id" $(lc_finish_vols); then
             bytes=$(lc_st_get freed_bytes)
             total=$((total + ${bytes:-0}))
             lc_tool write-host-record --dir . --op finish --project "$LC_PROJECT" --install-type "$LC_INSTALL_TYPE" \
@@ -21201,8 +21202,10 @@ lc_rb_rp() {
 # volumes hold this rollback's replaced copy in phase done (the swap's
 # own reply, journaled; an undo rewrites it).
 lc_rb_swapped() {
+    local edge
+    edge=$(lc_jget swap_phases.edge_data)
     if [ "$(lc_jget swap_phases.bridge_data)" != "done" ] || [ "$(lc_jget swap_phases.bridge_secrets)" != "done" ] \
-            || [ "$(lc_jget state)" = aborting ]; then
+            || { [ -n "$edge" ] && [ "$edge" != "done" ]; } || [ "$(lc_jget state)" = aborting ]; then
         lc_refuse "$(lc_here_cmd --status)" "the swap of this rollback is not complete (an abort may have undone it)."
     fi
 }
@@ -21254,8 +21257,9 @@ lc_rb_late_refuse() {
     fsnap=$(lc_jget files_snapshot)
     rb=$(lc_jget rb_id)
     qsc=$(lc_jget qs_from_commit)
+    # shellcheck disable=SC2046
     lc_st discard-staging --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" \
-        --rb-id "$(lc_jget rb_id)" >/dev/null 2>&1 || true
+        --rb-id "$(lc_jget rb_id)" $(lc_rb_vols all) >/dev/null 2>&1 || true
     lc_unhold
     LC_JOURNAL_KEEP=1
     if [ "$cause" = interrupted-upgrade ]; then
@@ -21345,6 +21349,44 @@ lc_rb_manifest_path() {
     printf '%s/%s/manifest.json' "$root" "$(lc_rb_rp)"
 }
 
+# lc_rb_edge — the restore point holds edge_data (a source install's
+# point). rb-stage stages every part of the point, so every rb step and
+# the undo act on edge_data too (phase2-spec 8.3): the in-stack node's
+# summary journal comes back with the restored bridge rows, as the RF
+# guard's --exempt-nodes counts on. The point's manifest decides, as it
+# does for the staging.
+lc_rb_edge() {
+    python3 -I -c 'import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        m = json.load(f)
+except (OSError, ValueError):
+    sys.exit(1)
+vols = m.get("volumes") if isinstance(m, dict) else None
+sys.exit(0 if any(isinstance(v, dict) and v.get("name") == "edge_data"
+                  for v in vols or []) else 1)' "$(lc_rb_manifest_path)"
+}
+
+# lc_rb_vols all|extra — an rb step's --volumes when the point holds
+# edge_data: all (swap, unswap, discard-staging: every part in write
+# order) or extra (mark, unmark: the part beside the two data volumes).
+# Nothing for a point without it (a release install's).
+lc_rb_vols() {
+    lc_rb_edge || return 0
+    case "$1" in
+        all) printf -- '--volumes bridge_secrets,edge_data,bridge_data' ;;
+        extra) printf -- '--volumes edge_data' ;;
+    esac
+}
+
+# lc_finish_vols — finish's --volumes: edge_data too when the project has
+# it (a source install's rollback keeps its replaced copy there as well).
+lc_finish_vols() {
+    if lc_mv_has_volume "$LC_PROJECT" edge_data; then
+        printf -- '--volumes bridge_secrets,edge_data,bridge_data'
+    fi
+}
+
 lc_step_rb_carry() {
     local args
     args=(carry --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)"
@@ -21385,19 +21427,27 @@ lc_step_rb_audit() {
 }
 
 lc_step_rb_mark() {
+    local vols
+    vols=$(lc_rb_vols extra)
+    # shellcheck disable=SC2086
     lc_st_step mark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-        --rp "$(lc_rb_rp)" >/dev/null || exit "$LC_EXIT_FAILED"
+        --rp "$(lc_rb_rp)" $vols >/dev/null || exit "$LC_EXIT_FAILED"
     # --status reads the markers from here while the rollback runs (E37).
     lc_rb_cache_facts
-    lc_op_progress "restore marker written in both volumes"
+    lc_op_progress "restore marker written in both volumes${vols:+ and edge_data}"
 }
 
 lc_step_rb_swap() {
+    local vols phases
+    vols=$(lc_rb_vols all)
+    # shellcheck disable=SC2086
     if ! lc_st_step swap --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-            --rp "$(lc_rb_rp)"; then
+            --rp "$(lc_rb_rp)" $vols; then
         exit "$LC_EXIT_FAILED"
     fi
-    lc_jset_json swap_phases "{\"bridge_data\": \"$(lc_st_get bridge_data.phase)\", \"bridge_secrets\": \"$(lc_st_get bridge_secrets.phase)\"}"
+    phases="\"bridge_data\": \"$(lc_st_get bridge_data.phase)\", \"bridge_secrets\": \"$(lc_st_get bridge_secrets.phase)\""
+    [ -z "$vols" ] || phases+=", \"edge_data\": \"$(lc_st_get edge_data.phase)\""
+    lc_jset_json swap_phases "{${phases}}"
     lc_rb_cache_facts
     lc_rb_swapped
     lc_op_progress "restored data swapped in; the state before the rollback is in .sigrift-replaced-$(lc_jget rb_id) in each volume"
@@ -21428,10 +21478,13 @@ lc_step_rb_images() {
 }
 
 lc_step_rb_unmark() {
+    local vols
     lc_rb_swapped
+    vols=$(lc_rb_vols extra)
+    # shellcheck disable=SC2086
     lc_st_step unmark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-        >/dev/null || exit "$LC_EXIT_FAILED"
-    lc_op_progress "restore marker removed from both volumes"
+        $vols >/dev/null || exit "$LC_EXIT_FAILED"
+    lc_op_progress "restore marker removed from both volumes${vols:+ and edge_data}"
 }
 
 # lc_rb_start_failed SERVICE — M-RB-START-FAILED; exit 4.
@@ -21613,8 +21666,9 @@ sys.exit(0 if any(x.get("id") == sys.argv[2] for x in f["lifecycle"].get("replac
 lc_step_ab_mark() {
     case "$(lc_jget abort.forward_done)" in
         *'"rb-mark"'*)
+            # shellcheck disable=SC2046
             lc_st_step mark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-                --rp "$(lc_rb_rp)" >/dev/null || exit "$LC_EXIT_FAILED"
+                --rp "$(lc_rb_rp)" $(lc_rb_vols extra) >/dev/null || exit "$LC_EXIT_FAILED"
             lc_op_progress "restore marker written in both volumes for the undo"
             ;;
         *) lc_op_progress "nothing swapped yet: no marker needed" ;;
@@ -21622,7 +21676,9 @@ lc_step_ab_mark() {
 }
 
 lc_step_ab_unswap() {
-    local rc=0
+    local rc=0 vols gone='{"bridge_data": "gone", "bridge_secrets": "gone"}'
+    vols=$(lc_rb_vols all)
+    [ -z "$vols" ] || gone='{"bridge_data": "gone", "bridge_secrets": "gone", "edge_data": "gone"}'
     lc_rb_has_replaced || rc=$?
     if [ "$rc" -eq 2 ]; then
         echo "Error: the volumes could not be read (a facts run in $(lc_rb_engine) failed), so the undo cannot tell whether the swap began; nothing was moved." >&2
@@ -21630,14 +21686,16 @@ lc_step_ab_unswap() {
         exit "$LC_EXIT_STOPPED"
     fi
     if [ "$rc" -eq 0 ]; then
+        # shellcheck disable=SC2086
         lc_st_step unswap --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-            --rp "$(lc_rb_rp)" >/dev/null || exit "$LC_EXIT_FAILED"
-        lc_jset_json swap_phases '{"bridge_data": "gone", "bridge_secrets": "gone"}'
-        lc_op_progress "the data before the rollback is back in place in both volumes"
+            --rp "$(lc_rb_rp)" $vols >/dev/null || exit "$LC_EXIT_FAILED"
+        lc_jset_json swap_phases "$gone"
+        lc_op_progress "the data before the rollback is back in place in both volumes${vols:+ and edge_data}"
     else
+        # shellcheck disable=SC2086
         lc_st_step discard-staging --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" \
-            --rb-id "$(lc_jget rb_id)" >/dev/null || exit "$LC_EXIT_FAILED"
-        lc_jset_json swap_phases '{"bridge_data": "gone", "bridge_secrets": "gone"}'
+            --rb-id "$(lc_jget rb_id)" $vols >/dev/null || exit "$LC_EXIT_FAILED"
+        lc_jset_json swap_phases "$gone"
         lc_op_progress "the staged copy removed"
     fi
 }
@@ -21652,8 +21710,9 @@ lc_step_ab_files() {
 }
 
 lc_step_ab_unmark() {
+    # shellcheck disable=SC2046
     lc_st_step unmark --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --rb-id "$(lc_jget rb_id)" \
-        >/dev/null || exit "$LC_EXIT_FAILED"
+        $(lc_rb_vols extra) >/dev/null || exit "$LC_EXIT_FAILED"
     # --status reads the facts an operation cached last while a journal is
     # active (a taken-over upgrade's is again after this undo): the volumes
     # as the undo left them, not as rb-mark and rb-swap saw them (recheck
@@ -22152,7 +22211,9 @@ print(sum(r.get("bytes") or 0 for r in (f.get("lifecycle") or {}).get("replaced"
 lc_step_finish_delete() {
     local id total=0 b
     for id in $(lc_tool journal-get . ids </dev/null | tr -d '[]",'); do
-        if ! lc_st_step finish --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --id "$id" >/dev/null; then
+        # shellcheck disable=SC2046
+        if ! lc_st_step finish --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --id "$id" \
+                $(lc_finish_vols) >/dev/null; then
             exit "$LC_EXIT_FAILED"
         fi
         b=$(lc_st_get freed_bytes)
