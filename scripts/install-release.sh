@@ -10612,7 +10612,7 @@ lc_verify_upgrade() {
         fi
     fi
     out=$(lc_tool verify-upgrade . --target-schema "${LC_TARGET_SCHEMA:-}" \
-        --project "$LC_PROJECT" --bridge "$LC_BRIDGE_CONTAINER" "${args[@]}" </dev/null) || rc=$?
+        --project "$LC_PROJECT" --bridge "$LC_BRIDGE_CONTAINER" ${args[@]+"${args[@]}"} </dev/null) || rc=$?
     rm -f -- ${sf:+"$sf"} ${rf:+"$rf"}
     if [ "$rc" -ne 0 ]; then
         lc_journal_state verify_failed "$out"
@@ -25920,7 +25920,7 @@ refs = set()
 for m in (json.load(open(sys.argv[1])).get("images") or {}, json.loads(sys.argv[2] or "{}")):
     refs.update(x["ref"] for x in m.values() if isinstance(x, dict) and x.get("ref"))
 print("\n".join(sorted(refs)))' "$resf" "${LC_QS_CURRENT_IMAGES:-{\}}" 2>/dev/null)
-        lc_qs_hold_tags "${tags[@]}"
+        lc_qs_hold_tags ${tags[@]+"${tags[@]}"}
         inputs=$(lc_qs_build_inputs)
         for line in "${LC_QS_RB_TODO[@]}"; do
             svc=${line%% *}

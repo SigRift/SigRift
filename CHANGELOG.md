@@ -273,6 +273,14 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   warning that names the command, and the operation still succeeds. After
   a rollback with the copy of `quickstart.sh` that v0.2.0-rc1 kept, run
   `python3 scripts/scanner_setup.py start --recreate` in the checkout.
+- **On macOS, `--dashboard-only` and the lifecycle commands stopped with
+  "unbound variable" (v0.2.0-rc1).** macOS's `/bin/bash` 3.2 treats the
+  expansion of an empty array as an unset variable under `set -u`:
+  `scripts/quickstart.sh --dashboard-only` stopped at its build, and an
+  upgrade, `--resume`, `--rollback`, a release re-run and the check after
+  an upgrade that took no restore point stopped too. These expansions now
+  give the same words on every bash version, and a test keeps new ones
+  out. Reported and fixed by courier6 (#12, #13).
 - **An `--import --replace` recorded the copies it kept as 0 B
   (v0.2.0-rc1).** The next upgrade's plan then said "(0 B)"; it now
   records their size. In a source checkout, `--status`, `--list-snapshots`
