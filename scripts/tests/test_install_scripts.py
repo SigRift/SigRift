@@ -1315,6 +1315,46 @@ def test_each_lifecycle_op_gives_edge_data_to_uid_1500_before_writing_it(path, s
     assert earlier or (at >= 0 and engine and at < engine.start()), (steps, first)
 
 
+IMPORT_UNDO_STUBS = """
+lc_mv_edge_staged() { [ "$EDGE" = 1 ]; }
+lc_st() { printf '%s\\n' "$*" >> "$LOG"; return 0; }
+lc_st_get() { :; }
+lc_jget() { case "$1" in id) echo 20261202T100000Z ;; *) echo "" ;; esac; }
+lc_mv_bool() { echo 0; }
+lc_mv_img() { echo engine-image; }
+lc_mv_compose_file() { echo held.yml; }
+lc_mv_files_undo() { :; }
+lc_tool() { :; }
+lc_state_path() { echo "$PWD/state"; }
+lc_step_ar_forget() { :; }
+lc_journal_state() { :; }
+docker() { :; }
+LC_PROJECT=proj
+"""
+
+
+@pytest.mark.parametrize("path", [QUICKSTART, INSTALL_RELEASE], ids=lambda p: p.name)
+@pytest.mark.parametrize("edge", [True, False])
+def test_the_undo_of_an_import_discards_every_staged_part(tmp_path, path, edge):
+    """6.2 im-stage: the undo discards the staging of every part. With
+    edge_data staged (an archive with it, into a checkout), --volumes
+    edge_data alone left the two data volumes' staging behind on an
+    --import --replace refused late (im-relate, im-guard)."""
+    from lifecycle_fakes import load_state_tool
+    log = tmp_path / "lc_st.log"
+    lib = tmp_path / "undo.sh"
+    lib.write_text(IMPORT_UNDO_STUBS + function_text(path, "lc_mv_import_undo"))
+    r = bash(f'source "{lib}"; lc_mv_import_undo "refused"',
+             env={"PATH": os.environ["PATH"], "LOG": str(log), "EDGE": "1" if edge else "0"},
+             cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    [call] = [c for c in log.read_text().splitlines() if c.startswith("discard-staging ")]
+    m = re.search(r"--volumes (\S+)", call)
+    parts = load_state_tool().parts_arg({"volumes": m.group(1) if m else None})
+    assert set(parts) == ({"bridge_secrets", "bridge_data", "edge_data"} if edge
+                          else {"bridge_secrets", "bridge_data"}), call
+
+
 # ── install-release.sh: production by default (I1) ───────────────────────
 
 

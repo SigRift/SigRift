@@ -24170,7 +24170,9 @@ lc_mv_edge_staged() {
 # its files-only point, the key and the host part; the journal aborted.
 lc_mv_import_undo() {
     local v net vols="" kept=""
-    ! lc_mv_edge_staged || vols="--volumes edge_data"
+    # discard-staging's --volumes is the whole list of parts it acts on:
+    # every part this import staged (6.2), not edge_data alone.
+    ! lc_mv_edge_staged || vols="--volumes bridge_secrets,edge_data,bridge_data"
     # shellcheck disable=SC2086
     lc_st discard-staging --dir . --project "$LC_PROJECT" --image "$(lc_mv_img)" --rb-id "$(lc_jget id)" \
         $vols >/dev/null 2>&1 || true
