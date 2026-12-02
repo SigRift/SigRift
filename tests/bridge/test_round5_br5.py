@@ -839,6 +839,46 @@ class TestHookNeverWaitsForThirdParties:
 
         asyncio.run(_run())
 
+    def test_a_full_backlog_warning_masks_a_webhook_named_after_its_url(
+        self, caplog
+    ) -> None:
+        """GHSA-cw6m-jh4x-mh3g follow-up, reported by courier6: before 0.2.0
+        a webhook created without a name was named after its full URL, whose
+        path holds a chat token. The backlog-full warning logs the name the
+        way every other delivery warning does (webhook_log_name)."""
+        url = "https://hooks.example.com/services/T0001/B0002/s3cr3tT0ken"
+        mgr = notifications_mod.NotificationManager()
+        mgr._max_pending = 1
+        hook = mgr.add_webhook(url)
+        hook["name"] = url  # as a release before 0.2.0 stored it
+        release = asyncio.Event()
+
+        async def slow_deliver(webhook, alert):
+            await release.wait()
+            return True
+
+        mgr._deliver = slow_deliver
+
+        async def _run() -> None:
+            assert mgr.submit({"severity": "critical", "alert_id": "a1"}) == 1
+            assert mgr.submit({"severity": "critical", "alert_id": "a2"}) == 1
+            assert mgr.backlog_deferred == 1
+            release.set()
+            await mgr.stop_deliveries(grace_seconds=1.0)
+
+        with caplog.at_level(logging.WARNING, logger=notifications_mod.logger.name):
+            asyncio.run(_run())
+        [line] = [
+            r.getMessage()
+            for r in caplog.records
+            if "Webhook delivery backlog full" in r.getMessage()
+        ]
+        assert "for https://hooks.example.com/*** goes to the retry queue" in line
+        assert (
+            notifications_mod.redact_webhook_url(url) == "https://hooks.example.com/***"
+        )
+        assert "s3cr3tT0ken" not in caplog.text and "/services/" not in caplog.text
+
     def test_nothing_to_deliver_starts_nothing(self) -> None:
         mgr = notifications_mod.NotificationManager()
         mgr.add_webhook("https://hooks.example.com/x", severity_filter=["critical"])

@@ -948,7 +948,7 @@ class NotificationManager:
                         "for %s goes to the retry queue (%d deferred so far)",
                         self._max_pending,
                         alert.get("alert_id", ""),
-                        webhook.get("name", webhook.get("id")),
+                        webhook_log_name(webhook),
                         self._backlog_deferred,
                     )
                 self._enqueue_failed(

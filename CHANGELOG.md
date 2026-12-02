@@ -289,7 +289,8 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   name is not masked. A webhook created without a name used to be named
   after its full address, which then reached the audit log, the delivery
   log and the bridge log; it is now named after the masked form, and the
-  bridge log's delivery warnings write the masked form too. Entries
+  bridge log's delivery warnings, the "delivery backlog full" one
+  included, write the masked form too. Entries
   written before this release are not rewritten (the audit chain signs
   them) and still hold full addresses, readable by admins in the audit
   log, its exports and backups. If an account you do not trust had the
