@@ -2463,7 +2463,8 @@ def test_backend_subnet_block_identical_in_both_installers():
 def test_every_installer_checks_the_backend_subnet_before_starting():
     qs = QUICKSTART.read_text()
     assert qs.index("\nensure_backend_subnet .env\n") < qs.index(
-        '\ndocker compose "${SCANNER_COMPOSE_ARGS[@]}" build "${QUICKSTART_SERVICES[@]}"\n'
+        '\ndocker compose ${SCANNER_COMPOSE_ARGS[@]+"${SCANNER_COMPOSE_ARGS[@]}"} build '
+        '${QUICKSTART_SERVICES[@]+"${QUICKSTART_SERVICES[@]}"}\n'
     )
     rel = INSTALL_RELEASE.read_text()
     # A new install: before its start. A re-run and an upgrade: the switch

@@ -10415,7 +10415,7 @@ lc_hold() {
         release_render_compose --port "$(lc_jget target.port)" --owner "${OWNER}" \
             --version "${VERSION}" "${from[1]}"
     fi
-    held=$(lc_tool hold --dir . --project "$LC_PROJECT" "${from[@]}" </dev/null)
+    held=$(lc_tool hold --dir . --project "$LC_PROJECT" ${from[@]+"${from[@]}"} </dev/null)
     [ "${#from[@]}" -eq 0 ] || rm -f -- "${from[1]}"
     lc_tool journal-set . "held=${held}" </dev/null
 }
@@ -10702,7 +10702,7 @@ lc_record_success() {
         --installer "${LC_RUN_SCRIPT:-${LC_SELF_DIR}/$(basename -- "$0")}" --installer-version "${INSTALLER_RELEASE:-dev}" \
         --env-result "${LC_ENV_RESULT:-}" --moved-from "${LC_MOVED_FROM:-}" \
         --schema "${LC_TARGET_SCHEMA:-}" --snapshot "${LC_SNAPSHOT_ID#-}" \
-        --result "${LC_RECORD_RESULT:-ok}" --last-op "$op" "${extra[@]}" \
+        --result "${LC_RECORD_RESULT:-ok}" --last-op "$op" ${extra[@]+"${extra[@]}"} \
         --volume-record "$volrec" </dev/null; then
         rm -f -- "$volrec"
         echo "WARNING: could not write $(lc_state_path)/install.json; the next run checks this install again from its labels and data." >&2
@@ -21682,10 +21682,10 @@ lc_step_rb_record() {
     # (the next run's prev tags and its "same install" test read it).
     [ "${LC_INSTALLER:-release}" != quickstart ] || lc_qs_rb_record_args
     lc_tool write-host-record --dir . --op rollback --project "$LC_PROJECT" --install-type "$LC_INSTALL_TYPE" \
-        "${LC_MV_RB_ARGS[@]}" \
+        ${LC_MV_RB_ARGS[@]+"${LC_MV_RB_ARGS[@]}"} \
         --from "$cur" --to "$v" --installer "${LC_RUN_SCRIPT:-$(pwd -P)/install-release.sh}" \
         --installer-version "${INSTALLER_RELEASE:-dev}" --snapshot "$(lc_jget files_snapshot)" \
-        --with-journal "${up[@]}" --cause "$cause" --restore-point "$rp" --replaced "$rb" \
+        --with-journal ${up[@]+"${up[@]}"} --cause "$cause" --restore-point "$rp" --replaced "$rb" \
         --automatic "$auto" --compose-template "${tmpl:-custom}" ${sha:+--compose-template-sha256 "$sha"} \
         --compose-files-now ${export_sha:+--audit-export-sha256 "$export_sha"} \
         --finish-pending-add "${rb}:${bytes:-0}:${cur}" --last-op rollback --restored-from "$rp" \
@@ -21981,7 +21981,7 @@ lc_rb_main() {
     lc_rb_leftovers
     # 4. the target and its checks
     [ -z "${LC_RB_ID:-}" ] || rid=(--id "$LC_RB_ID")
-    lc_st rp-resolve --dir . "${rid[@]}" --current "$cur" --project "$LC_PROJECT" || exit "$?"
+    lc_st rp-resolve --dir . ${rid[@]+"${rid[@]}"} --current "$cur" --project "$LC_PROJECT" || exit "$?"
     resf="$LC_RB_TMP/resolve.json"
     lc_save_json "$resf" "$LC_ST_JSON"
     rp=$(lc_st_get id)
@@ -22014,12 +22014,12 @@ lc_rb_main() {
     # 7. what it would discard, keep and bring back
     [ "${LC_DRY_RUN:-0}" = 1 ] || guard=(--rf-guard)
     [ "${LC_ACCEPT_SUMMARY_RESET:-0}" = 0 ] || [ "${#guard[@]}" -eq 0 ] || guard+=(--accept-summary-reset)
-    lc_st compare --project "$LC_PROJECT" --image "$engine" --rp "$rp" --dir . "${guard[@]}" || exit "$?"
+    lc_st compare --project "$LC_PROJECT" --image "$engine" --rp "$rp" --dir . ${guard[@]+"${guard[@]}"} || exit "$?"
     cmpf="$LC_RB_TMP/compare.json"
     lc_save_json "$cmpf" "$LC_ST_JSON"
     lc_rb_flag_args
     if [ "${LC_DRY_RUN:-0}" != 1 ]; then
-        lc_tool rb-guards --compare "$cmpf" --resolve "$resf" --cmd "$cmd" "${LC_RB_FLAG_ARGS[@]}" </dev/null
+        lc_tool rb-guards --compare "$cmpf" --resolve "$resf" --cmd "$cmd" ${LC_RB_FLAG_ARGS[@]+"${LC_RB_FLAG_ARGS[@]}"} </dev/null
     fi
     # 8. room to stage it
     lc_st space-plan --dir . --project "$LC_PROJECT" --image "$engine" --kind rollback --rp "$rp" \
@@ -22032,7 +22032,7 @@ lc_rb_main() {
     [ "$was" != 1 ] || gw=1
     lc_tool rb-plan --compare "$cmpf" --resolve "$resf" --images "$imgf" --space "$spf" \
         --current "$cur" --dry-run "${LC_DRY_RUN:-0}" --stack-running "$gw" --cmd "$cmd" \
-        --out "$decf" "${LC_RB_FLAG_ARGS[@]}" </dev/null
+        --out "$decf" ${LC_RB_FLAG_ARGS[@]+"${LC_RB_FLAG_ARGS[@]}"} </dev/null
     if [ "${LC_DRY_RUN:-0}" = 1 ]; then
         exit 0
     fi
