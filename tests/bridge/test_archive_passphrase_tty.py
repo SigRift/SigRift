@@ -113,8 +113,8 @@ class Pty:
                     self.status = st
         return until is None or until(self.out)
 
-    def wait_for(self, text, count=1):
-        assert self.pump(lambda o: o.count(text) >= count), self.out
+    def wait_for(self, text, count=1, deadline=20.0):
+        assert self.pump(lambda o: o.count(text) >= count, deadline), self.out
         return self.out
 
     def wait_asleep(self, pid):
@@ -220,6 +220,107 @@ def test_an_end_signal_at_the_prompt_turns_echo_back_on(sig):
     os.kill(gc, sig)
     out = p.finish()
     assert b"ECHO-AFTER=1 SIGNALED=1 SIG=%d" % sig in out, out
+
+
+def held(sig, make=None):
+    """A Tty factory that holds SIG back the way the race did: with
+    SA_RESTART (siginterrupt False) the C handler notes the signal and a
+    read(2) of the terminal goes on, so the Python handler waits as it did
+    for a signal that landed between the prompt's write and the read."""
+    def factory():
+        t = (make or TOOL.Tty)()
+        signal.siginterrupt(sig, False)
+        return t
+    return factory
+
+
+def test_a_held_back_stop_signal_still_asks_again():
+    """Ctrl-Z whose Python handler the blocking read would hold back: the
+    reader waits for the line in steps of at most 0.25 s, so the handler
+    runs and the prompt starts over without a key typed (before v0.2.1 it
+    waited for the next line)."""
+    def child():
+        t = held(signal.SIGTSTP)()
+        line = t.ask("P1: ")
+        say("READ=%s ECHO=%d" % (line.decode(), echo_on(t.fd)))
+        t.close()
+    p = Pty(child)
+    p.wait_for(b"P1: ")
+    p.wait_asleep(p.pid)
+    os.kill(p.pid, signal.SIGTSTP)
+    p.wait_for(b"P1: ", 2, deadline=5.0)
+    p.send(SECRET + b"\n")
+    out = p.finish()
+    assert b"READ=%s ECHO=0" % SECRET in out, out
+    assert out.count(SECRET) == 1, out
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGQUIT])
+def test_a_held_back_end_signal_still_ends_the_reader_with_echo_on(sig):
+    """SIGTERM or Ctrl-\\ whose Python handler the blocking read would hold
+    back ends the reader within its 0.25 s step, with echo back on."""
+    p = Pty(end_child(held(sig)))
+    gc = grandchild_prompt(p)
+    p.wait_asleep(gc)
+    os.kill(gc, sig)
+    assert p.pump(lambda o: b"ECHO-AFTER=" in o, deadline=5.0), p.out
+    assert b"ECHO-AFTER=1 SIGNALED=1 SIG=%d" % sig in p.finish()
+
+
+def test_a_signal_just_after_echo_is_turned_off_turns_it_back_on():
+    """Tty() installs its handlers before it turns echo off: a SIGTERM the
+    moment echo is off ends the reader with echo back on (before v0.2.1 a
+    signal there left the terminal at -echo)."""
+    class Late(TOOL.Tty):
+        def echo_off(self):
+            TOOL.Tty.echo_off(self)
+            os.kill(os.getpid(), signal.SIGTERM)
+    out = Pty(end_child(Late)).finish()
+    assert b"ECHO-AFTER=1 SIGNALED=1 SIG=%d" % signal.SIGTERM in out, out
+
+
+def test_a_prompt_in_a_background_job_stops_it_and_asks_again_in_the_foreground():
+    """A prompt from a background job of the terminal's session stops the
+    job at once with SIGTTIN, as a read of the terminal does (the 0.25 s
+    wait is only for the foreground: select does no job-control check).
+    Brought to the foreground and continued, it turns echo off again and
+    asks again; the line typed then is never echoed. The job is a real
+    stop and continue: its process group, unlike the pty child's, is not
+    orphaned."""
+    def child():
+        gc = os.fork()
+        if gc == 0:
+            os.setpgid(0, 0)
+            t = TOOL.Tty()
+            line = t.ask("B: ")
+            say("READ=%s ECHO=%d" % (line.decode(), echo_on(t.fd)))
+            t.close()
+            os._exit(0)
+        try:
+            os.setpgid(gc, gc)
+        except OSError:
+            pass
+        say("GC=%d" % gc)
+        _, st = os.waitpid(gc, os.WUNTRACED)
+        say("STOPPED=%d SIG=%d" % (os.WIFSTOPPED(st), os.WSTOPSIG(st) if os.WIFSTOPPED(st) else 0))
+        signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        os.tcsetpgrp(0, gc)  # fg
+        os.kill(gc, signal.SIGCONT)
+        _, st = os.waitpid(gc, 0)
+        os.tcsetpgrp(0, os.getpgrp())
+        say("GC-EXIT=%d" % os.waitstatus_to_exitcode(st))
+    p = Pty(child)
+    assert p.pump(lambda o: re.search(rb"GC=\d+\r?\n", o)), p.out
+    p.others.append(int(re.search(rb"GC=(\d+)\r?\n", p.out).group(1)))
+    p.wait_for(b"STOPPED=", deadline=5.0)
+    assert b"STOPPED=1 SIG=%d" % signal.SIGTTIN in p.out, p.out
+    p.wait_for(b"B: ", 2)
+    p.wait_asleep(p.others[0])
+    p.send(SECRET + b"\n")
+    out = p.finish()
+    assert b"READ=%s ECHO=0" % SECRET in out, out
+    assert out.count(SECRET) == 1, out
+    assert b"GC-EXIT=0" in out, out
 
 
 @pytest.mark.parametrize("cols,rows", [(80, 4), (200, 3)])

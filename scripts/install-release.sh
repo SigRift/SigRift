@@ -15002,15 +15002,19 @@ TTY_STOP_SIGNALS = ("SIGTSTP", "SIGTTIN", "SIGTTOU")
 
 class Tty(object):
     """/dev/tty read-write with echo off (TCSAFLUSH); restored in close()
-    and on SIGINT, SIGTERM, SIGHUP, SIGQUIT and the stop signals. After a
-    stop (Ctrl-Z) and fg, echo is turned off again (and checked) before
-    anything more is read, and the prompt starts over, as readpassphrase(3)
-    does; no process without a controlling terminal ever prompts."""
+    and on SIGINT, SIGTERM, SIGHUP, SIGQUIT and the stop signals (SIGTSTP,
+    SIGTTIN, SIGTTOU), whose handlers are in place before echo is turned
+    off. After a stop (Ctrl-Z) and fg, echo is turned off again (and
+    checked) before anything more is read, and the prompt starts over, as
+    readpassphrase(3) does; no process without a controlling terminal ever
+    prompts. A signal at the prompt is acted on within 0.25 s, even one
+    that lands just before the read starts (wait_line)."""
 
     def __init__(self):
+        import select
         import signal
         import termios
-        self.termios, self.signal = termios, signal
+        self.termios, self.signal, self.select = termios, signal, select
         self.fd, self.saved, self.handlers = None, None, {}
         self.reading, self.stopped = False, False
         self.stop_sigs = set(getattr(signal, n) for n in TTY_STOP_SIGNALS if hasattr(signal, n))
@@ -15020,18 +15024,23 @@ class Tty(object):
             raise PassRefused("NEEDED", "notty")
         try:
             self.saved = termios.tcgetattr(self.fd)
+            # The handlers first: from here on a signal restores the saved
+            # modes, so none can leave the terminal with echo off.
+            for name in TTY_END_SIGNALS + TTY_STOP_SIGNALS:
+                sig = getattr(signal, name, None)
+                if sig is None:
+                    continue
+                try:
+                    self.handlers[sig] = signal.signal(sig, self.on_signal)
+                except (OSError, ValueError):
+                    pass
             self.echo_off()
         except (termios.error, OSError, PassRefused):
             self.close()
             raise PassRefused("NEEDED", "echo")
-        for name in TTY_END_SIGNALS + TTY_STOP_SIGNALS:
-            sig = getattr(signal, name, None)
-            if sig is None:
-                continue
-            try:
-                self.handlers[sig] = signal.signal(sig, self.on_signal)
-            except (OSError, ValueError):
-                pass
+        except BaseException:
+            self.close()
+            raise
 
     def quiet(self, fn):
         """FN() with SIGTTOU ignored, so tcsetattr from a background job
@@ -15127,9 +15136,26 @@ class Tty(object):
             finally:
                 self.reading = False
 
+    def wait_line(self):
+        """Wait until a read of the terminal does not block, in steps of
+        0.25 s. A signal that lands between the last bytecode and the start
+        of a blocking read(2) is only noted by CPython's C handler, and
+        on_signal would wait for the next line typed; each step returns to
+        Python, where it runs. A background job does not wait here: select
+        does no job-control check, and the read stops the job (SIGTTIN)."""
+        while True:
+            try:
+                if os.tcgetpgrp(self.fd) != os.getpgrp():
+                    return
+                if self.select.select([self.fd], [], [], 0.25)[0]:
+                    return
+            except (OSError, ValueError):
+                return
+
     def read_line(self):
         buf = b""
         while len(buf) < AR_PP_MAX:
+            self.wait_line()
             b = os.read(self.fd, 1)
             if not b or b == b"\n":
                 break
@@ -15221,8 +15247,9 @@ def pp_read(fd, export, a, archive_dir=None, attempt=None):
         if not line:
             raise PassRefused("NEEDED", "stdin")
         return pp_canonical(line, export, names=names).encode("utf-8")
-    tty = Tty()
+    tty = None
     try:
+        tty = Tty()
         if not export:
             label = esc(a.get("file") or "the archive")
             for _try in range(3):
@@ -15267,7 +15294,8 @@ def pp_read(fd, export, a, archive_dir=None, attempt=None):
             last = PassRefused("MISMATCH")
         raise last or PassRefused("MISMATCH")
     finally:
-        tty.close()
+        if tty is not None:
+            tty.close()
 
 
 def socket_hostname():

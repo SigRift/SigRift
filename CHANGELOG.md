@@ -7,6 +7,27 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.2.1] — unreleased
+
+This patch release fixes the archive passphrase prompt's handling of
+signals and hardens the lifecycle commands against odd content in the data
+volumes. Upgrade as for v0.2.0: run this release's `install-release.sh`,
+or `git pull && scripts/quickstart.sh` in a source checkout.
+
+### Fixed
+- **A signal at the archive passphrase prompt could wait for Enter.** A
+  SIGINT, SIGTERM, SIGHUP, SIGQUIT or Ctrl-Z that reached `--export` or
+  `--import` in the few microseconds between the prompt and the start of
+  its read was acted on only after the next line typed. Echo stayed off and
+  nothing typed was shown or used, but the prompt did not stop, end or
+  start over until Enter. Such a signal is now acted on within 0.25 s. A
+  person at the keyboard cannot hit this window; automation that signals
+  the instant the prompt appears could, and it made a CI test flaky. A
+  prompt in a background job still stops the job at once.
+- A signal that reached the passphrase prompt just after it turned echo
+  off, before its signal handlers were in place, could leave the terminal
+  with echo off. The handlers are now in place first.
+
 ## [0.2.0] — 2026-12-03
 
 This release adds a guarded upgrade system. A release install now
