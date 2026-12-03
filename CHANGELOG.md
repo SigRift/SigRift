@@ -53,6 +53,11 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
   `scripts/quickstart.sh` (Ctrl-C or SIGTERM during the transfer) left its
   staging folder `models/.model-download.*` behind. It is now removed, as
   it already was with newer versions of bash.
+- A refusal because of a restore marker that no journal names pointed to
+  the TROUBLESHOOTING section on leftover `.sigrift-replaced-*` and
+  `.sigrift-restore-*` directories, which does not cover markers. It now
+  names "A restore marker without a journal", which says what to check
+  before a marker is removed.
 
 ## [0.2.0] — 2026-12-03
 

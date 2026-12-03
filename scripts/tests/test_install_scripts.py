@@ -1483,7 +1483,7 @@ def test_the_leftover_refusal_escapes_what_the_volumes_hold_and_names_the_volume
         assert ("bridge_data holds .sigrift-restore-incomplete (roll\\x1b[2Jback\\x9b \\udcff\\x7f)"
                 " from an earlier restore that no journal here names, so this run does not touch "
                 "the data (in the Docker volume lab_bridge_data); TROUBLESHOOTING.md, "
-                "\".sigrift-replaced-* or .sigrift-restore-* in a data volume\", says how to remove "
+                "\"A restore marker without a journal\", says what to check before you remove "
                 "it.") in r.stderr, r.stderr
         assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", r.stderr)
         staging = {"markers": {}, "lifecycle": {"staging": [
@@ -1491,6 +1491,8 @@ def test_the_leftover_refusal_escapes_what_the_volumes_hold_and_names_the_volume
         r = run(staging)
         assert r.returncode == 3 and "edge_data holds .sigrift-restore-20261201T000000Z from an " \
             "earlier restore" in r.stderr, r.stderr
+        assert "TROUBLESHOOTING.md, \".sigrift-replaced-* or .sigrift-restore-* in a data " \
+            "volume\", says how to remove it." in r.stderr, r.stderr
         assert run(staging, "replaced").stdout == "ok\n"
         for phase, refused in (("done", False), ("none", False), ("unparsed", True), ("out", True)):
             facts = {"markers": {}, "lifecycle": {"staging": [], "replaced": [

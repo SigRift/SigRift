@@ -214,6 +214,8 @@ def deep_tree(top, levels):
         os.close(fd)
 
 
+# A 2000-level tree: 56-93 s on macOS's APFS under a full parallel run.
+@pytest.mark.timeout(600)
 def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
     """edge_data is the RF scanner's data directory: what code there could
     plant never stops, hangs or crashes the facts, and nothing but a real
@@ -287,6 +289,8 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
     assert rc == 1 and r["code"] == "phase", r
 
 
+# A 2000-level tree: 56-93 s on macOS's APFS under a full parallel run.
+@pytest.mark.timeout(600)
 def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns, tmp_path):
     """st_rmtree (finish, swap's staging, discard) works down a stack of
     directory fds: a tree deeper than the recursion limit and longer than
@@ -318,6 +322,57 @@ def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns,
     ns["st_rmtree"](str(link))
     assert not os.path.lexists(link) and (outside / "keep").exists()
     ns["st_rmtree"](str(tmp_path / "gone"))
+
+
+def test_st_rmtree_keeps_its_fd_cap_and_finishes_the_levels_it_opens_again(ns, tmp_path,
+                                                                           monkeypatch):
+    """Past ST_RMTREE_FDS levels st_rmtree closes the shallowest fds and
+    opens those levels again by name on the way up. At most
+    ST_RMTREE_FDS + 2 fds of its own are open at once (the top's, and one
+    more while it opens a level; os.scandir's own duplicate comes on top).
+    Each level here lists its deeper level first, so every level it opens
+    again still has an entry left, and that entry is removed too."""
+    cap = ns["ST_RMTREE_FDS"]
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    d, dirs = top, 1
+    for _ in range(cap * 2 + 10):
+        (d / "s").mkdir(parents=True)
+        (d / "s" / "f").write_text("x")
+        d, dirs = d / "n", dirs + 2
+    d.mkdir()
+    real_open, real_close, real_scandir = os.open, os.close, os.scandir
+    held, seen = set(), {"opens": 0, "most": 0}
+
+    def counting_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
+        held.add(fd)
+        seen["opens"] += 1
+        seen["most"] = max(seen["most"], len(held))
+        return fd
+
+    def counting_close(fd):
+        held.discard(fd)
+        real_close(fd)
+
+    class DeeperFirst:
+        def __init__(self, fd):
+            self.it = real_scandir(fd)
+
+        def __enter__(self):
+            return iter(sorted(self.it, key=lambda e: e.name != "n"))
+
+        def __exit__(self, *exc):
+            self.it.close()
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", counting_open)
+        m.setattr(os, "close", counting_close)
+        m.setattr(os, "scandir", DeeperFirst)
+        ns["st_rmtree"](str(top))
+    assert not os.path.lexists(top)
+    assert not held
+    assert seen["most"] <= cap + 2, seen
+    assert seen["opens"] > dirs, seen  # levels were opened again
 
 
 def test_st_rmtree_removes_a_readable_but_not_searchable_directory(ns, tmp_path):

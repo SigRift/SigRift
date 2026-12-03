@@ -17505,7 +17505,9 @@ ST_PHASES = ("none", "out", "out-done", "in-done", "kept-done", "done",
 # then at least what was counted).
 ST_SMALL_JSON = 16 << 10
 ST_WALK_LIMIT = 1000000
-# st_rmtree keeps at most this many directory fds open at once.
+# st_rmtree keeps the fds of at most this many levels below the top open.
+# With the top's own, one more while it opens a level, and the one
+# os.scandir duplicates, that is at most ST_RMTREE_FDS + 3 fds at once.
 ST_RMTREE_FDS = 64
 ST_DB = "detections.db"
 ST_CAPTURES = ("iq_captures", "pcap_captures")
@@ -22440,10 +22442,11 @@ sys.exit(0 if isinstance(f, dict) and isinstance(f.get("lifecycle"), dict)
 # replaced copy not in phase done that no journal names. replaced
 # (--rollback --finish): a replaced copy finish would not remove (phase
 # neither done nor none), refused before its journal starts. The refusal
-# names the Docker volume (TROUBLESHOOTING.md says how to remove one), and
-# every value read from the volumes is escaped (Appendix C).
+# names the Docker volume and the TROUBLESHOOTING.md section for what it
+# found (a leftover directory: how to remove it; a marker: what to check
+# first), and every value read from the volumes is escaped (Appendix C).
 lc_rb_leftovers() {
-    local out vol name
+    local out vol name section
     out=$(python3 -I -c 'import json, sys
 def esc(t):
     return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
@@ -22470,7 +22473,12 @@ for r in lc.get("replaced") or []:
     vol=${out%%$'\t'*}
     name=$(docker volume ls -q --filter "label=com.docker.compose.project=${LC_PROJECT}" \
         --filter "label=com.docker.compose.volume=${vol}" 2>/dev/null | head -1) || name=""
-    lc_refuse "$(lc_here_cmd --status)" "${out#*$'\t'} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, \".sigrift-replaced-* or .sigrift-restore-* in a data volume\", says how to remove it."
+    section='".sigrift-replaced-* or .sigrift-restore-* in a data volume", says how to remove it'
+    case "${out#*$'\t'}" in
+        *" holds .sigrift-restore-incomplete ("*)
+            section='"A restore marker without a journal", says what to check before you remove it' ;;
+    esac
+    lc_refuse "$(lc_here_cmd --status)" "${out#*$'\t'} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, ${section}."
 }
 
 # ── --snapshot (6.5) ─────────────────────────────────────────────────
