@@ -37,6 +37,14 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
   `--rollback --finish` and was then refused inside the run. It is now
   listed as unparsed and refused before anything starts. Only code running
   in the RF scanner's container could plant such a file in `edge_data`.
+- The removal of a rollback's kept copy or a staging directory again
+  removes a directory that can be read but not searched (mode 0400) and
+  holds only directories; v0.2.0 left such a tree in place. It changes a
+  mode only without following a symlink, so a symlink swapped in during
+  the removal never changes a mode outside the tree, and an entry whose
+  type cannot be read no longer keeps the rest of its directory from being
+  removed. No SigRift writer creates such modes; code running in the RF
+  scanner's container could.
 
 ## [0.2.0] — 2026-12-03
 

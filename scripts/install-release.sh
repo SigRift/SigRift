@@ -17835,7 +17835,9 @@ def st_rmtree(path):
     stack of directory fds, never through a symlink: a tree deeper than
     the recursion limit (shutil.rmtree recurses on Python 3.11, the bridge
     image's) or longer than PATH_MAX, as edge_data's RF scanner can make,
-    is removed too. Best effort, as before: what cannot be removed stays."""
+    is removed too. Best effort, as before: what cannot be removed stays.
+    A mode is changed only through an fd or without following a symlink, so
+    a symlink swapped in meanwhile never changes a mode outside the tree."""
     if not os.path.lexists(path):
         return
     if not os.path.isdir(path) or os.path.islink(path):
@@ -17847,10 +17849,19 @@ def st_rmtree(path):
         try:
             return os.open(name, flags, dir_fd=dir_fd)
         except PermissionError:
+            # The parent may be readable but not searchable (0400): it is in
+            # the tree, so it is made 0700 first, then the directory itself.
+            # On Linux, glibc refuses a no-follow chmod of a symlink
+            # (ValueError with dir_fd, NotImplementedError without).
+            if dir_fd is not None:
+                try:
+                    os.chmod(dir_fd, 0o700)
+                except OSError:
+                    pass
             try:
-                os.chmod(name, 0o700, dir_fd=dir_fd)
+                os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
                 return os.open(name, flags, dir_fd=dir_fd)
-            except OSError:
+            except (OSError, ValueError, NotImplementedError):
                 return None
         except OSError:
             return None
@@ -17874,11 +17885,19 @@ def st_rmtree(path):
                     return
 
     def listing(fd):
+        # An entry whose type cannot be read is taken for a file (its unlink
+        # may fail, and it then stays); the others are still listed.
+        out = []
         try:
             with os.scandir(fd) as it:
-                return [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
+                for e in it:
+                    try:
+                        out.append((e.name, e.is_dir(follow_symlinks=False)))
+                    except OSError:
+                        out.append((e.name, False))
         except OSError:
-            return []
+            pass
+        return out
 
     top = opendir(path, None)
     if top is None:

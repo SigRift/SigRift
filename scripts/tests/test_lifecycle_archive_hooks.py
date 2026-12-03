@@ -320,6 +320,57 @@ def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns,
     ns["st_rmtree"](str(tmp_path / "gone"))
 
 
+def test_st_rmtree_removes_a_readable_but_not_searchable_directory(ns, tmp_path):
+    """A directory with read but no search permission (0400) that holds
+    only directories: they are listed but cannot be opened or chmodded
+    through it, so it is made 0700 first (v0.2.0 left the tree; the
+    shutil.rmtree it replaced recovered on a second call)."""
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    ro = top / "ro"
+    (ro / "a" / "deeper").mkdir(parents=True)
+    (ro / "b").mkdir()
+    ro.chmod(0o400)
+    try:
+        ns["st_rmtree"](str(top))
+    finally:
+        if ro.exists():
+            ro.chmod(0o700)
+    assert not os.path.lexists(top)
+
+
+def test_st_rmtree_never_changes_a_mode_through_a_symlink_swapped_in(ns, tmp_path, monkeypatch):
+    """A locked directory swapped for a symlink between the failed open and
+    the chmod retry (code in the scan container can race st_rmtree in
+    edge_data): the retry does not follow it, so the target's mode stays."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o500)
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    (top / "locked").mkdir(parents=True)
+    (top / "locked").chmod(0)
+    real_open, swapped = os.open, []
+
+    def racing_open(path, flags, mode=0o777, *, dir_fd=None):
+        try:
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+        except PermissionError:
+            if path == "locked" and not swapped:
+                swapped.append(path)
+                (top / "locked").chmod(0o700)
+                (top / "locked").rename(top / "was-locked")
+                (top / "locked").symlink_to(outside)
+            raise
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(os, "open", racing_open)
+            ns["st_rmtree"](str(top))
+    finally:
+        mode = outside.stat().st_mode & 0o777
+        outside.chmod(0o700)
+    assert swapped and mode == 0o500, oct(mode)
+    assert (top / "locked").is_symlink()
+
+
 def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, monkeypatch):
     pki = v.tmp / "pki"
     (pki / "certs").mkdir(parents=True)
