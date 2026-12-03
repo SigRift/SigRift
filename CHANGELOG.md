@@ -49,6 +49,10 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
   than this folder's move marker, it printed that marker's fields as they
   were, terminal control characters included. They are now escaped, as
   everything else read from the volumes is.
+- On macOS with the system bash (3.2), an interrupted model download in
+  `scripts/quickstart.sh` (Ctrl-C or SIGTERM during the transfer) left its
+  staging folder `models/.model-download.*` behind. It is now removed, as
+  it already was with newer versions of bash.
 
 ## [0.2.0] — 2026-12-03
 

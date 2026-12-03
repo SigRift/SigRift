@@ -27400,7 +27400,11 @@ for a in data.get("assets", []):
         echo "    Could not create model download staging directory. Skipping." >&2
         return 1
     fi
-    trap 'rm -rf -- "$download_dir"' EXIT
+    # The path goes into the trap's text: bash 3.2 runs this subshell's EXIT
+    # trap after the function's locals are gone, where set -u stopped it
+    # before anything was removed.
+    # shellcheck disable=SC2064
+    trap "rm -rf -- $(printf '%q' "$download_dir")" EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
 
