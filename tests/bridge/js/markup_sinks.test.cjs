@@ -614,6 +614,31 @@ test('a wideband peak keeps its reported frequency and class as data, flat or gr
     }
 });
 
+test('wideband peaks whose class or node is named after an inherited object property each get a group that starts collapsed', async () => {
+    const names = ['constructor', '__proto__', 'toString'];
+    for (const field of ['signal_class', 'node_id']) {
+        const f = bootDashboard({
+            ids: ['tbody:wb-peaks-tbody', 'wb-peaks-empty', 'wb-peaks-badge', 'select:wb-peaks-group'],
+            routes: url => (url.startsWith('/api/spectrum/monitor/peaks?')
+                ? { peaks: names.map((name, i) => ({ freq_hz: 433e6 + i * 1e6, power_dbm: -40, node_id: 'edge-1', signal_class: 'fm', classified: true, [field]: name })) }
+                : undefined),
+        });
+        await settle();
+        f.load('chart_utils.js', 'spectrum_analysis.js');
+        const monitor = new f.context.WidebandMonitor(f.db);
+        monitor._loadPeaks();
+        await settle();
+        const headers = () => f.el('wb-peaks-tbody').querySelectorAll('.wb-peaks-group-header');
+        // Grouped as the monitor starts, then as the operator's choice leaves it.
+        for (const how of ['preset', 'chosen']) {
+            if (how === 'preset') { monitor._peaksGroupBy = field; monitor._renderPeaksTable(monitor._peaks); }
+            else { const select = f.el('wb-peaks-group'); select.value = field; select.dispatchEvent(new f.context.Event('change')); }
+            assert.deepEqual(headers().map(header => header.getAttribute('data-peaks-group')).sort(), [...names].sort(), field + ', ' + how);
+            assert.deepEqual(headers().map(header => header.classList.contains('collapsed')), [true, true, true], field + ', ' + how);
+        }
+    }
+});
+
 /* ------------------------------------------------------------------ */
 /* Deployment status (deployment.js)                                   */
 /* ------------------------------------------------------------------ */
