@@ -10,6 +10,13 @@ the generated passphrase's lines are erased by the rows they took at the
 terminal's width; a terminal on fd 4 without a controlling terminal is
 M-AR-PASSPHRASE-NEEDED, not an OSError. No sleeps: every wait is a select
 on the pty with an overall deadline.
+
+A signal is sent only once the reader is asleep, waiting for the line, as
+it is when a person presses Ctrl-Z or Ctrl-\\ at the prompt. A signal sent
+the instant the prompt shows can land between the prompt's write and the
+wait: CPython's C handler only notes it, and a reader blocked in read(2)
+ran the Python handler at the next line typed (seen on CI under coverage).
+A failed test leaves no child, grandchild or pty behind.
 """
 
 from __future__ import annotations
@@ -37,6 +44,34 @@ pytestmark = [pytest.mark.timeout(60),
               pytest.mark.skipif(not hasattr(os, "fork"), reason="needs a pty")]
 TOOL = load_state_tool()
 SECRET = b"typed-secret-passphrase"
+OPEN = []
+
+
+def asleep(pid):
+    """Whether PID sleeps interruptibly (state S), as the reader does while
+    it waits for the line: a signal then interrupts the wait and its Python
+    handler runs at once. None when that cannot be told. Linux: the state
+    in /proc/PID/stat. Elsewhere: ps(1)'s state, S or I (idle)."""
+    try:
+        with open("/proc/%d/stat" % pid, "rb") as f:
+            return f.read().rpartition(b")")[2].split()[:1] == [b"S"]
+    except OSError:
+        pass
+    try:
+        state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                               capture_output=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return state[:1] in (b"S", b"I") if state else None
+
+
+@pytest.fixture(autouse=True)
+def reap_ptys():
+    """A failing test kills its child (and the child's own children) and
+    closes the pty, so nothing is left behind for the next test."""
+    yield
+    while OPEN:
+        OPEN.pop().kill()
 
 
 class Pty:
@@ -55,6 +90,8 @@ class Pty:
             os._exit(code)
         self.out = b""
         self.status = None
+        self.others = []
+        OPEN.append(self)
 
     def pump(self, until=None, deadline=20.0):
         end = time.monotonic() + deadline
@@ -71,10 +108,8 @@ class Pty:
                     break
                 self.out += chunk
             if self.status is None:
-                done, st = os.waitpid(self.pid, os.WNOHANG | os.WUNTRACED)
-                if done and os.WIFSTOPPED(st):
-                    os.kill(self.pid, signal.SIGCONT)  # fg
-                elif done:
+                done, st = os.waitpid(self.pid, os.WNOHANG)
+                if done:
                     self.status = st
         return until is None or until(self.out)
 
@@ -82,16 +117,36 @@ class Pty:
         assert self.pump(lambda o: o.count(text) >= count), self.out
         return self.out
 
+    def wait_asleep(self, pid):
+        """Pump until PID (this child or one of its own) sleeps."""
+        assert self.pump(lambda o: asleep(pid) is not False), (
+            "%d never seen asleep" % pid, self.out)
+
     def send(self, data):
         os.write(self.fd, data)
 
     def finish(self):
         self.pump(lambda o: self.status is not None)
+        self.kill()
+        return self.out
+
+    def kill(self):
+        """SIGKILL to the child, its process group and OTHERS (pids it
+        reported) unless it has exited; then reap it and close the pty."""
+        if self.fd is None:
+            return
         if self.status is None:
-            os.kill(self.pid, signal.SIGKILL)
+            for kill, pid in [(os.killpg, self.pid), (os.kill, self.pid)] + [
+                    (os.kill, p) for p in self.others]:
+                try:
+                    kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
             _, self.status = os.waitpid(self.pid, 0)
         os.close(self.fd)
-        return self.out
+        self.fd = None
+        if self in OPEN:
+            OPEN.remove(self)
 
 
 def echo_on(fd):
@@ -116,6 +171,7 @@ def test_a_stop_and_resume_keeps_echo_off_and_asks_again():
         t.close()
     p = Pty(child)
     p.wait_for(b"P1: ")
+    p.wait_asleep(p.pid)
     os.kill(p.pid, signal.SIGTSTP)
     p.wait_for(b"P1: ", 2)  # asked again after the resume
     p.send(SECRET + b"\n")
@@ -125,26 +181,45 @@ def test_a_stop_and_resume_keeps_echo_off_and_asks_again():
     assert os.waitstatus_to_exitcode(p.status) == 0
 
 
-def test_sigquit_at_the_prompt_turns_echo_back_on():
-    """Ctrl-\\ ends the reader with the terminal as it was (2.4: echo
-    restored on every exit path); RLIMIT_CORE 0 keeps the default action
-    from writing a core."""
+def grandchild_prompt(p):
+    """The pid of the grandchild once its prompt shows: its "GC=" line and
+    its "Q: " can reach the pty in either order."""
+    assert p.pump(lambda o: re.search(rb"GC=\d+\r?\n", o) and b"Q: " in o), p.out
+    gc = int(re.search(rb"GC=(\d+)\r?\n", p.out).group(1))
+    p.others.append(gc)
+    return gc
+
+
+def end_child(make=None):
+    """The child of the end-signal tests: a grandchild prompts (on the
+    same terminal, in the same process group) and the child reports the
+    terminal's echo and how the grandchild ended once it has."""
     def child():
         gc = os.fork()
         if gc == 0:
             TOOL.ar_setrlimit()
-            t = TOOL.Tty()
+            t = (make or TOOL.Tty)()
             t.ask("Q: ")
             os._exit(0)
         say("GC=%d" % gc)
         _, st = os.waitpid(gc, 0)
-        say("ECHO-AFTER=%d SIGNALED=%d" % (echo_on(0), os.WIFSIGNALED(st)))
-    p = Pty(child)
-    out = p.wait_for(b"Q: ")
-    gc = int(re.search(rb"GC=(\d+)", out).group(1))
-    os.kill(gc, signal.SIGQUIT)
+        say("ECHO-AFTER=%d SIGNALED=%d SIG=%d" % (
+            echo_on(0), os.WIFSIGNALED(st), os.WTERMSIG(st) if os.WIFSIGNALED(st) else 0))
+    return child
+
+
+@pytest.mark.parametrize("sig", [signal.SIGQUIT, signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_an_end_signal_at_the_prompt_turns_echo_back_on(sig):
+    """Ctrl-\\ (and SIGTERM, SIGINT, SIGHUP) ends the reader with the
+    terminal as it was (2.4: echo restored on every exit path), by that
+    signal's default action; RLIMIT_CORE 0 keeps SIGQUIT's from writing a
+    core."""
+    p = Pty(end_child())
+    gc = grandchild_prompt(p)
+    p.wait_asleep(gc)
+    os.kill(gc, sig)
     out = p.finish()
-    assert b"ECHO-AFTER=1 SIGNALED=1" in out, out
+    assert b"ECHO-AFTER=1 SIGNALED=1 SIG=%d" % sig in out, out
 
 
 @pytest.mark.parametrize("cols,rows", [(80, 4), (200, 3)])
