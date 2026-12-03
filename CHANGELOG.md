@@ -45,6 +45,10 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
   type cannot be read no longer keeps the rest of its directory from being
   removed. No SigRift writer creates such modes; code running in the RF
   scanner's container could.
+- When `--reactivate` refused because a bridge volume held a marker other
+  than this folder's move marker, it printed that marker's fields as they
+  were, terminal control characters included. They are now escaped, as
+  everything else read from the volumes is.
 
 ## [0.2.0] — 2026-12-03
 

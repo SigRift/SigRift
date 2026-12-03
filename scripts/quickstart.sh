@@ -25553,10 +25553,13 @@ lc_reactivate_main() {
     engine=$(lc_mv_engine_image)
     lc_facts_or_refuse "${engine:-none}"
     bad=$(python3 -I -c 'import json, sys
+def esc(t):
+    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
+                   "\\u%04x" % ord(c) if 0xd800 <= ord(c) <= 0xdfff else c for c in str(t))
 f = json.loads(sys.argv[1] or "{}")
 for v, m in sorted((f.get("markers") or {}).items()):
     if not m or m.get("op") != "move" or m.get("id") != sys.argv[2]:
-        print("%s holds %s" % (v, "no move marker" if not m else ".sigrift-restore-incomplete (%s %s)" % (m.get("op"), m.get("id"))))
+        print("%s holds %s" % (v, "no move marker" if not m else ".sigrift-restore-incomplete (%s %s)" % (esc(m.get("op")), esc(m.get("id")))))
         break' "${LC_FACTS_JSON:-}" "$aid")
     if [ -n "$bad" ]; then
         lc_refuse "$(lc_here_cmd --status)" "${bad}, not the move marker of archive ${aid:0:8}, so this run does not touch the data."
