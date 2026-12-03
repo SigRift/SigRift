@@ -20701,6 +20701,12 @@ def st_op_finish(req, out):
         for e in st_entries(P, (ST_PHASE,)):
             st_rmtree(os.path.join(P, e))
         st_rmtree(P)
+        if os.path.lexists(P):
+            # st_rmtree is best effort: a copy it left is not "removed", so
+            # the caller keeps its finish_pending entry and can try again.
+            raise StError("left", "%s in %s could not be removed completely (a mode or "
+                          "a mount there forbids it); what is left stays"
+                          % (os.path.basename(P), vol))
         removed.append(rid)
         out.step(members=1)
     st_fsync_dir(V)

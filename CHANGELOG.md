@@ -27,6 +27,11 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
 - A signal that reached the passphrase prompt just after it turned echo
   off, before its signal handlers were in place, could leave the terminal
   with echo off. The handlers are now in place first.
+- `--rollback --finish`, and an upgrade that removes the copies a rollback
+  kept, reported a copy as removed even when part of it could not be
+  removed (a directory mode or a mount there forbade it), and then forgot
+  it. Such a copy is now an error that names it, and it stays listed for
+  the next `--rollback --finish`.
 
 ## [0.2.0] — 2026-12-03
 
