@@ -18160,7 +18160,9 @@ def st_lifecycle(roots):
     Only what a rollback or import makes is listed: a real directory (not
     a symlink) named .sigrift-replaced-<id> or .sigrift-restore-<id> with
     a rollback or import id (ST_ID, as finish requires). A phase that is
-    not one of ST_PHASES is "unparsed", and the phase and carried files are
+    not one of ST_PHASES is "unparsed", as is a phase file that says "none"
+    (which only its absence means; no writer writes it), and the phase and
+    carried files are
     read only when regular and small (st_read_small_json): edge_data's
     root is the RF scanner's data directory. Each volume's sizes walk at
     most ST_WALK_LIMIT entries ("partial": the size is at least bytes)."""
@@ -18192,7 +18194,8 @@ def st_lifecycle(roots):
                 ph, state = st_read_small_json(os.path.join(p, ST_PHASE))
                 phase = "none" if state == "absent" else (
                     ph["phase"] if state == "ok" and isinstance(ph, dict)
-                    and ph.get("phase") in ST_PHASES else "unparsed")
+                    and ph.get("phase") in ST_PHASES and ph["phase"] != "none"
+                    else "unparsed")
                 entry = {"volume": vol, "id": rid, "phase": phase, "bytes": size}
             else:
                 try:

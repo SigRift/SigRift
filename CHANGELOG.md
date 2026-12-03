@@ -32,6 +32,11 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
   removed (a directory mode or a mount there forbade it), and then forgot
   it. Such a copy is now an error that names it, and it stays listed for
   the next `--rollback --finish`.
+- A rollback's kept copy whose phase file says `none` (only a missing phase
+  file means that, and SigRift never writes one) passed the check of
+  `--rollback --finish` and was then refused inside the run. It is now
+  listed as unparsed and refused before anything starts. Only code running
+  in the RF scanner's container could plant such a file in `edge_data`.
 
 ## [0.2.0] — 2026-12-03
 

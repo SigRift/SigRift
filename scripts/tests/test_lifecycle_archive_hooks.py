@@ -254,6 +254,9 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
          json.dumps({"phase": "done", "pad": "x" * ns["ST_SMALL_JSON"]}))
     copy(".sigrift-replaced-20261201T001400Z", json.dumps({"phase": "\x1b]0;x\x07done"}))
     copy(".sigrift-replaced-20261201T001500Z", "[1, 2]")
+    # "none" is what a missing phase file means; no writer writes it, and
+    # finish refuses one that says it (it would pass the pre-check).
+    copy(".sigrift-replaced-20261201T001800Z", json.dumps({"format": 1, "phase": "none"}))
     deep = copy(".sigrift-replaced-20261201T001600Z")
     deep_tree(deep, 2000)
     staged = v.edge / ".sigrift-restore-20261201T001700Z"
@@ -266,7 +269,7 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
     got = dict((x["id"], x["phase"]) for x in f["lifecycle"]["replaced"] if x["volume"] == "edge_data")
     assert got == {RB: "done", "20261201T001200Z": "unparsed", "20261201T001300Z": "unparsed",
                    "20261201T001400Z": "unparsed", "20261201T001500Z": "unparsed",
-                   "20261201T001600Z": "done"}, got
+                   "20261201T001600Z": "done", "20261201T001800Z": "unparsed"}, got
     [d] = [x for x in f["lifecycle"]["replaced"] if x["id"] == "20261201T001600Z"]
     assert d["bytes"] > 0 and "partial" not in d
     assert [(x["id"], x["staged"]) for x in f["lifecycle"]["staging"]] == [
@@ -280,6 +283,8 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
                       edge_dir=str(v.edge))
     assert rc == 0 and r["removed"] == [RB], r
     assert (v.edge / ".sigrift-replaced-20261201T000102Z").is_symlink() and (v.data / "detections.db").exists()
+    rc, r, _ = v.call("finish", volume="edge_data", ids=["20261201T001800Z"], edge_dir=str(v.edge))
+    assert rc == 1 and r["code"] == "phase", r
 
 
 def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns, tmp_path):
