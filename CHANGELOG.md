@@ -59,6 +59,9 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
   names "A restore marker without a journal", which says what to check
   before a marker is removed.
 
+### Known limits
+- The known limits of v0.2.0 still apply.
+
 ## [0.2.0] — 2026-12-03
 
 This release adds a guarded upgrade system. A release install now

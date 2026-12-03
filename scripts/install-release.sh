@@ -17838,8 +17838,9 @@ def st_rmtree(path):
     the recursion limit (shutil.rmtree recurses on Python 3.11, the bridge
     image's) or longer than PATH_MAX, as edge_data's RF scanner can make,
     is removed too. Best effort, as before: what cannot be removed stays.
-    A mode is changed only through an fd or without following a symlink, so
-    a symlink swapped in meanwhile never changes a mode outside the tree."""
+    A mode inside the tree is changed only through an fd or without
+    following a symlink, so a symlink swapped in meanwhile never changes a
+    mode outside it (only PATH's parent is changed by its path)."""
     if not os.path.lexists(path):
         return
     if not os.path.isdir(path) or os.path.islink(path):
@@ -18056,11 +18057,11 @@ def st_lifecycle(roots):
     a symlink) named .sigrift-replaced-<id> or .sigrift-restore-<id> with
     a rollback or import id (ST_ID, as finish requires). A phase that is
     not one of ST_PHASES is "unparsed", as is a phase file that says "none"
-    (which only its absence means; no writer writes it), and the phase and
-    carried files are
-    read only when regular and small (st_read_small_json): edge_data's
-    root is the RF scanner's data directory. Each volume's sizes walk at
-    most ST_WALK_LIMIT entries ("partial": the size is at least bytes)."""
+    (which only its absence means; no writer writes it). The phase and
+    carried files are read only when regular and small
+    (st_read_small_json): edge_data's root is the RF scanner's data
+    directory. Each volume's sizes walk at most ST_WALK_LIMIT entries
+    ("partial": the size is at least bytes)."""
     out = {"replaced": [], "staging": []}
     for vol, root in roots:
         try:
