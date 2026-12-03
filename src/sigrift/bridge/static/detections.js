@@ -1150,7 +1150,7 @@ DetectionDashboard.prototype._renderAnomalyQueueGrouped = function(c, filtered) 
     // Group anomalies by the selected group key
     var items = filtered || this.anomalies;
     var s = this;
-    var groups = {};
+    var groups = Object.create(null);
     var groupOrder = [];
     for (var i = 0; i < items.length; i++) {
         var a = items[i];

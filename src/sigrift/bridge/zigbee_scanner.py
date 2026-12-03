@@ -982,12 +982,13 @@ class EZSPScanner:
             elif dst_mode == 3:  # 64-bit dest
                 pos += 10  # PAN(2) + long addr(8)
 
-            # Intra-PAN compression
+            # Intra-PAN compression: without it a source PAN precedes the
+            # source address. Skip it before the length checks below.
             pan_compress = (fc >> 6) & 0x01
+            if not pan_compress:
+                pos += 2
 
             if src_mode == 2 and pos + 2 <= len(data):
-                if not pan_compress:
-                    pos += 2  # skip src PAN
                 src_short = struct.unpack_from("<H", data, pos)[0]
                 key = f"0x{src_short:04X}"
                 if key not in seen and src_short not in (0x0000, 0xFFFF, 0xFFFE):
@@ -1017,8 +1018,6 @@ class EZSPScanner:
                         "parent_addr": "",
                     }
             elif src_mode == 3 and pos + 8 <= len(data):
-                if not pan_compress:
-                    pos += 2
                 src_bytes = data[pos : pos + 8]
                 ieee = ":".join(f"{b:02X}" for b in reversed(src_bytes))
                 if ieee not in seen:
