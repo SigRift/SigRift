@@ -14,12 +14,18 @@ Launch:
 Single-GPU debug launch:
     python training/train_open_default.py --single-gpu --epochs 5
 
+Apple silicon (Metal/MPS), one process:
+    python training/train_open_default.py --device mps
+
+``--device auto`` (the default) uses CUDA, then MPS, then the CPU.
+
 Outputs go to ``training/{logs,models}/<run-name>_<timestamp>.*``.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import logging
 import os
@@ -54,7 +60,13 @@ from sigrift.lib.taxonomy_open import (  # noqa: E402
 # family lookup even when we run in flat mode.
 register_open_default_classes()
 from sigrift.lib.training.dataset import OnTheFlySignalDataset  # noqa: E402
-from sigrift.lib.training.trainer import Trainer  # noqa: E402
+from sigrift.lib.training.device import (  # noqa: E402
+    DEVICE_CHOICES,
+    amp_settings,
+    auto_num_workers,
+    resolve_device,
+)
+from sigrift.lib.training.trainer import Trainer, strip_module_prefix  # noqa: E402
 
 logger = logging.getLogger("sigrift.train.open_default")
 
@@ -96,6 +108,12 @@ class CollapsedDataset(IterableDataset):
             snr_range=snr_range,
         )
 
+    def __len__(self) -> int:
+        return len(self._inner)
+
+    def set_batch_size(self, batch_size: int | None) -> None:
+        self._inner.set_batch_size(batch_size)
+
     def __iter__(self):
         for tensor, src_idx in self._inner:
             src_name = self._source_classes[int(src_idx)]
@@ -107,20 +125,96 @@ class CollapsedDataset(IterableDataset):
 # ---------------------------------------------------------------------------
 
 
-def _setup_ddp() -> tuple[int, int, int]:
+def _ddp_device_preference(preference: str) -> str:
+    """Device preference for one process of a multi-process (DDP) run.
+
+    DDP runs on CUDA (NCCL) or on the CPU (gloo). MPS has no
+    multi-process backend, so ``mps`` is refused and ``auto`` without
+    CUDA falls back to the CPU instead of MPS.
+    """
+    if preference == "mps":
+        raise SystemExit(
+            "--device mps cannot run multi-process (torchrun/DDP) training; "
+            "launch one process with python, or pass --single-gpu"
+        )
+    if preference in ("auto", "cuda") and torch.cuda.is_available():
+        return "cuda"
+    if preference == "cuda":
+        raise SystemExit("--device cuda was requested but torch cannot see a CUDA GPU")
+    return "cpu"
+
+
+def _setup_ddp(device_preference: str) -> tuple[int, int, int]:
     """Initialise the default process group from torchrun env vars.
 
     Returns ``(rank, local_rank, world_size)``. Falls back to single-process
-    mode (rank 0, world 1) if torchrun env vars are absent.
+    mode (rank 0, world 1) if torchrun env vars are absent. Uses NCCL when
+    *device_preference* is ``cuda`` and gloo for ``cpu``.
     """
     if "RANK" not in os.environ:
         return 0, 0, 1
     rank = int(os.environ["RANK"])
     local_rank = int(os.environ.get("LOCAL_RANK", rank))
     world_size = int(os.environ["WORLD_SIZE"])
-    dist.init_process_group(backend="nccl", init_method="env://")
-    torch.cuda.set_device(local_rank)
+    backend = "nccl" if device_preference == "cuda" else "gloo"
+    dist.init_process_group(backend=backend, init_method="env://")
+    if device_preference == "cuda":
+        torch.cuda.set_device(local_rank)
     return rank, local_rank, world_size
+
+
+def _process_setup(device: str, single_gpu: bool) -> tuple[str, int, int, int]:
+    """Device preference, rank, local rank and world size of this process.
+
+    One process (so ``--device mps`` works) unless torchrun started this
+    one, which sets ``RANK``, and ``--single-gpu`` was not given. Only a
+    multi-process run restricts the device to CUDA or the CPU.
+    """
+    if single_gpu or "RANK" not in os.environ:
+        return device, 0, 0, 1
+    preference = _ddp_device_preference(device)
+    rank, local_rank, world_size = _setup_ddp(preference)
+    return preference, rank, local_rank, world_size
+
+
+def _load_resume_weights(model: torch.nn.Module, checkpoint: dict) -> None:
+    """Load a checkpoint's model weights into the bare (unwrapped) model.
+
+    v0.2.0's periodic checkpoints from a multi-process run kept the DDP
+    wrapper's "module." key prefix; it is stripped.
+    """
+    model_state = checkpoint.get("model_state_dict", checkpoint)
+    model.load_state_dict(strip_module_prefix(model_state))
+
+
+def _restore_training_state(trainer: Trainer, checkpoint: dict) -> int:
+    """Restore optimizer, scheduler, scaler and best accuracy from *checkpoint*.
+
+    Returns the epoch the checkpoint was saved at (0 if it does not say).
+    """
+    if "optimizer_state_dict" in checkpoint:
+        trainer.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+    if "scheduler_state_dict" in checkpoint:
+        trainer.scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+    # Skip an empty scaler state (saved by a CPU run or with mixed
+    # precision off): an enabled scaler refuses to load it.
+    if checkpoint.get("scaler_state_dict"):
+        trainer.scaler.load_state_dict(checkpoint["scaler_state_dict"])
+    if "best_val_acc" in checkpoint:
+        trainer._best_val_acc = checkpoint["best_val_acc"]
+    return int(checkpoint.get("epoch", 0))
+
+
+def _fit_then_close(trainer: Trainer, **fit_options) -> dict:
+    """Run ``trainer.fit`` and stop the data workers however it ends.
+
+    Persistent workers would otherwise be shut down at exit, where macOS
+    takes 5 s per worker.
+    """
+    try:
+        return trainer.fit(**fit_options)
+    finally:
+        trainer.close()
 
 
 def _is_rank0(rank: int) -> bool:
@@ -165,7 +259,22 @@ def parse_args() -> argparse.Namespace:
         default=8192,
         help="IQ samples per signal (default: 8192 — 4ms @ 2.048 Msps)",
     )
-    p.add_argument("--num-workers", type=int, default=4)
+    p.add_argument(
+        "--device",
+        choices=DEVICE_CHOICES,
+        default="auto",
+        help="Training device (default: auto = CUDA, then MPS, then CPU)",
+    )
+    p.add_argument(
+        "--num-workers",
+        type=int,
+        default=None,
+        help=(
+            "Training data workers per process; validation uses half "
+            "(default on CUDA or MPS: this process's share of the usable "
+            "cores, less two, from 4 up to 16 on CUDA or 6 on MPS; 4 on CPU)"
+        ),
+    )
     p.add_argument("--patience", type=int, default=30)
     p.add_argument(
         "--snr-min", type=float, default=-5.0, help="Training SNR range lower bound (dB)"
@@ -198,10 +307,22 @@ def main() -> int:
     args = parse_args()
 
     # ── DDP init ─────────────────────────────────────────────────────
-    if args.single_gpu:
-        rank, local_rank, world_size = 0, 0, 1
-    else:
-        rank, local_rank, world_size = _setup_ddp()
+    device_preference, rank, local_rank, world_size = _process_setup(
+        args.device, args.single_gpu
+    )
+
+    # ── Device ───────────────────────────────────────────────────────
+    try:
+        device = resolve_device(device_preference, local_rank)
+    except RuntimeError as exc:
+        raise SystemExit(f"--device {args.device}: {exc}") from exc
+    if device.type == "cuda":
+        # Input shapes are fixed for the whole run, so let cuDNN pick the
+        # fastest convolution algorithms once.
+        torch.backends.cudnn.benchmark = True
+    num_workers = (
+        args.num_workers if args.num_workers is not None else auto_num_workers(device)
+    )
 
     # ── Logging — rank 0 to file + stderr; others stderr only ────────
     args.log_dir.mkdir(parents=True, exist_ok=True)
@@ -229,6 +350,17 @@ def main() -> int:
         logger.info("  git SHA          : %s", _git_sha())
         logger.info("  run name         : %s", run_name)
         logger.info("  world size       : %d", world_size)
+        amp = amp_settings(device, TrainingConfig.mixed_precision)
+        logger.info("  device           : %s (requested %s)", device, args.device)
+        logger.info(
+            "  mixed precision  : %s",
+            f"{amp.dtype} autocast + grad scaler" if amp.enabled else "off (fp32)",
+        )
+        logger.info(
+            "  data workers     : up to %d train / %d val",
+            num_workers,
+            max(num_workers // 2, 1) if num_workers > 0 else 0,
+        )
         logger.info("  classes (%d)     : %s", len(OPEN_DEFAULT_CLASSES), OPEN_DEFAULT_CLASSES)
         logger.info(
             "  source pool      : %d classes from the 76-class taxonomy",
@@ -263,7 +395,6 @@ def main() -> int:
     )
 
     # ── Model ────────────────────────────────────────────────────────
-    device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
     model = EdgeRFClassifier(num_classes=len(OPEN_DEFAULT_CLASSES))
 
     # Load checkpoint up front so model weights are populated before
@@ -279,8 +410,7 @@ def main() -> int:
         # periodic save and the final save below) hold only tensors,
         # containers and primitives, which the safe loader accepts.
         resume_ckpt = torch.load(args.resume, map_location="cpu", weights_only=True)
-        model_state = resume_ckpt.get("model_state_dict", resume_ckpt)
-        model.load_state_dict(model_state)
+        _load_resume_weights(model, resume_ckpt)
         if _is_rank0(rank):
             logger.info(
                 "Resumed model weights from %s (saved at epoch %s, best_val_acc=%s)",
@@ -291,7 +421,10 @@ def main() -> int:
 
     model.to(device)
     if world_size > 1:
-        model = DDP(model, device_ids=[local_rank], output_device=local_rank)
+        if device.type == "cuda":
+            model = DDP(model, device_ids=[local_rank], output_device=local_rank)
+        else:
+            model = DDP(model)
 
     # ── Training config ──────────────────────────────────────────────
     config = TrainingConfig(
@@ -302,7 +435,7 @@ def main() -> int:
         snr_range_db=(args.snr_min, args.snr_max),
         val_snr_range_db=(args.snr_min, args.snr_max),
         input_samples=args.input_samples,
-        num_workers=args.num_workers,
+        num_workers=num_workers,
     )
 
     # ── Train ────────────────────────────────────────────────────────
@@ -326,15 +459,7 @@ def main() -> int:
     # counter resets) — that's a wart we accept for now.
     resume_epoch = 0
     if resume_ckpt is not None:
-        if "optimizer_state_dict" in resume_ckpt:
-            trainer.optimizer.load_state_dict(resume_ckpt["optimizer_state_dict"])
-        if "scheduler_state_dict" in resume_ckpt:
-            trainer.scheduler.load_state_dict(resume_ckpt["scheduler_state_dict"])
-        if "scaler_state_dict" in resume_ckpt and hasattr(trainer, "scaler"):
-            trainer.scaler.load_state_dict(resume_ckpt["scaler_state_dict"])
-        if "best_val_acc" in resume_ckpt:
-            trainer._best_val_acc = resume_ckpt["best_val_acc"]
-        resume_epoch = int(resume_ckpt.get("epoch", 0))
+        resume_epoch = _restore_training_state(trainer, resume_ckpt)
         if _is_rank0(rank):
             logger.info(
                 "Restored optimizer / scheduler / scaler state (continuing from epoch %d)",
@@ -348,7 +473,8 @@ def main() -> int:
     # If this run is killed mid-flight, --resume <that path> picks
     # up the work.
     t0 = time.time()
-    history = trainer.fit(
+    history = _fit_then_close(
+        trainer,
         num_epochs=remaining_epochs,
         checkpoint_dir=args.output_dir if _is_rank0(rank) else None,
         checkpoint_every=5,
@@ -398,6 +524,7 @@ def main() -> int:
                     "input_samples": args.input_samples,
                     "channels": 2,  # I/Q
                     "model_arch": "EdgeRFClassifier",
+                    "device": device.type,
                     "world_size": world_size,
                     "epochs_completed": len(history.get("train_loss", [])),
                     "training_seconds": elapsed,
@@ -416,11 +543,19 @@ def main() -> int:
 
 
 def _export_onnx(model: torch.nn.Module, path: Path, *, input_samples: int) -> None:
-    """Export the trained EdgeRFClassifier to ONNX for edge inference."""
+    """Export the trained EdgeRFClassifier to ONNX for edge inference.
+
+    The export traces a CPU copy when the model lives on an accelerator,
+    so the graph does not depend on CUDA or MPS kernels being traceable.
+    The model itself is left on its device, in eval mode.
+    """
     model.eval()
-    dummy = torch.zeros(1, 2, input_samples, device=next(model.parameters()).device)
+    export_model = model
+    if next(model.parameters()).device.type != "cpu":
+        export_model = copy.deepcopy(model).to("cpu").eval()
+    dummy = torch.zeros(1, 2, input_samples)
     torch.onnx.export(
-        model,
+        export_model,
         dummy,
         str(path),
         input_names=["iq"],

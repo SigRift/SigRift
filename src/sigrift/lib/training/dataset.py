@@ -52,6 +52,12 @@ class OnTheFlySignalDataset(IterableDataset):
         Random seed.  ``None`` for non-deterministic.
     sample_rate : float
         Nominal sample rate in Hz (passed to signal generator and augmentation).
+    channel_config : ChannelConfig or None
+        Explicit channel model applied after augmentation, if any.
+    batch_size : int or None
+        With DataLoader workers, split the epoch between them in whole
+        batches of this size (see ``set_batch_size``).  The ``Trainer``
+        sets it.
     """
 
     def __init__(
@@ -64,6 +70,7 @@ class OnTheFlySignalDataset(IterableDataset):
         seed: int | None = None,
         sample_rate: float = 2_048_000.0,
         channel_config: ChannelConfig | None = None,
+        batch_size: int | None = None,
     ) -> None:
         super().__init__()
         self.classes = classes
@@ -74,7 +81,37 @@ class OnTheFlySignalDataset(IterableDataset):
         self.seed = seed
         self.sample_rate = sample_rate
         self.channel_config = channel_config
+        self.batch_size = batch_size
         self.class_to_idx = {c: i for i, c in enumerate(classes)}
+
+    def __len__(self) -> int:
+        """Samples per epoch (all workers together)."""
+        return self.samples_per_epoch
+
+    def set_batch_size(self, batch_size: int | None) -> None:
+        """Split the epoch between DataLoader workers in whole batches.
+
+        Each worker batches its own share, so a share that is not a whole
+        number of batches ends in a short batch: one per worker, every
+        epoch. Knowing the batch size, every share but the last is whole
+        batches, so an epoch has the same batches, with at most one short,
+        whatever the number of workers.
+        """
+        self.batch_size = batch_size
+
+    def worker_bounds(self, worker_id: int, num_workers: int) -> tuple[int, int]:
+        """Sample range ``[start, end)`` of one worker's share of the epoch.
+
+        Shares are whole batches (single samples without a batch size), as
+        even as possible, and together cover every sample of the epoch.
+        """
+        unit = self.batch_size if self.batch_size and self.batch_size > 0 else 1
+        total = self.samples_per_epoch
+        units = -(-total // unit)  # the last one may be short
+        per_worker, extra = divmod(units, num_workers)
+        first = worker_id * per_worker + min(worker_id, extra)
+        count = per_worker + (1 if worker_id < extra else 0)
+        return min(first * unit, total), min((first + count) * unit, total)
 
     def _sample_snr(self, rng: np.random.RandomState) -> float:
         """SNR-weighted sampling: 30% low (<0 dB), 40% mid (0-10 dB), 30% high (>10 dB).
@@ -101,9 +138,7 @@ class OnTheFlySignalDataset(IterableDataset):
             end = self.samples_per_epoch
             seed = self.seed
         else:
-            per_worker = self.samples_per_epoch // worker_info.num_workers
-            start = worker_info.id * per_worker
-            end = start + per_worker
+            start, end = self.worker_bounds(worker_info.id, worker_info.num_workers)
             seed = (self.seed + worker_info.id) if self.seed is not None else None
 
         rng = np.random.RandomState(seed)

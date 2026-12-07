@@ -36,7 +36,15 @@ class TrainingConfig:
     val_snr_range_db: tuple[float, float] = (-5.0, 25.0)
     input_samples: int = 4096
     num_workers: int = 4
+    # Pinned host memory only helps CUDA; the Trainer ignores it elsewhere.
     pin_memory: bool = True
+    # Keep data workers alive between epochs (no re-spawn and re-import of
+    # torch and scipy each epoch) and let each queue this many batches
+    # (torch's default). Queued batches sit in shared memory: 16 MiB each
+    # at batch size 256 and 8192 samples.
+    persistent_workers: bool = True
+    prefetch_factor: int = 2
+    # fp16 autocast with a gradient scaler on CUDA and MPS; fp32 on CPU.
     mixed_precision: bool = True
     # Scheduler
     scheduler_t0: int = 50
