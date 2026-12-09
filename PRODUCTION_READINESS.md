@@ -43,7 +43,8 @@ dashboard is reachable from anywhere else.
       Use the container one-liner in
       [TROUBLESHOOTING.md §"Admin password lost"](TROUBLESHOOTING.md#admin-password-lost)
       (the dashboard has no password-change page yet).
-- [ ] **Enable MFA on every admin/analyst user** (admin panel → Users → MFA).
+- [ ] **Enable MFA on every admin/analyst user** (each user turns it on
+      under User Settings, the gear button at the top of the dashboard).
       TOTP secret stored encrypted with `BRIDGE_MFA_KEY`.
 - [ ] **Mint per-scanner API keys** instead of using the single
       `BRIDGE_LOCAL_NODE_KEY` for all scanners. Each scanner gets its own

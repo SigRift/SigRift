@@ -10,11 +10,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.2.1] — unreleased
 
 This patch release fixes the archive passphrase prompt's handling of
-signals and a `scripts/quickstart.sh` re-run that failed on an install
-whose admin password had changed, and hardens the lifecycle commands
-against odd content in the data volumes. Upgrade as for v0.2.0: run this
-release's `install-release.sh`, or `git pull && scripts/quickstart.sh` in
-a source checkout.
+signals, a `scripts/quickstart.sh` re-run that failed on an install whose
+admin password had changed, and dashboard tables, maps and panels that
+broke on names every JavaScript object inherits. It includes three
+input-handling fixes contributed by courier6 (#14), hardens the lifecycle
+commands against odd content in the data volumes, and updates filelock.
+Upgrade as for v0.2.0: run this release's `install-release.sh`, or
+`git pull && scripts/quickstart.sh` in a source checkout.
 
 ### Fixed
 - **A signal at the archive passphrase prompt could wait for Enter.** A
@@ -76,6 +78,26 @@ a source checkout.
   accounts (an encrypted or unreadable database) now stops with exit
   status 3 before it starts the stack. A guarded upgrade never signs in,
   so it does not count them.
+- **Dashboard tables grouped by an inherited name failed.** Grouped Wi-Fi,
+  RF-anomaly and spectrum tables broke when a group was named
+  `constructor`, `__proto__`, `toString` or another name every
+  JavaScript object inherits. Such names now group like any other.
+  Reported and fixed by courier6 (#14).
+- **The map, the floor-plan viewer, the alert banner and two panels had
+  the same fault.** A node named `constructor` or `toString` stopped every
+  map update. An ID of `__proto__` left its marker on the floor-plan
+  viewer and added a new one on every refresh. An alert rule named
+  `constructor` stopped the critical-alert banner. A signal class or a
+  raw-ingest node named `hasOwnProperty` stopped the class suggestions or
+  the raw-ingest warning panel without a message. These lookups no longer
+  see inherited names.
+- **An `X-API-Version` header that is not UTF-8 got an error 500.** The
+  bridge now answers it with the 400 an unsupported version gets.
+  Reported and fixed by courier6 (#14).
+- **A truncated Zigbee frame could be misread.** A frame without PAN
+  compression that ended early could stop its parsing with an error, or
+  store a source address read from the wrong bytes. Such a frame now
+  stores no address. Reported and fixed by courier6 (#14).
 
 ### Security
 - The bridge image carries filelock 4.3.3 (was 4.2.9), which fixes the
@@ -86,10 +108,21 @@ a source checkout.
   any image.
 
 ### Known limits
-- The known limits of v0.2.0 still apply.
+- The release images are not signed or pinned by digest: the installer
+  pulls them by version tag. Only the release files are signed.
+- After a rollback to v0.2.0, a plain re-run of v0.2.0's
+  `scripts/quickstart.sh` still has the re-run fault fixed above; use
+  `--status` there, or upgrade again.
 - A plain re-run of `scripts/quickstart.sh` on an install whose database
   is encrypted stops with exit status 3: the installer cannot read that
   database, so it cannot count the accounts.
+- Code running in the RF scanner's container can still plant content in
+  `edge_data` that slows or blocks the lifecycle commands: very many
+  leftover-copy directories, a very deep tree, a FIFO, or a planted
+  `.sigrift-restore-*` directory. TROUBLESHOOTING.md
+  (".sigrift-replaced-* or .sigrift-restore-* in a data volume") shows how
+  to remove such leftovers.
+- The known limits of v0.2.0 still apply.
 
 ## [0.2.0] — 2026-12-03
 

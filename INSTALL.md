@@ -60,7 +60,7 @@ USB adapter.
 | **Raspberry Pi 4 (4 GB)** | supported, not soak-validated | Good for single-host labs with an RTL-SDR. |
 | **Raspberry Pi 5** | soak-validated | Better for HackRF due to USB-3 throughput. |
 | **Raspberry Pi Zero 2 W** | supported, not soak-validated | Single-band RTL-SDR only; no ML inference. |
-| **Jetson Nano / Orin Nano** | supported, not soak-validated | If you want on-host classifier inference. |
+| **Jetson Nano / Orin Nano** | supported, not soak-validated | The arm64 images run on the CPU only; the Jetson's GPU is not used. |
 
 If your hardware isn't on the list and you get it working, please
 open an issue with the `hardware:` prefix — we'll add it.
@@ -991,9 +991,10 @@ pulls the bridge and gateway images of a code release by version tag
 (the `v0.1.0-models` release contains classifier assets, not the
 application installer). The release files (tarball, installer,
 `SHA256SUMS`, SBOM) are signed with cosign; the images are not signed
-yet. Replace `V` below with the release you install. The release
-installer starts those two services in production by default; add edge
-agents separately. It does not build the source quickstart's scanner
+yet, and the installer pulls them by version tag, not by digest. Replace
+`V` below with the release you install. The release installer starts
+those two services in production by default; add edge agents
+separately. It does not build the source quickstart's scanner
 services.
 
 Application release artefacts are signed with cosign keyless by the release
