@@ -115,13 +115,27 @@ Upgrade as for v0.2.0: run this release's `install-release.sh`, or
   `--status` there, or upgrade again.
 - A plain re-run of `scripts/quickstart.sh` on an install whose database
   is encrypted stops with exit status 3: the installer cannot read that
-  database, so it cannot count the accounts.
+  database, so it cannot count the accounts. An unreadable database stops
+  it the same way; the refusal names the read error, which `--status`
+  does not show.
 - Code running in the RF scanner's container can still plant content in
   `edge_data` that slows or blocks the lifecycle commands: very many
   leftover-copy directories, a very deep tree, a FIFO, or a planted
   `.sigrift-restore-*` directory. TROUBLESHOOTING.md
   (".sigrift-replaced-* or .sigrift-restore-* in a data volume") shows how
   to remove such leftovers.
+- `--import FILE --replace` does not keep the install's own backend
+  subnet settings in `.env` (`SIGRIFT_BACKEND_SUBNET` and its two
+  companions, which the installers write when the default
+  `10.203.84.0/28` is taken). While another Docker network still uses the
+  default subnet, the restarted stack then cannot create its network
+  (`Pool overlaps with other one on this address space`), and `--resume`
+  fails the same way. `--abort --confirm <project>` puts `.env` back and
+  reports success, but leaves the stack unreachable: run
+  `docker compose up -d --pull never --force-recreate` in the install's
+  folder after it, and in a source checkout with selected scanners also
+  `python3 scripts/scanner_setup.py start --recreate`. v0.2.0 has the same
+  fault.
 - The known limits of v0.2.0 still apply.
 
 ## [0.2.0] — 2026-12-03
