@@ -26798,6 +26798,11 @@ if [ "$RENEW_TLS_ONLY" -eq 0 ]; then
         fi
     fi
 fi
+# The files-only point taken just above, before this run's first write
+# (none outside a git work tree, or without data). A refusal later in this
+# run puts files back only from it: a point taken when the certificate is
+# replaced already holds this run's .env.
+QS_RUN_POINT=${LC_SNAPSHOT_ID:-}
 
 # Optional host checks never undo setup, but explicit cancellation must not
 # fall through to a normal completion banner.
@@ -27716,16 +27721,21 @@ if [ -n "${LC_QS_HEAD:-}" ]; then
     lc_qs_hold_points
     lc_qs_tag_prev "$([ -n "$LC_QS_PREV_COMMIT" ] && printf '%s' "${LC_QS_PREV_COMMIT:0:12}" || printf unknown)"
 fi
-# A failed build of a guarded upgrade changes nothing (M-QS-BUILD-FAILED).
-qs_build_failed() {
-    trap - ERR
-    # This run wrote .env, tls/ and the override before the build (B-D3):
-    # they go back from the files-only point taken before the first of them,
-    # so the refusal's "Nothing was changed." holds.
-    if [ -n "${LC_SNAPSHOT_ID:-}" ] && [ "$LC_SNAPSHOT_ID" != - ]; then
-        if ! lc_tool snapshot-restore . "$LC_SNAPSHOT_ID" </dev/null >/dev/null 2>&1; then
-            echo "Error: docker compose build failed; the running stack was not touched, but the files this run wrote (.env, tls/, docker-compose.override.yml) could not be put back from restore point ${LC_SNAPSHOT_ID}." >&2
-            echo "Next: scripts/quickstart.sh --abort" >&2
+# qs_put_files_back WHAT — this run wrote .env, tls/ and the override before
+# the build (B-D3). A refusal after that puts them back from the files-only
+# point taken before the first of them (QS_RUN_POINT), so its "Nothing was
+# changed." holds; QS_FILES_BACK=1 says they are back (0: no such point was
+# taken). When they cannot be put back, it says so after WHAT and exits 3.
+qs_put_files_back() {
+    local copies
+    QS_FILES_BACK=0
+    if [ -n "${QS_RUN_POINT:-}" ] && [ "$QS_RUN_POINT" != - ]; then
+        if ! lc_tool snapshot-restore . "$QS_RUN_POINT" </dev/null >/dev/null 2>&1; then
+            # No journal names this point, so --abort has nothing to undo:
+            # the point's own copies are the way back.
+            copies="$(lc_state_path)/snapshots/${QS_RUN_POINT}/files"
+            echo "Error: $1; the running stack was not touched, but the files this run wrote (.env, tls/, docker-compose.override.yml) could not be put back from restore point ${QS_RUN_POINT}. Its copies of them are in ${copies}/." >&2
+            echo "Next: ls -la $(printf %q "$copies")/" >&2
             exit "$LC_EXIT_REFUSED"
         fi
         if [ -e tls/cert.pem ] && [ -e tls/key.pem ]; then
@@ -27736,7 +27746,13 @@ qs_build_failed() {
         case "$qs_bak" in
             .env.bak.*~|*/.env.bak.*~) [ ! -f "$qs_bak" ] || rm -f -- "$qs_bak" ;;
         esac
+        QS_FILES_BACK=1
     fi
+}
+# A failed build of a guarded upgrade changes nothing (M-QS-BUILD-FAILED).
+qs_build_failed() {
+    trap - ERR
+    qs_put_files_back "docker compose build failed"
     lc_refuse "docker compose build" "docker compose build failed; the running stack was not touched."
 }
 [ -z "${LC_QS_HEAD:-}" ] || trap qs_build_failed ERR
@@ -27747,6 +27763,75 @@ trap - ERR
 QS_GUARDED_DONE=0
 if [ -n "${LC_QS_HEAD:-}" ]; then
     lc_qs_upgrade_main
+fi
+
+# ── Which accounts the smoke may sign in with ────────────────────────
+# The bridge creates the first admin from BRIDGE_ADMIN_PASSWORD only while
+# its users table is empty, and a password changed later never goes back
+# to .env. So the smoke signs in only where this start creates
+# that admin (QS_USER_STORE=first-user): no data volume, or data without
+# users (a first install that stopped early). An install with accounts
+# (established) is checked without signing in: .env's value may be stale,
+# and each failed login counts toward that account's lockout. Decided
+# before the stack starts, while the bridge has created no admin yet.
+# qs_users_known FACTS — the users count in the engine's facts FACTS, or
+# nothing while it is unknown (no answer, an encrypted database or a failed
+# query, as lc_tool's facts_known reads them).
+qs_users_known() {
+    local n
+    [ "$(LC_FACTS_JSON=$1 lc_tool facts-get db.encrypted </dev/null)" != 1 ] || return 0
+    [ -z "$(LC_FACTS_JSON=$1 lc_tool facts-get db.error </dev/null)" ] || return 0
+    n=$(LC_FACTS_JSON=$1 lc_tool facts-get counts.users </dev/null) || n=""
+    case "$n" in ''|*[!0-9]*) return 0 ;; esac
+    printf '%s' "$n"
+}
+# qs_store_unknown FACTS — the users count stays unknown: refuse before the
+# stack starts, saying why (from FACTS) and what this run changed; exits 3.
+qs_store_unknown() {
+    local why next detail look
+    if [ "$(LC_FACTS_JSON=$1 lc_tool facts-get db.encrypted </dev/null)" = 1 ]; then
+        why="the database is encrypted"
+    else
+        why=$(LC_FACTS_JSON=$1 lc_tool facts-get db.error </dev/null) || why=""
+        if [ -z "$why" ]; then
+            why=$(lc_tool json-get error <<<"${1:-"{}"}" 2>/dev/null) || why=""
+        fi
+        why="the installer could not read the database (${why:-no answer})"
+    fi
+    why="setup cannot tell whether this install already has accounts: ${why}"
+    next=$(lc_here_cmd --status)
+    detail="Setup signs in to check a new install, but not an install with accounts (BRIDGE_ADMIN_PASSWORD only creates the first admin), so it does not start the stack without knowing which this is."
+    look="To look further: ${next} shows what setup reads, and docker compose logs --tail=50 bridge shows the bridge's own view of its database."
+    qs_put_files_back "$why"
+    if [ "$QS_FILES_BACK" = 1 ]; then
+        lc_refuse "$next" "${why}." "$detail" \
+            "The running stack was not touched. The files this run wrote (.env, tls/, docker-compose.override.yml) were put back from restore point ${QS_RUN_POINT}." \
+            "$look"
+    fi
+    printf 'Error: %s.\n  %s\n' "$why" "$detail" >&2
+    printf '  The running stack was not touched. No restore point was taken before this run changed its files, so the files this run updated stay as they are.\n' >&2
+    if [ -n "${LC_SNAPSHOT_ID:-}" ] && [ "$LC_SNAPSHOT_ID" != - ]; then
+        # The point taken when this run replaced the certificate.
+        printf '  Restore point %s holds the certificate and key this run replaced.\n' "$LC_SNAPSHOT_ID" >&2
+    fi
+    printf '  %s\nNext: %s\n' "$look" "$next" >&2
+    exit "$LC_EXIT_REFUSED"
+}
+QS_USER_STORE=first-user
+if [ "${LC_HAS_DATA:-0}" = 1 ]; then
+    qs_facts=${LC_FACTS_JSON:-}
+    qs_users=$(qs_users_known "$qs_facts")
+    if [ -z "$qs_users" ]; then
+        # The facts read before the build may have had no bridge image to
+        # read the data with: read them again with the one this run built.
+        qs_image=$(lc_qs_image_id bridge)
+        if [ -n "$qs_image" ]; then
+            qs_facts=$(lc_engine "$qs_image" "$LC_PROJECT" facts) || true
+            qs_users=$(qs_users_known "$qs_facts")
+        fi
+    fi
+    [ -n "$qs_users" ] || qs_store_unknown "$qs_facts"
+    [ "$qs_users" -eq 0 ] || QS_USER_STORE=established
 fi
 
 # ── Volume ownership migration ───────────────────────────────────────
@@ -28038,6 +28123,16 @@ sys.exit(0 if urllib.request.urlopen("http://localhost:8001/api/ready", timeout=
 smoke_refused_without_session() {
     [ "$(smoke_curl -sk -o /dev/null -w '%{http_code}' "${SMOKE_URL}/api/auth/me")" = 401 ]
 }
+# smoke_refused_unknown_session — /api/auth/me with a random session token,
+# which nobody was ever issued, answers 401: the gateway read its accounts
+# and sessions database and found no such session (503: it could not read
+# it). The token is random, never a credential.
+smoke_refused_unknown_session() {
+    local token
+    token=$(python3 -I -c 'import secrets; print(secrets.token_hex(32))') || return 1
+    [ "$(smoke_curl -sk -o /dev/null -w '%{http_code}' -b "session_token=${token}" \
+        "${SMOKE_URL}/api/auth/me")" = 401 ]
+}
 smoke_login() {
     local status delay attempt wait_status
     # Build once: retries retain identical credentials, and neither passwords
@@ -28098,36 +28193,54 @@ smoke_step "gateway /health" \
     smoke_curl -sk -f "${SMOKE_URL}/health" || smoke_ok=0
 smoke_step "bridge /api/version" \
     smoke_curl -sk -f "${SMOKE_URL}/api/version" || smoke_ok=0
-# Only login may honor one short Retry-After; other smoke operations never retry.
 SMOKE_MFA=0
-if smoke_login; then
-    if [ "$SMOKE_MFA" = 1 ]; then
-        printf '    \033[32mOK\033[0m   %s\n' "POST /api/auth/login (password accepted; the account asks for its second factor)"
-    else
-        printf '    \033[32mOK\033[0m   %s\n' "POST /api/auth/login"
-    fi
-else
-    printf '    \033[31mFAIL\033[0m %s\n' "POST /api/auth/login"
-    smoke_ok=0
-fi
-if [ "$SMOKE_MFA" = 1 ]; then
-    # Recheck fix B: an admin with two-factor sign-in gets no session from
-    # the password alone, and setup has no code to give. The accepted
-    # password proved the gateway reads the accounts and writes the
-    # challenge; what needs no session is checked instead (a wrong
-    # password, or a bridge that does not answer, still fails above or here).
+ADMIN_USERNAME=
+# QS_USER_STORE was decided before the start (unset counts as first-user,
+# the check that signs in).
+if [ "${QS_USER_STORE:-first-user}" = established ]; then
+    # This install already had accounts. BRIDGE_ADMIN_PASSWORD created the
+    # first admin only, so no login is tried and nothing reads it. What
+    # needs no password is checked instead: the gateway refuses a request
+    # without a session, and one with a session it never issued (it reads
+    # its accounts database to tell), and the bridge's readiness probe
+    # answers.
     smoke_step "/api/auth/me refuses a request without a session (401)" \
         smoke_refused_without_session || smoke_ok=0
+    smoke_step "/api/auth/me refuses a session it never issued (401)" \
+        smoke_refused_unknown_session || smoke_ok=0
     smoke_step "bridge /api/ready (its database)" smoke_bridge_ready || smoke_ok=0
-    echo "    NOTE the admin account signs in with a second factor, so the checks that need a session (/api/auth/me, /api/detections/recent) were not run; sign in at ${SMOKE_URL}/ to use them."
+    echo "    NOTE setup did not sign in: this install already has accounts, so browser sign-in and the login write path were not exercised. Sign in at ${SMOKE_URL}/ with an existing account."
 else
-    smoke_step "/api/auth/me" \
-        smoke_curl -sk -f -b "$COOKIE_JAR" "${SMOKE_URL}/api/auth/me" || smoke_ok=0
-    smoke_step "/api/detections/recent" \
-        smoke_curl -sk -f -b "$COOKIE_JAR" "${SMOKE_URL}/api/detections/recent?limit=1" || smoke_ok=0
-fi
-if [ "$smoke_ok" -eq 1 ]; then
-    ADMIN_USERNAME=$(cat "$SMOKE_TMP/username") || smoke_ok=0
+    # Only login may honor one short Retry-After; other smoke operations never retry.
+    if smoke_login; then
+        if [ "$SMOKE_MFA" = 1 ]; then
+            printf '    \033[32mOK\033[0m   %s\n' "POST /api/auth/login (password accepted; the account asks for its second factor)"
+        else
+            printf '    \033[32mOK\033[0m   %s\n' "POST /api/auth/login"
+        fi
+    else
+        printf '    \033[31mFAIL\033[0m %s\n' "POST /api/auth/login"
+        smoke_ok=0
+    fi
+    if [ "$SMOKE_MFA" = 1 ]; then
+        # Recheck fix B: an admin with two-factor sign-in gets no session from
+        # the password alone, and setup has no code to give. The accepted
+        # password proved the gateway reads the accounts and writes the
+        # challenge; what needs no session is checked instead (a wrong
+        # password, or a bridge that does not answer, still fails above or here).
+        smoke_step "/api/auth/me refuses a request without a session (401)" \
+            smoke_refused_without_session || smoke_ok=0
+        smoke_step "bridge /api/ready (its database)" smoke_bridge_ready || smoke_ok=0
+        echo "    NOTE the admin account signs in with a second factor, so the checks that need a session (/api/auth/me, /api/detections/recent) were not run; sign in at ${SMOKE_URL}/ to use them."
+    else
+        smoke_step "/api/auth/me" \
+            smoke_curl -sk -f -b "$COOKIE_JAR" "${SMOKE_URL}/api/auth/me" || smoke_ok=0
+        smoke_step "/api/detections/recent" \
+            smoke_curl -sk -f -b "$COOKIE_JAR" "${SMOKE_URL}/api/detections/recent?limit=1" || smoke_ok=0
+    fi
+    if [ "$smoke_ok" -eq 1 ]; then
+        ADMIN_USERNAME=$(cat "$SMOKE_TMP/username") || smoke_ok=0
+    fi
 fi
 smoke_cleanup
 trap - EXIT INT TERM
@@ -28161,13 +28274,20 @@ else
 fi
 
 # ── Summary ──────────────────────────────────────────────────────────
+# An account is named only where the smoke's login proved it.
+if [ -n "$ADMIN_USERNAME" ]; then
+    SIGN_IN_LINES="    Username:   ${ADMIN_USERNAME}
+    Password:   (the one you set at prompt)"
+else
+    SIGN_IN_LINES="    Sign in:    with an existing account (this install already had
+                accounts, so setup did not sign in)"
+fi
 cat <<EOF
 
 SigRift is up.
 
     Dashboard:  ${SMOKE_URL}/
-    Username:   ${ADMIN_USERNAME}
-    Password:   (the one you set at prompt)
+${SIGN_IN_LINES}
 
 Accept the self-signed TLS certificate in your browser.
 $(describe_stack)

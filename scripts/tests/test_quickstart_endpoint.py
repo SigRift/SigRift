@@ -198,7 +198,9 @@ def assert_readiness_after_smoke(tmp_path, succeeded):
     assert calls == ([["--dashboard-only"]] if succeeded else [])
 
 
-def smoke(tmp_path, env, port):
+def smoke(tmp_path, env, port, store=None):
+    """The shipped smoke tail; STORE is the QS_USER_STORE the run decided
+    before the start (None: unset, as before that decision existed)."""
     text = QUICKSTART.read_text()
     # Include the old exact dotenv port read so quoted-port regression fails
     # for its original reason before the published-binding selector replaces it.
@@ -208,6 +210,8 @@ def smoke(tmp_path, env, port):
     prefix = old_read.group() if old_read else f"UC_PORT={port}\n"
     tail = text.split("# ── End-to-end smoke", 1)[1].partition("\n")[2]
     context = smoke_startup_context(tmp_path)
+    if store is not None:
+        context = f"QS_USER_STORE={store}\n" + context
     result = subprocess.run(
         [
             "bash",
@@ -616,6 +620,107 @@ def test_a_two_factor_admin_still_needs_auth_enforced_and_a_ready_bridge(
     tmp_path, tls_pair, anonymous_me, exec_status
 ):
     result, _ = mfa_smoke(tmp_path, tls_pair, MFA_REPLY, anonymous_me, exec_status)
+    assert result.returncode == 1
+    assert "SigRift is up." not in result.stdout
+    assert "startup verification failed" in result.stderr
+
+
+# An install that already has accounts: BRIDGE_ADMIN_PASSWORD created the
+# first admin only, so the smoke never signs in and never reads it. It
+# checks what needs no password, including that the gateway refuses a
+# session it never issued with exactly 401 (it read its accounts database).
+@contextmanager
+def accounts_server(tls_pair, anonymous_me=401, unknown_session=401):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def respond(self):
+            if self.command == "POST":
+                self.rfile.read(int(self.headers["Content-Length"]))
+            route = self.path.partition("?")[0]
+            cookie = self.headers.get("Cookie")
+            requests.append((self.command, route, cookie))
+            code, data = 200, b'{"status":"ok"}'
+            if route.startswith("/api/") and route != "/api/version":
+                code = unknown_session if cookie else anonymous_me
+                data = b'{"detail":"Not authenticated"}'
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = respond
+        do_POST = respond
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*map(str, tls_pair))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port, requests
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+
+def established_smoke(tmp_path, tls_pair, anonymous_me=401, unknown_session=401, exec_status=0):
+    with accounts_server(tls_pair, anonymous_me, unknown_session) as (port, requests):
+        env = environment(tmp_path, f"127.0.0.1:{port}\n", exec_status=exec_status)
+        # No bootstrap password: nothing may need it.
+        (tmp_path / ".env").write_text(f"UC_PORT={port}\n")
+        result = smoke(tmp_path, env, port, store="established")
+    assert not list((tmp_path / "scratch").iterdir())
+    commands = (tmp_path / "commands").read_text()
+    assert "'config'" not in commands  # login_body never ran
+    assert not [r for r in requests if r[1] == "/api/auth/login"]
+    assert "private-endpoint-password" not in result.stdout + result.stderr
+    return result, requests
+
+
+def test_an_install_with_accounts_is_checked_without_signing_in(tmp_path, tls_pair):
+    result, requests = established_smoke(tmp_path, tls_pair)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [r[:2] for r in requests] == [("GET", "/health"), ("GET", "/api/version"),
+                                         ("GET", "/api/auth/me"), ("GET", "/api/auth/me")]
+    assert requests[2][2] is None
+    token = re.fullmatch(r"session_token=([0-9a-f]{64})", requests[3][2])
+    assert token, requests[3]
+    assert token.group(1) not in result.stdout + result.stderr
+    assert "OK   /api/auth/me refuses a request without a session (401)" in out
+    assert "OK   /api/auth/me refuses a session it never issued (401)" in out
+    assert "OK   bridge /api/ready (its database)" in out
+    assert "NOTE setup did not sign in: this install already has accounts" in out
+    assert "POST /api/auth/login" not in out
+    assert "'compose', 'exec', '-T', 'bridge'" in (tmp_path / "commands").read_text()
+    # The banner prints under set -u, and names no account nor a prompt.
+    assert "SigRift is up." in out
+    assert "    Sign in:    with an existing account" in out
+    assert "Username:" not in out and "the one you set at prompt" not in out
+    # Each run probes with a new random session.
+    (tmp_path / "again").mkdir()
+    _, again = established_smoke(tmp_path / "again", tls_pair)
+    assert again[3][2] != requests[3][2]
+
+
+@pytest.mark.parametrize(
+    "anonymous_me,unknown_session,exec_status",
+    [(401, 503, 0), (401, 200, 0), (401, 403, 0), (200, 401, 0), (401, 401, 1)],
+)
+def test_an_install_with_accounts_still_fails_a_check_that_needs_no_password(
+    tmp_path, tls_pair, anonymous_me, unknown_session, exec_status
+):
+    result, _ = established_smoke(
+        tmp_path, tls_pair, anonymous_me, unknown_session, exec_status
+    )
     assert result.returncode == 1
     assert "SigRift is up." not in result.stdout
     assert "startup verification failed" in result.stderr

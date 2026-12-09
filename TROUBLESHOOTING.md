@@ -573,26 +573,49 @@ out and resumes there.
 
 ## quickstart.sh: "startup verification failed" with two-factor sign-in
 
-The closing check of `scripts/quickstart.sh` logs in with the admin
-password from `.env`. When the admin account has two-factor sign-in
-(TOTP), the password step answers with a two-factor challenge and no
-session, and the check has no code to give. Since the source-path fixes it
-counts that challenge (for that account) as a working login and prints:
+The closing check of `scripts/quickstart.sh` signs in with the admin
+password from `.env` only where that run's start creates the first admin:
+a new install, or data without users (a first install that stopped early,
+run again). `BRIDGE_ADMIN_PASSWORD` only seeds that first admin on first
+boot, and a password changed later is never written back to `.env`. On a
+re-run of an install that already has accounts, two-factor or not, the
+closing check does not sign in or use `BRIDGE_ADMIN_PASSWORD`. It
+prints:
 
 ```text
-    OK   POST /api/auth/login (password accepted; the account asks for its second factor)
     OK   /api/auth/me refuses a request without a session (401)
+    OK   /api/auth/me refuses a session it never issued (401)
     OK   bridge /api/ready (its database)
-    NOTE the admin account signs in with a second factor, so the checks that need a session ... were not run
+    NOTE setup did not sign in: this install already has accounts, ...
 ```
 
-An older `quickstart.sh` failed `/api/auth/me` and `/api/detections/recent`
-there and exited 1 although the stack was fine. A `FAIL` now means what it
-says: `POST /api/auth/login` (a wrong password in `.env`, or a challenge for
-another account), `/api/auth/me refuses ...` (the gateway answered a
-request without a session with something other than 401), or
-`bridge /api/ready` (the bridge's database does not answer:
-`docker compose logs --tail=60 bridge`).
+Sign in at the dashboard with an existing account. Editing `.env` changes
+no account. To change a password, use Option A of
+[Admin password lost](#admin-password-lost). An older `quickstart.sh`
+signed in on every plain re-run, so a re-run after the admin changed the
+password, or after the bootstrap password was removed from `.env`, failed
+`POST /api/auth/login`, and each failed run counted toward the admin's
+lockout.
+
+Where the check does sign in and the admin account has two-factor sign-in
+(TOTP), the password step answers with a two-factor challenge and no
+session, and the check has no code to give. It counts that challenge (for
+that account) as a working login, checks what needs no session instead,
+and prints `OK   POST /api/auth/login (password accepted; the account asks
+for its second factor)`.
+
+A `FAIL` means what it says: `POST /api/auth/login` (the password in
+`.env` of a new install was refused, or a challenge for another account),
+`/api/auth/me refuses ...` (the gateway answered with something other than
+401; for a session it never issued, 503 means it could not read its
+accounts database), or `bridge /api/ready` (the bridge's database does not
+answer: `docker compose logs --tail=60 bridge`).
+
+A plain re-run that cannot count the accounts (an encrypted or unreadable
+database) stops with exit status 3 before it starts the stack and says
+why; `scripts/quickstart.sh --status` and
+`docker compose logs --tail=50 bridge` show more. A guarded upgrade (a
+changed commit) never signs in, so it does not count them.
 
 ---
 
@@ -1042,8 +1065,10 @@ two ways to recover:
 (preferred; keeps users, API keys, detections, audit log). Note that
 `BRIDGE_ADMIN_PASSWORD` only seeds the admin account when the users
 table is empty — once the account exists, changing the env var and
-restarting does nothing. Instead, write the new password through the
-bridge's own storage layer:
+restarting does nothing. Editing `.env` does not change an existing
+account's password, and a re-run of `scripts/quickstart.sh` does not sign
+in with it. Instead, write the new password through the bridge's own
+storage layer:
 
 ```bash
 read -r -s -p "New admin password: " NEW_ADMIN_PW; echo

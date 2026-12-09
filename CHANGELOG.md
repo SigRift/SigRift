@@ -10,9 +10,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [0.2.1] — unreleased
 
 This patch release fixes the archive passphrase prompt's handling of
-signals and hardens the lifecycle commands against odd content in the data
-volumes. Upgrade as for v0.2.0: run this release's `install-release.sh`,
-or `git pull && scripts/quickstart.sh` in a source checkout.
+signals and a `scripts/quickstart.sh` re-run that failed on an install
+whose admin password had changed, and hardens the lifecycle commands
+against odd content in the data volumes. Upgrade as for v0.2.0: run this
+release's `install-release.sh`, or `git pull && scripts/quickstart.sh` in
+a source checkout.
 
 ### Fixed
 - **A signal at the archive passphrase prompt could wait for Enter.** A
@@ -58,9 +60,28 @@ or `git pull && scripts/quickstart.sh` in a source checkout.
   `.sigrift-restore-*` directories, which does not cover markers. It now
   names "A restore marker without a journal", which says what to check
   before a marker is removed.
+- **A re-run of `scripts/quickstart.sh` could fail on a correct install.**
+  On an install whose admin had changed the password, or whose `.env` no
+  longer held the bootstrap password, a plain re-run failed its startup
+  check (`POST /api/auth/login`) and never started the selected scanners.
+  Each failed run also counted toward the admin's lockout (by default, 10
+  failed logins within 30 minutes lock the account for up to 30 minutes).
+  A re-run of an install that already has accounts now checks the stack
+  without signing in: the gateway must refuse a request without a session
+  and one with a session it never issued, and the bridge must be ready.
+  `BRIDGE_ADMIN_PASSWORD` seeds the first admin only; editing it in
+  `.env` changes no account (TROUBLESHOOTING.md "Admin password lost"
+  shows how to set a password). A new install, or one whose data has no
+  users yet, still signs in with it. A plain re-run that cannot count the
+  accounts (an encrypted or unreadable database) now stops with exit
+  status 3 before it starts the stack. A guarded upgrade never signs in,
+  so it does not count them.
 
 ### Known limits
 - The known limits of v0.2.0 still apply.
+- A plain re-run of `scripts/quickstart.sh` on an install whose database
+  is encrypted stops with exit status 3: the installer cannot read that
+  database, so it cannot count the accounts.
 
 ## [0.2.0] — 2026-12-03
 

@@ -1097,6 +1097,12 @@ if cmd == "compose":
                 d = (st.get("data") or {}).get("%s_bridge_data" % project)
                 if d is not None and newest:
                     d["schema"] = max(int(d.get("schema", 0) or 0), int(newest))
+            if svc == "bridge" and c["state"] == "running" and st.get("seed_admin_on_up", True):
+                # The bridge creates the first admin at start-up while its
+                # users table is empty (app.py's seed).
+                d = (st.get("data") or {}).get("%s_bridge_data" % project)
+                if d is not None and d.get("users", 1) == 0:
+                    d["users"] = 1
             if svc == "bridge":
                 for v in ("bridge_data", "bridge_secrets"):
                     vname = "%s_%s" % (project, v)

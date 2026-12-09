@@ -41,9 +41,9 @@ For Docker Desktop or a fresh install without scanners, run `scripts/quickstart.
 5. Validates the resolved Compose configuration and selected devices. Dashboard-only mode requires exactly `bridge`, `gateway` and `edge`. Managed setup rejects `COMPOSE_FILE` and `COMPOSE_PROFILES` overrides. A selected SDR requires a model; a failed required download stops setup with retry instructions before the scanner starts.
 6. Builds only those active services. It creates the bridge volumes and normalizes their ownership to the containers' uid 1500 before starting them.
 7. Starts the stack, waits up to **240 seconds** for gateway health, then retries starting active dependent services if Compose's initial health wait expired.
-8. Reads the running gateway's published address and port, then checks gateway health, bridge version, admin login, the authenticated user and recent detections over HTTPS. Wildcard bindings use the matching loopback address for this local check; specific addresses and quoted port settings are supported. The port lookup has a ten-second deadline. Each request allows up to five seconds to connect (including TLS) and 15 seconds in total, so a stalled endpoint cannot leave this check waiting indefinitely. Any failed check returns a nonzero exit status with log and retry commands; it never prints the success banner for a failed check. Configuration and data remain available for diagnosis.
+8. Reads the running gateway's published address and port, then checks gateway health, bridge version, admin login, the authenticated user and recent detections over HTTPS. It signs in only on a new install, or on data without users; a re-run of an install that already has accounts checks the gateway and the bridge without signing in (see [Restore points and rollback](#restore-points-and-rollback)). Wildcard bindings use the matching loopback address for this local check; specific addresses and quoted port settings are supported. The port lookup has a ten-second deadline. Each request allows up to five seconds to connect (including TLS) and 15 seconds in total, so a stalled endpoint cannot leave this check waiting indefinitely. Any failed check returns a nonzero exit status with log and retry commands; it never prints the success banner for a failed check. Configuration and data remain available for diagnosis.
 
-When the script reports success, open its printed dashboard URL, accept the self-signed cert, and log in with the username printed by setup and the password you configured. The default local installation is also available at `https://localhost:8444/`. The first source build downloads dependencies and compiles images; its duration is separate from the startup health deadline. No cold-build completion time is promised.
+When the script reports success, open its printed dashboard URL, accept the self-signed cert, and log in with the username printed by setup and the password you configured (after a re-run of an install that already has accounts, with an existing account). The default local installation is also available at `https://localhost:8444/`. The first source build downloads dependencies and compiles images; its duration is separate from the startup health deadline. No cold-build completion time is promised.
 
 ### Environment presets
 
@@ -333,13 +333,28 @@ same one); keep it in the same backup class as your secrets.
   since the newest one; the 10 newest files-only points are kept (and the
   one the last operation's journal names), and each run that records its
   result removes older ones.
-- When the admin account has two-factor sign-in (TOTP), the closing check
-  of a run cannot log in fully (it has no code to give): it counts the
-  password step's two-factor challenge for that account as a working
-  login, checks that `/api/auth/me` refuses a request without a session and
-  that the bridge's own readiness probe (`/api/ready`, its database)
-  answers, and says that the checks that need a session were not run. A
-  wrong password, or a bridge that is not ready, still fails the run.
+- The closing check of a run signs in only where that run's start creates
+  the first admin: a new install, or data without users (a first install
+  that stopped early, run again). `BRIDGE_ADMIN_PASSWORD` in `.env` only
+  seeds that first admin on first boot, and a password changed later is
+  never written back to `.env`. So on a re-run of an install that already
+  has accounts, the closing check does not sign in or use
+  `BRIDGE_ADMIN_PASSWORD`. It checks that `/api/auth/me` refuses a request
+  without a session and one with a session the gateway never issued (401:
+  the gateway read its accounts database), and that the bridge's own
+  readiness probe (`/api/ready`, its database) answers. Then it says that
+  it did not sign in. Editing `.env` changes no account. To change a
+  password, use the container one-liner in
+  [TROUBLESHOOTING.md "Admin password lost"](TROUBLESHOOTING.md#admin-password-lost).
+  A plain re-run that cannot count the accounts (an encrypted or
+  unreadable database) stops with exit status 3 before it starts the
+  stack. A guarded upgrade never signs in, so it does not count them.
+- Where the closing check does sign in and the admin account has
+  two-factor sign-in (TOTP), it cannot log in fully (it has no code to
+  give): it counts the password step's two-factor challenge for that
+  account as a working login, checks what needs no session instead, and
+  says that the checks that need a session were not run. A wrong
+  password, or a bridge that is not ready, still fails the run.
 - While an operation runs, `docker-compose.yml` is a placeholder (the
   hold) and `git status` shows it modified; do not `git checkout --` it
   until `--status` says the operation is done.

@@ -199,12 +199,15 @@ What the dashboard-only command does:
 8. Checks health, version, admin login, identity and recent detections over
    HTTPS. Each request has a five-second connection/TLS deadline and a
    15-second total deadline. Failed checks exit nonzero with log/retry
-   guidance; the success banner appears only after all checks pass. When
-   the admin account has two-factor sign-in, the password step's
-   two-factor challenge counts as the login check, `/api/auth/me` must
-   refuse a request without a session, the bridge's `/api/ready` is probed
-   inside its container, and the run says that the checks that need a
-   session were skipped (see
+   guidance; the success banner appears only after all checks pass. It
+   signs in only on a new install, or on data without users. A re-run of
+   an install that already has accounts does not sign in:
+   `/api/auth/me` must refuse a request without a session and one with a
+   session the gateway never issued, the bridge's `/api/ready` is probed
+   inside its container, and the run says that it did not sign in. When
+   it does sign in and the admin account has two-factor sign-in, the
+   password step's two-factor challenge counts as the login check, and
+   the run says that the checks that need a session were skipped (see
    [TROUBLESHOOTING.md](TROUBLESHOOTING.md#quickstartsh-startup-verification-failed-with-two-factor-sign-in)).
 
 Plain `scripts/quickstart.sh` retries retain the saved mode, credentials,
