@@ -7,7 +7,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.2.1] — unreleased
+## [0.2.1] — 2026-12-10
 
 This patch release fixes the archive passphrase prompt's handling of
 signals, a `scripts/quickstart.sh` re-run that failed on an install whose

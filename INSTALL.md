@@ -1005,7 +1005,7 @@ signature made by any other workflow or branch of the repository —
 then check what you downloaded against it, and only then run anything:
 
 ```bash
-V=v0.2.0
+V=v0.2.1
 R=https://github.com/SigRift/SigRift/releases/download/$V
 for f in sigrift-$V.tar.gz SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem; do
     curl -fsSLO "$R/$f"
@@ -1255,7 +1255,7 @@ Download and check the new release as in
 inside the install folder), and run its installer there:
 
 ```bash
-tar xzf sigrift-v0.2.0.tar.gz && cd sigrift-v0.2.0
+tar xzf sigrift-v0.2.1.tar.gz && cd sigrift-v0.2.1
 bash install-release.sh --dry-run   # the plan; changes nothing
 bash install-release.sh
 ```
