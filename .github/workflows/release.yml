@@ -585,7 +585,9 @@ jobs:
           - a signal at the archive passphrase prompt that could wait for Enter.
 
           It also hardens the lifecycle commands against odd content in the data
-          volumes, and the bridge image carries filelock 4.3.3.
+          volumes. The gateway image carries serde_json 1.0.157 (RUSTSEC-2026-0650,
+          a stack overflow when parsing untrusted JSON, and two smaller
+          advisories), and the bridge image carries filelock 4.3.3.
 
           SigRift is an RF intrusion detection system: read
           [what it detects, and what it doesn't](https://github.com/${REPO}/blob/${VERSION}/docs/detection-coverage.md)

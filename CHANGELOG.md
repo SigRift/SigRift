@@ -14,7 +14,8 @@ signals, a `scripts/quickstart.sh` re-run that failed on an install whose
 admin password had changed, and dashboard tables, maps and panels that
 broke on names every JavaScript object inherits. It includes three
 input-handling fixes contributed by courier6 (#14), hardens the lifecycle
-commands against odd content in the data volumes, and updates filelock.
+commands against odd content in the data volumes, and updates serde_json
+in the gateway and filelock in the bridge.
 Upgrade as for v0.2.0: run this release's `install-release.sh`, or
 `git pull && scripts/quickstart.sh` in a source checkout.
 
@@ -100,6 +101,11 @@ Upgrade as for v0.2.0: run this release's `install-release.sh`, or
   stores no address. Reported and fixed by courier6 (#14).
 
 ### Security
+- The gateway uses serde_json 1.0.157 (was 1.0.150). It fixes
+  RUSTSEC-2026-0650, in which parsing a JSON value from untrusted input
+  could overflow the stack, and two smaller faults: RUSTSEC-2026-0649 (a
+  `RawValue` read from a map skipped JSON validation) and RUSTSEC-2026-0659
+  (a `bool` map key could produce an error message that is not UTF-8).
 - The bridge image carries filelock 4.3.3 (was 4.2.9), which fixes the
   lock-timeout and lock-directory advisories reported against 4.2.x. In
   the bridge only torch uses filelock.
