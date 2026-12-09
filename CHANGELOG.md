@@ -77,6 +77,14 @@ a source checkout.
   status 3 before it starts the stack. A guarded upgrade never signs in,
   so it does not count them.
 
+### Security
+- The bridge image carries filelock 4.3.3 (was 4.2.9), which fixes the
+  lock-timeout and lock-directory advisories reported against 4.2.x. In
+  the bridge only torch uses filelock.
+- The browser tests use pytest 9.0.3 (GHSA-6w46-j5rx-g56g, temporary
+  directory handling) with pytest-playwright 0.7.2; they are not part of
+  any image.
+
 ### Known limits
 - The known limits of v0.2.0 still apply.
 - A plain re-run of `scripts/quickstart.sh` on an install whose database
