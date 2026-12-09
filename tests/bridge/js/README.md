@@ -58,7 +58,8 @@ or double-quoted attribute values literal; a page that escapes by
 serialising a text node again, which leaves quotes as they are, fails it.
 It then covers each escaped sink of the dashboard's panel scripts: counts
 and numbers sent as strings, IDs used to find elements, map popups
-(`maps.js`, `geo_map.js`, ADS-B), panels that built rows from raw strings,
+(`maps.js`, `geo_map.js`, ADS-B) and the markers those maps keep per node
+or emitter ID, panels that built rows from raw strings,
 and HTML-encoded fields (activity log entries) shown once decoded. The admin page's own scripts (`training.js`,
 `protocol_admin.js`, `scorer_weights.js`) are covered in
 `admin_console_security`, which loads them with `admin_dom.cjs`'s

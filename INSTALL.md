@@ -60,7 +60,7 @@ USB adapter.
 | **Raspberry Pi 4 (4 GB)** | supported, not soak-validated | Good for single-host labs with an RTL-SDR. |
 | **Raspberry Pi 5** | soak-validated | Better for HackRF due to USB-3 throughput. |
 | **Raspberry Pi Zero 2 W** | supported, not soak-validated | Single-band RTL-SDR only; no ML inference. |
-| **Jetson Nano / Orin Nano** | supported, not soak-validated | If you want on-host classifier inference. |
+| **Jetson Nano / Orin Nano** | supported, not soak-validated | The arm64 images run on the CPU only; the Jetson's GPU is not used. |
 
 If your hardware isn't on the list and you get it working, please
 open an issue with the `hardware:` prefix — we'll add it.
@@ -199,12 +199,15 @@ What the dashboard-only command does:
 8. Checks health, version, admin login, identity and recent detections over
    HTTPS. Each request has a five-second connection/TLS deadline and a
    15-second total deadline. Failed checks exit nonzero with log/retry
-   guidance; the success banner appears only after all checks pass. When
-   the admin account has two-factor sign-in, the password step's
-   two-factor challenge counts as the login check, `/api/auth/me` must
-   refuse a request without a session, the bridge's `/api/ready` is probed
-   inside its container, and the run says that the checks that need a
-   session were skipped (see
+   guidance; the success banner appears only after all checks pass. It
+   signs in only on a new install, or on data without users. A re-run of
+   an install that already has accounts does not sign in:
+   `/api/auth/me` must refuse a request without a session and one with a
+   session the gateway never issued, the bridge's `/api/ready` is probed
+   inside its container, and the run says that it did not sign in. When
+   it does sign in and the admin account has two-factor sign-in, the
+   password step's two-factor challenge counts as the login check, and
+   the run says that the checks that need a session were skipped (see
    [TROUBLESHOOTING.md](TROUBLESHOOTING.md#quickstartsh-startup-verification-failed-with-two-factor-sign-in)).
 
 Plain `scripts/quickstart.sh` retries retain the saved mode, credentials,
@@ -988,9 +991,10 @@ pulls the bridge and gateway images of a code release by version tag
 (the `v0.1.0-models` release contains classifier assets, not the
 application installer). The release files (tarball, installer,
 `SHA256SUMS`, SBOM) are signed with cosign; the images are not signed
-yet. Replace `V` below with the release you install. The release
-installer starts those two services in production by default; add edge
-agents separately. It does not build the source quickstart's scanner
+yet, and the installer pulls them by version tag, not by digest. Replace
+`V` below with the release you install. The release installer starts
+those two services in production by default; add edge agents
+separately. It does not build the source quickstart's scanner
 services.
 
 Application release artefacts are signed with cosign keyless by the release
@@ -1001,7 +1005,7 @@ signature made by any other workflow or branch of the repository —
 then check what you downloaded against it, and only then run anything:
 
 ```bash
-V=v0.2.0
+V=v0.2.1
 R=https://github.com/SigRift/SigRift/releases/download/$V
 for f in sigrift-$V.tar.gz SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem; do
     curl -fsSLO "$R/$f"
@@ -1251,7 +1255,7 @@ Download and check the new release as in
 inside the install folder), and run its installer there:
 
 ```bash
-tar xzf sigrift-v0.2.0.tar.gz && cd sigrift-v0.2.0
+tar xzf sigrift-v0.2.1.tar.gz && cd sigrift-v0.2.1
 bash install-release.sh --dry-run   # the plan; changes nothing
 bash install-release.sh
 ```

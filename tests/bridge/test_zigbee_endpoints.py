@@ -1366,6 +1366,70 @@ class TestZigbeePassiveSniffer:
         assert "0x1234" in seen
         assert seen["0x1234"]["channel"] == 15
 
+    def test_parse_raw_802154_frame_with_source_pan(self):
+        """Without PAN compression a source PAN precedes the source address."""
+        from sigrift.bridge.zigbee_scanner import EZSPScanner
+        import struct
+
+        seen: dict[str, dict] = {}
+        # FC 0x8801: data frame, dst_mode=2, src_mode=2, pan_compress=0.
+        frame = struct.pack("<HBHHHH", 0x8801, 0, 0x0000, 0x0000, 0x0000, 0x1234)
+        frame += b"\x00" * 4
+
+        EZSPScanner._parse_raw_802154_frame(frame, 15, seen)
+        assert list(seen) == ["0x1234"]
+
+    def test_parse_raw_802154_frame_with_source_pan_and_long_source(self):
+        """Without PAN compression a 64-bit source address follows the source PAN."""
+        from sigrift.bridge.zigbee_scanner import EZSPScanner
+        import struct
+
+        seen: dict[str, dict] = {}
+        # FC 0xC801: data frame, dst_mode=2, src_mode=3, pan_compress=0.
+        # Dest PAN 0xABCD, dest 0x0000, source PAN 0x1A62, then the eight
+        # source address bytes, least significant first, then a payload.
+        frame = struct.pack("<HBHHH", 0xC801, 0x42, 0xABCD, 0x0000, 0x1A62)
+        frame += bytes(range(0x11, 0x19))
+        frame += b"\x00" * 4
+
+        EZSPScanner._parse_raw_802154_frame(frame, 15, seen)
+        assert list(seen) == ["18:17:16:15:14:13:12:11"]
+        device = seen["18:17:16:15:14:13:12:11"]
+        assert device["ieee_addr"] == "18:17:16:15:14:13:12:11"
+        assert device["short_addr"] == ""
+        assert device["pan_id"] == "0xABCD"
+        assert device["device_type"] == "end_device"
+        assert device["channel"] == 15
+
+    def test_parse_raw_802154_frame_cut_before_short_source(self):
+        """A chunk that ends at the source PAN holds no source address."""
+        from sigrift.bridge.zigbee_scanner import EZSPScanner
+        import struct
+
+        seen: dict[str, dict] = {}
+        # Same header as above, cut after the source PAN: 9 bytes, the
+        # shortest chunk the parser accepts.
+        frame = struct.pack("<HBHHH", 0x8801, 0, 0x0000, 0x0000, 0x0000)
+        assert len(frame) == 9
+
+        EZSPScanner._parse_raw_802154_frame(frame, 15, seen)
+        assert seen == {}
+
+    def test_parse_raw_802154_frame_cut_inside_long_source(self):
+        """A 64-bit source address with a byte missing is not stored."""
+        from sigrift.bridge.zigbee_scanner import EZSPScanner
+        import struct
+
+        seen: dict[str, dict] = {}
+        # FC 0xC801: data frame, dst_mode=2, src_mode=3, pan_compress=0.
+        # Seven of the eight source address bytes follow the source PAN.
+        frame = struct.pack("<HBHHH", 0xC801, 0, 0x0000, 0x0000, 0x0000)
+        frame += bytes(range(0x11, 0x18))
+        assert len(frame) == 16
+
+        EZSPScanner._parse_raw_802154_frame(frame, 15, seen)
+        assert seen == {}
+
     def test_scan_passive_bellows_not_available(self):
         from sigrift.bridge.zigbee_scanner import EZSPScanner
 

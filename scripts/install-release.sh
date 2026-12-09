@@ -15002,15 +15002,19 @@ TTY_STOP_SIGNALS = ("SIGTSTP", "SIGTTIN", "SIGTTOU")
 
 class Tty(object):
     """/dev/tty read-write with echo off (TCSAFLUSH); restored in close()
-    and on SIGINT, SIGTERM, SIGHUP, SIGQUIT and the stop signals. After a
-    stop (Ctrl-Z) and fg, echo is turned off again (and checked) before
-    anything more is read, and the prompt starts over, as readpassphrase(3)
-    does; no process without a controlling terminal ever prompts."""
+    and on SIGINT, SIGTERM, SIGHUP, SIGQUIT and the stop signals (SIGTSTP,
+    SIGTTIN, SIGTTOU), whose handlers are in place before echo is turned
+    off. After a stop (Ctrl-Z) and fg, echo is turned off again (and
+    checked) before anything more is read, and the prompt starts over, as
+    readpassphrase(3) does; no process without a controlling terminal ever
+    prompts. A signal at the prompt is acted on within 0.25 s, even one
+    that lands just before the read starts (wait_line)."""
 
     def __init__(self):
+        import select
         import signal
         import termios
-        self.termios, self.signal = termios, signal
+        self.termios, self.signal, self.select = termios, signal, select
         self.fd, self.saved, self.handlers = None, None, {}
         self.reading, self.stopped = False, False
         self.stop_sigs = set(getattr(signal, n) for n in TTY_STOP_SIGNALS if hasattr(signal, n))
@@ -15020,18 +15024,23 @@ class Tty(object):
             raise PassRefused("NEEDED", "notty")
         try:
             self.saved = termios.tcgetattr(self.fd)
+            # The handlers first: from here on a signal restores the saved
+            # modes, so none can leave the terminal with echo off.
+            for name in TTY_END_SIGNALS + TTY_STOP_SIGNALS:
+                sig = getattr(signal, name, None)
+                if sig is None:
+                    continue
+                try:
+                    self.handlers[sig] = signal.signal(sig, self.on_signal)
+                except (OSError, ValueError):
+                    pass
             self.echo_off()
         except (termios.error, OSError, PassRefused):
             self.close()
             raise PassRefused("NEEDED", "echo")
-        for name in TTY_END_SIGNALS + TTY_STOP_SIGNALS:
-            sig = getattr(signal, name, None)
-            if sig is None:
-                continue
-            try:
-                self.handlers[sig] = signal.signal(sig, self.on_signal)
-            except (OSError, ValueError):
-                pass
+        except BaseException:
+            self.close()
+            raise
 
     def quiet(self, fn):
         """FN() with SIGTTOU ignored, so tcsetattr from a background job
@@ -15127,9 +15136,26 @@ class Tty(object):
             finally:
                 self.reading = False
 
+    def wait_line(self):
+        """Wait until a read of the terminal does not block, in steps of
+        0.25 s. A signal that lands between the last bytecode and the start
+        of a blocking read(2) is only noted by CPython's C handler, and
+        on_signal would wait for the next line typed; each step returns to
+        Python, where it runs. A background job does not wait here: select
+        does no job-control check, and the read stops the job (SIGTTIN)."""
+        while True:
+            try:
+                if os.tcgetpgrp(self.fd) != os.getpgrp():
+                    return
+                if self.select.select([self.fd], [], [], 0.25)[0]:
+                    return
+            except (OSError, ValueError):
+                return
+
     def read_line(self):
         buf = b""
         while len(buf) < AR_PP_MAX:
+            self.wait_line()
             b = os.read(self.fd, 1)
             if not b or b == b"\n":
                 break
@@ -15221,8 +15247,9 @@ def pp_read(fd, export, a, archive_dir=None, attempt=None):
         if not line:
             raise PassRefused("NEEDED", "stdin")
         return pp_canonical(line, export, names=names).encode("utf-8")
-    tty = Tty()
+    tty = None
     try:
+        tty = Tty()
         if not export:
             label = esc(a.get("file") or "the archive")
             for _try in range(3):
@@ -15267,7 +15294,8 @@ def pp_read(fd, export, a, archive_dir=None, attempt=None):
             last = PassRefused("MISMATCH")
         raise last or PassRefused("MISMATCH")
     finally:
-        tty.close()
+        if tty is not None:
+            tty.close()
 
 
 def socket_hostname():
@@ -17351,7 +17379,9 @@ ST_PHASES = ("none", "out", "out-done", "in-done", "kept-done", "done",
 # then at least what was counted).
 ST_SMALL_JSON = 16 << 10
 ST_WALK_LIMIT = 1000000
-# st_rmtree keeps at most this many directory fds open at once.
+# st_rmtree keeps the fds of at most this many levels below the top open.
+# With the top's own, one more while it opens a level, and the one
+# os.scandir duplicates, that is at most ST_RMTREE_FDS + 3 fds at once.
 ST_RMTREE_FDS = 64
 ST_DB = "detections.db"
 ST_CAPTURES = ("iq_captures", "pcap_captures")
@@ -17807,7 +17837,10 @@ def st_rmtree(path):
     stack of directory fds, never through a symlink: a tree deeper than
     the recursion limit (shutil.rmtree recurses on Python 3.11, the bridge
     image's) or longer than PATH_MAX, as edge_data's RF scanner can make,
-    is removed too. Best effort, as before: what cannot be removed stays."""
+    is removed too. Best effort, as before: what cannot be removed stays.
+    A mode inside the tree is changed only through an fd or without
+    following a symlink, so a symlink swapped in meanwhile never changes a
+    mode outside it (only PATH's parent is changed by its path)."""
     if not os.path.lexists(path):
         return
     if not os.path.isdir(path) or os.path.islink(path):
@@ -17819,10 +17852,19 @@ def st_rmtree(path):
         try:
             return os.open(name, flags, dir_fd=dir_fd)
         except PermissionError:
+            # The parent may be readable but not searchable (0400): it is in
+            # the tree, so it is made 0700 first, then the directory itself.
+            # On Linux, glibc refuses a no-follow chmod of a symlink
+            # (ValueError with dir_fd, NotImplementedError without).
+            if dir_fd is not None:
+                try:
+                    os.chmod(dir_fd, 0o700)
+                except OSError:
+                    pass
             try:
-                os.chmod(name, 0o700, dir_fd=dir_fd)
+                os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
                 return os.open(name, flags, dir_fd=dir_fd)
-            except OSError:
+            except (OSError, ValueError, NotImplementedError):
                 return None
         except OSError:
             return None
@@ -17846,11 +17888,19 @@ def st_rmtree(path):
                     return
 
     def listing(fd):
+        # An entry whose type cannot be read is taken for a file (its unlink
+        # may fail, and it then stays); the others are still listed.
+        out = []
         try:
             with os.scandir(fd) as it:
-                return [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
+                for e in it:
+                    try:
+                        out.append((e.name, e.is_dir(follow_symlinks=False)))
+                    except OSError:
+                        out.append((e.name, False))
         except OSError:
-            return []
+            pass
+        return out
 
     top = opendir(path, None)
     if top is None:
@@ -18006,10 +18056,12 @@ def st_lifecycle(roots):
     Only what a rollback or import makes is listed: a real directory (not
     a symlink) named .sigrift-replaced-<id> or .sigrift-restore-<id> with
     a rollback or import id (ST_ID, as finish requires). A phase that is
-    not one of ST_PHASES is "unparsed", and the phase and carried files are
-    read only when regular and small (st_read_small_json): edge_data's
-    root is the RF scanner's data directory. Each volume's sizes walk at
-    most ST_WALK_LIMIT entries ("partial": the size is at least bytes)."""
+    not one of ST_PHASES is "unparsed", as is a phase file that says "none"
+    (which only its absence means; no writer writes it). The phase and
+    carried files are read only when regular and small
+    (st_read_small_json): edge_data's root is the RF scanner's data
+    directory. Each volume's sizes walk at most ST_WALK_LIMIT entries
+    ("partial": the size is at least bytes)."""
     out = {"replaced": [], "staging": []}
     for vol, root in roots:
         try:
@@ -18038,7 +18090,8 @@ def st_lifecycle(roots):
                 ph, state = st_read_small_json(os.path.join(p, ST_PHASE))
                 phase = "none" if state == "absent" else (
                     ph["phase"] if state == "ok" and isinstance(ph, dict)
-                    and ph.get("phase") in ST_PHASES else "unparsed")
+                    and ph.get("phase") in ST_PHASES and ph["phase"] != "none"
+                    else "unparsed")
                 entry = {"volume": vol, "id": rid, "phase": phase, "bytes": size}
             else:
                 try:
@@ -20547,6 +20600,12 @@ def st_op_finish(req, out):
         for e in st_entries(P, (ST_PHASE,)):
             st_rmtree(os.path.join(P, e))
         st_rmtree(P)
+        if os.path.lexists(P):
+            # st_rmtree is best effort: a copy it left is not "removed", so
+            # the caller keeps its finish_pending entry and can try again.
+            raise StError("left", "%s in %s could not be removed completely (a mode or "
+                          "a mount there forbids it); what is left stays"
+                          % (os.path.basename(P), vol))
         removed.append(rid)
         out.step(members=1)
     st_fsync_dir(V)
@@ -22258,10 +22317,11 @@ sys.exit(0 if isinstance(f, dict) and isinstance(f.get("lifecycle"), dict)
 # replaced copy not in phase done that no journal names. replaced
 # (--rollback --finish): a replaced copy finish would not remove (phase
 # neither done nor none), refused before its journal starts. The refusal
-# names the Docker volume (TROUBLESHOOTING.md says how to remove one), and
-# every value read from the volumes is escaped (Appendix C).
+# names the Docker volume and the TROUBLESHOOTING.md section for what it
+# found (a leftover directory: how to remove it; a marker: what to check
+# first), and every value read from the volumes is escaped (Appendix C).
 lc_rb_leftovers() {
-    local out vol name
+    local out vol name section
     out=$(python3 -I -c 'import json, sys
 def esc(t):
     return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
@@ -22288,7 +22348,12 @@ for r in lc.get("replaced") or []:
     vol=${out%%$'\t'*}
     name=$(docker volume ls -q --filter "label=com.docker.compose.project=${LC_PROJECT}" \
         --filter "label=com.docker.compose.volume=${vol}" 2>/dev/null | head -1) || name=""
-    lc_refuse "$(lc_here_cmd --status)" "${out#*$'\t'} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, \".sigrift-replaced-* or .sigrift-restore-* in a data volume\", says how to remove it."
+    section='".sigrift-replaced-* or .sigrift-restore-* in a data volume", says how to remove it'
+    case "${out#*$'\t'}" in
+        *" holds .sigrift-restore-incomplete ("*)
+            section='"A restore marker without a journal", says what to check before you remove it' ;;
+    esac
+    lc_refuse "$(lc_here_cmd --status)" "${out#*$'\t'} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, ${section}."
 }
 
 # ── --snapshot (6.5) ─────────────────────────────────────────────────
@@ -25371,10 +25436,13 @@ lc_reactivate_main() {
     engine=$(lc_mv_engine_image)
     lc_facts_or_refuse "${engine:-none}"
     bad=$(python3 -I -c 'import json, sys
+def esc(t):
+    return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
+                   "\\u%04x" % ord(c) if 0xd800 <= ord(c) <= 0xdfff else c for c in str(t))
 f = json.loads(sys.argv[1] or "{}")
 for v, m in sorted((f.get("markers") or {}).items()):
     if not m or m.get("op") != "move" or m.get("id") != sys.argv[2]:
-        print("%s holds %s" % (v, "no move marker" if not m else ".sigrift-restore-incomplete (%s %s)" % (m.get("op"), m.get("id"))))
+        print("%s holds %s" % (v, "no move marker" if not m else ".sigrift-restore-incomplete (%s %s)" % (esc(m.get("op")), esc(m.get("id")))))
         break' "${LC_FACTS_JSON:-}" "$aid")
     if [ -n "$bad" ]; then
         lc_refuse "$(lc_here_cmd --status)" "${bad}, not the move marker of archive ${aid:0:8}, so this run does not touch the data."

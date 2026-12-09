@@ -325,7 +325,9 @@ DeploymentPanel.prototype._computeConsensus = function(nodes, nodeIds) {
     var cons = {};
     for (var fi = 0; fi < fields.length; fi++) {
         var f = fields[fi];
-        var counts = {};
+        // Keyed by the values nodes report, with no prototype: a node may
+        // report "constructor" or "__proto__".
+        var counts = Object.create(null);
         for (var i = 0; i < nodeIds.length; i++) {
             var n = nodes[nodeIds[i]];
             if (!n.reachable) continue;
@@ -339,7 +341,7 @@ DeploymentPanel.prototype._computeConsensus = function(nodes, nodeIds) {
         cons[f] = best;
     }
     // Model filename consensus
-    var modelCounts = {};
+    var modelCounts = Object.create(null);
     for (var i = 0; i < nodeIds.length; i++) {
         var n = nodes[nodeIds[i]];
         if (!n.reachable || !n.model) continue;
@@ -400,7 +402,7 @@ DeploymentPanel.prototype._computeScriptConsensus = function(nodes, nodeIds) {
     var cons = {};
     for (var si = 0; si < scripts.length; si++) {
         var sf = scripts[si];
-        var counts = {};
+        var counts = Object.create(null);
         var latest_mtime = 0;
         for (var i = 0; i < nodeIds.length; i++) {
             var n = nodes[nodeIds[i]];
@@ -506,17 +508,19 @@ DeploymentPanel.prototype._serviceRow = function(svc, nodeIds, nodes) {
 };
 
 DeploymentPanel.prototype._computeConfigConsensus = function(nodes, nodeIds) {
-    var cons = {};
+    // Keyed by the file names and hashes a node's audit reports, with no
+    // prototype: a file named "__proto__" must not reach Object.prototype.
+    var cons = Object.create(null);
     for (var i = 0; i < nodeIds.length; i++) {
         var n = nodes[nodeIds[i]];
         if (!n.reachable || !n.config_checksums) continue;
         for (var file in n.config_checksums) {
-            if (!cons[file]) cons[file] = {};
+            if (!cons[file]) cons[file] = Object.create(null);
             var h = n.config_checksums[file];
             cons[file][h] = (cons[file][h] || 0) + 1;
         }
     }
-    var result = {};
+    var result = Object.create(null);
     for (var file in cons) {
         var best = null, bestCount = 0;
         for (var h in cons[file]) {

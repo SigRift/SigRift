@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi.testclient import TestClient
 
 from sigrift.bridge import (
@@ -48,6 +50,37 @@ class TestUnsupportedVersionRejection:
         )
         assert resp.status_code == 400
 
+    def test_undecodable_version_returns_400(self, bridge_app) -> None:
+        """A header that is not UTF-8 is an unsupported version, not a crash.
+
+        Driven with a hand-built ASGI scope: TestClient re-encodes header
+        values as UTF-8, so it cannot deliver the raw byte.
+        """
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/api/health",
+            "raw_path": b"/api/health",
+            "root_path": "",
+            "query_string": b"",
+            "headers": [(b"x-api-version", b"\xff")],
+            "client": ("127.0.0.1", 5000),
+            "server": ("bridge", 80),
+        }
+        sent: list[dict] = []
+
+        async def receive() -> dict:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: dict) -> None:
+            sent.append(message)
+
+        asyncio.run(bridge_app(scope, receive, send))
+        assert sent[0]["status"] == 400
+
     def test_supported_version_passes(self, client: TestClient) -> None:
         resp = client.get(
             "/api/health",
@@ -58,6 +91,16 @@ class TestUnsupportedVersionRejection:
     def test_no_version_header_passes(self, client: TestClient) -> None:
         resp = client.get("/api/health")
         assert resp.status_code == 200
+
+    def test_empty_version_header_passes(self, client: TestClient) -> None:
+        """An empty header names no version, so the request goes through.
+
+        The empty value encodes to no bytes, so TestClient delivers it as is.
+        """
+        resp = client.get("/api/health", headers={"X-API-Version": ""})
+        assert resp.status_code == 200
+        assert resp.headers["X-API-Version"] == API_VERSION
+        assert resp.json()["version"] == __version__
 
 
 # ---------------------------------------------------------------------------

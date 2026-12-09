@@ -637,6 +637,22 @@ def test_finish_removes_only_done_replaced_copies_with_a_valid_id(seeded):
     assert (seeded.data / ".sigrift-replaced-20261102T000000Z").is_dir()
 
 
+def test_finish_does_not_report_a_copy_it_could_not_remove(seeded, monkeypatch):
+    """st_rmtree is best effort: a copy it leaves behind is the error
+    "left", not "removed", so the caller keeps its finish_pending entry and
+    --rollback --finish can try again."""
+    rid = "20261101T000000Z"
+    P = seeded.data / (".sigrift-replaced-" + rid)
+    (P / "x").mkdir(parents=True)
+    (P / ".sigrift-phase").write_text(json.dumps({"phase": "done"}))
+    with monkeypatch.context() as m:
+        m.setitem(seeded.ns, "st_rmtree", lambda path: None)
+        seeded.err("finish", "left", volume="bridge_data", ids=[rid])
+    assert (P / "x").is_dir()
+    assert seeded.ok("finish", volume="bridge_data", ids=[rid])["removed"] == [rid]
+    assert not P.exists()
+
+
 def test_reclaim_removes_only_the_measured_premigration_copy(seeded):
     p = seeded.data / "detections.db.pre-migration"
     p.write_bytes(b"x" * 100)

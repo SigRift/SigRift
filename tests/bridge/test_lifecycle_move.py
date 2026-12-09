@@ -402,6 +402,21 @@ def test_reactivate_needs_the_project_typed_and_starts_the_stack(inst, usb, host
     assert {c["service"] for c in running} >= {"bridge", "gateway"}
 
 
+def test_reactivate_escapes_the_marker_it_refuses(inst, usb, host):
+    """A marker in a bridge volume that is not this archive's move marker
+    is named in the refusal with its op and id escaped: nothing read from
+    a volume reaches the terminal raw (11, Appendix C P)."""
+    export(inst, usb, host, "--move")
+    m = host.volume(PROJECT + "_bridge_data") / ".sigrift-restore-incomplete"
+    m.write_text(json.dumps({"format": 1, "op": "\x1b[2Jmove", "id": "\x1b]0;x\x07\u009b"}))
+    r = run(inst, "--reactivate", "--confirm", PROJECT, host=host)
+    assert r.returncode == 3, out(r)
+    assert "bridge_data holds .sigrift-restore-incomplete (\\x1b[2Jmove \\x1b]0;x\\x07\\x9b)" \
+        in r.stderr, out(r)
+    assert no_raw_control(r.stdout + r.stderr), out(r)
+    assert json.loads(m.read_text())["op"] == "\x1b[2Jmove"  # nothing was changed
+
+
 def test_export_failure_resume_abort_and_the_key_check(inst, usb, host):
     """14.3 #21: a failed ar-verify (exit 1, the stack up, the partial gone),
     --resume writes a new partial, an --abort after the archive was

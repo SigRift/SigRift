@@ -571,18 +571,27 @@ jobs:
           MIT-licensed community edition. See CHANGELOG.md for the detailed
           change list.
 
-          SigRift is now described as an RF intrusion detection system: read
+          This patch release fixes:
+
+          - a \`scripts/quickstart.sh\` re-run that failed, and counted toward
+            the admin's lockout, on an install whose admin password had changed:
+            a re-run of an install that already has accounts is now checked
+            without signing in;
+          - dashboard tables, maps and panels that broke on names every
+            JavaScript object inherits, an \`X-API-Version\` header that is not
+            UTF-8 and got an error 500, and truncated Zigbee frames that could
+            be misread. The table, header and Zigbee fixes were reported and
+            contributed by @courier6 (#14);
+          - a signal at the archive passphrase prompt that could wait for Enter.
+
+          It also hardens the lifecycle commands against odd content in the data
+          volumes. The gateway image carries serde_json 1.0.157 (RUSTSEC-2026-0650,
+          a stack overflow when parsing untrusted JSON, and two smaller
+          advisories), and the bridge image carries filelock 4.3.3.
+
+          SigRift is an RF intrusion detection system: read
           [what it detects, and what it doesn't](https://github.com/${REPO}/blob/${VERSION}/docs/detection-coverage.md)
           before you rely on it.
-
-          ## Security fixes
-
-          - [GHSA-cw6m-jh4x-mh3g](https://github.com/${REPO}/security/advisories/GHSA-cw6m-jh4x-mh3g):
-            a viewer could read the whole audit log. Reported by @courier6.
-          - [GHSA-wh7r-c77f-pw6v](https://github.com/${REPO}/security/advisories/GHSA-wh7r-c77f-pw6v):
-            read-only credentials could store aircraft
-            positions, for any node and without checks.
-            Reported by @courier6.
 
           ## Install
 
@@ -610,12 +619,11 @@ jobs:
           to reach it from other machines). It runs the dashboard services
           only, with no scanners.
 
-          ## Upgrading from v0.1.0
+          ## Upgrading
 
-          Use this release's installer, never the v0.1.0 one already in
-          your install folder. Download and verify the bundle as above,
-          unpack it anywhere outside the install folder, and run its
-          installer there:
+          Use this release's installer, never an older one already in your
+          install folder. Download and verify the bundle as above, unpack it
+          anywhere outside the install folder, and run its installer there:
 
           \`\`\`bash
           cd sigrift-${VERSION}
@@ -639,14 +647,24 @@ jobs:
           bash install-release.sh --rollback   # undo the last upgrade
           \`\`\`
 
-          The v0.1.0 installer cannot upgrade safely: run from a newly
-          unpacked folder it starts a second, empty stack with new secrets,
-          and run in the install folder it switches the images with no
-          restore point and no rollback. Restore points live on the same
-          disk and are not backups. Protocol decryption keys imported under
-          v0.1.0 were kept in memory only: import them again after the
-          upgrade; from then on they are saved. See CHANGELOG.md
-          ("Upgrade notes" and "Known limits") and
+          Restore points live on the same disk and are not backups. A source
+          checkout upgrades with \`git pull && scripts/quickstart.sh\`.
+
+          **From v0.2.0:** \`--rollback\` goes back to v0.2.0. A source
+          checkout rolled back to v0.2.0 runs v0.2.0's
+          \`scripts/quickstart.sh\` again, and a plain re-run of it still has
+          the re-run fault fixed here: use \`--status\` there, or upgrade
+          again.
+
+          **From v0.1.0:** the v0.1.0 installer cannot upgrade safely: run
+          from a newly unpacked folder it starts a second, empty stack with
+          new secrets, and run in the install folder it switches the images
+          with no restore point and no rollback. Protocol decryption keys
+          imported under v0.1.0 were kept in memory only: import them again
+          after the upgrade; from then on they are saved.
+
+          See CHANGELOG.md (the "Known limits" of this release, and the
+          "Upgrade notes" of v0.2.0) and
           [Upgrading a release install](https://github.com/${REPO}/blob/${VERSION}/INSTALL.md#upgrading-a-release-install).
 
           ## Artefacts
@@ -680,6 +698,9 @@ jobs:
           docker pull ghcr.io/${OWNER}/sigrift-bridge:${VERSION}
           docker pull ghcr.io/${OWNER}/sigrift-gateway:${VERSION}
           \`\`\`
+
+          The images are not signed yet, and the installer pulls them by
+          version tag, not by digest.
 
           ## Install (manual)
           See [INSTALL.md](https://github.com/${REPO}/blob/${VERSION}/INSTALL.md)

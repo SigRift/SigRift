@@ -261,7 +261,7 @@ WifiPanel.prototype._initNetGrouping = function() {
     if (sel) {
         sel.addEventListener("change", function() {
             s.netGroupKey = this.value;
-            s._collapsedNetGroups = {};
+            s._collapsedNetGroups = Object.create(null);
             s._renderNetworkTable(s.networks);
         });
     }
@@ -358,10 +358,10 @@ WifiPanel.prototype._renderNetworkTable = function(networks) {
 
     if (s.netGroupKey) {
         // Initialize collapsed groups tracker
-        if (!s._collapsedNetGroups) s._collapsedNetGroups = {};
+        if (!s._collapsedNetGroups) s._collapsedNetGroups = Object.create(null);
 
-        // Group networks by selected key
-        var groups = {};
+        // Group networks by selected key. No prototype: an SSID may be "constructor".
+        var groups = Object.create(null);
         var groupOrder = [];
         for (var gi = 0; gi < sorted.length; gi++) {
             var gn = sorted[gi];
@@ -998,7 +998,7 @@ WifiPanel.prototype._renderWifiAnomalyQueue = function() {
 
     if (s.groupByKey) {
         // Group anomalies by selected key
-        var groups = {};
+        var groups = Object.create(null);
         var groupOrder = [];
         for (var gi = 0; gi < filtered.length; gi++) {
             var ga = filtered[gi];

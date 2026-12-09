@@ -514,7 +514,7 @@ function WidebandMonitor(dashboard) {
     this._comparison = null;  // Historical PSD comparison data
     this._showComparison = false;
     this._peaksGroupBy = "frequency";
-    this._expandedGroups = {};  // tracks which groups the user has expanded
+    this._expandedGroups = Object.create(null);  // tracks which groups the user has expanded
 
     this._initControls();
 }
@@ -552,7 +552,7 @@ WidebandMonitor.prototype._initControls = function() {
     if (groupSelect) {
         groupSelect.addEventListener("change", function() {
             self._peaksGroupBy = this.value;
-            self._expandedGroups = {};
+            self._expandedGroups = Object.create(null);
             self._renderPeaksTable(self._peaks);
         });
     }
@@ -861,7 +861,7 @@ WidebandMonitor.prototype._renderPeaksTable = function(peaks) {
 
     if (self._peaksGroupBy) {
         // Build groups
-        var groups = {};
+        var groups = Object.create(null);
         var groupOrder = [];
         for (var i = 0; i < shown.length; i++) {
             var gk = self._peakGroupKey(shown[i]);

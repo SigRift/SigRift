@@ -419,7 +419,7 @@ test('the drone tab lists only drone classes, with blanks for unreported fields'
 });
 
 /* ------------------------------------------------------------------ */
-/* Map popups (maps.js, geo_map.js)                                    */
+/* Map popups and markers (maps.js, geo_map.js)                       */
 /* ------------------------------------------------------------------ */
 
 /* The Leaflet calls maps.js and geo_map.js make; every popup's markup is kept. */
@@ -499,6 +499,131 @@ test('geo map popups show a node\'s location, signals and reported counts as tex
     assert.deepEqual(popup.querySelectorAll('strong').map(el => el.textContent), ['edge-1', MARKUP, QUOTE]);
     assert.ok(popup.textContent.includes('Top signals: ' + MARKUP + ', ' + QUOTE), popup.textContent);
     assert.equal(f.el('geo-node-count-badge').textContent, '1 nodes');
+});
+
+/* Leaflet for the marker tests: the layers on the map now, each with where
+ * it was put and the popup it carries, and the placement popups opened.
+ * As in Leaflet, removing the map takes its layers with it. */
+function leafletLayers() {
+    const onMap = new Set(), created = [], handlers = {}, popups = [];
+    const layer = latlng => {
+        const made = {
+            latlng, popup: null, dragging: { enabled: false, enable() { this.enabled = true; }, disable() { this.enabled = false; } },
+            addTo() { onMap.add(this); return this; }, remove() { onMap.delete(this); },
+            setLatLng(at) { this.latlng = at; }, setIcon() {}, on() { return this; },
+            bindPopup(html) { this.popup = html; return this; }, unbindPopup() { this.popup = null; },
+        };
+        created.push(made);
+        return made;
+    };
+    return {
+        onMap, created, handlers, popups,
+        map: () => ({ fitBounds() {}, invalidateSize() {}, remove() { onMap.clear(); }, addLayer() {}, removeLayer(l) { onMap.delete(l); },
+            on(type, fn) { handlers[type] = fn; } }),
+        tileLayer: () => ({ addTo() { return this; } }),
+        layerGroup: () => ({ addTo() { return this; }, clearLayers() {} }),
+        popup: () => ({ setLatLng() { return this; }, setContent(html) { popups.push(html); return this; }, openOn() { return this; } }),
+        divIcon: options => options,
+        marker: layer, circleMarker: layer, polygon: layer,
+    };
+}
+
+/* The markers on the map as [label, position], sorted; `label` reads a popup. */
+const markersOn = (f, L, label) => [...L.onMap].map(marker => [label(popupElement(f, marker.popup)), marker.latlng.join(',')]).sort();
+
+/* Nodes a and c stay on the map, b leaves it, d was never placed. */
+async function geoMapFollows(ids) {
+    const [a, b, c, d] = ids;
+    let placed = [a, b, c], longitude = 0;
+    const f = bootDashboard({
+        ids: ['geo-map-container', 'geo-node-count-badge', 'geo-map-empty', 'geo-place-node'],
+        scripts: ['geo_map.js'],
+        routes: url => {
+            if (url.startsWith('/api/geo/map?')) return placed.map(node_id => ({ node_id, status: 'active',
+                latitude: ids.indexOf(node_id), longitude, top_signals: [] }));
+            if (url.startsWith('/api/nodes/?')) return ids.map(node_id => ({ node_id }));
+            return undefined;
+        },
+    });
+    await settle();
+    const L = leafletLayers();
+    f.context.L = L;
+    f.db.geoMap.init();
+    await settle();
+    const markers = () => markersOn(f, L, popup => popup.querySelector('strong').textContent);
+    assert.deepEqual(markers(), [[a, '0,0'], [b, '1,0'], [c, '2,0']].sort());
+    // The next poll moves each node's own marker.
+    longitude = 1;
+    await f.tick(30000);
+    assert.deepEqual(markers(), [[a, '0,1'], [b, '1,1'], [c, '2,1']].sort());
+    assert.equal(L.created.length, 3, 'no marker is made twice');
+    // A node the server no longer places loses its marker.
+    placed = [a, c];
+    await f.tick(30000);
+    assert.deepEqual(markers(), [[a, '0,1'], [c, '2,1']].sort());
+    assert.equal(f.el('geo-node-count-badge').textContent, '2 nodes');
+    assert.deepEqual(f.toasts().filter(text => text.includes('geo_map')), [], 'three polls without a failure');
+    // Placing a node offers the unplaced ones first and the placed ones as moves.
+    f.el('geo-place-node').click();
+    await settle();
+    assert.ok([...L.onMap].every(marker => marker.dragging.enabled), 'placed markers can be dragged');
+    L.handlers.click({ latlng: { lat: 1, lng: 2 } });
+    const groups = popupElement(f, L.popups.at(-1)).querySelectorAll('optgroup')
+        .map(group => [group.getAttribute('label'), group.querySelectorAll('option').map(option => option.value)]);
+    assert.deepEqual(groups, [['Unplaced', [b, d]], ['Already placed', [a, c]]]);
+    // Taken down and built again, the map shows the same nodes.
+    f.db.geoMap.destroy();
+    assert.deepEqual(markers(), []);
+    f.db.geoMap.init();
+    await settle();
+    assert.deepEqual(markers(), [[a, '0,1'], [c, '2,1']].sort());
+}
+
+test('geo map markers move with their nodes, leave with them, and only placed nodes are offered as moves', async () => {
+    await geoMapFollows(['edge-1', 'edge-2', 'edge-3', 'edge-4']);
+});
+
+test('geo map markers follow nodes named after inherited object properties the same way', async () => {
+    // A node ID is [a-zA-Z0-9_-]{1,64}: each of these is a valid one, and each
+    // is also a name every plain object inherits.
+    await geoMapFollows(['constructor', 'toString', '__proto__', 'hasOwnProperty']);
+});
+
+/* One node and one emitter marker per ID, replaced on each refresh. */
+async function mapViewerKeepsOneMarkerPerId(ids) {
+    const f = bootDashboard({
+        ids: ['map-view-container', 'select:map-floor-plan'],
+        routes: url => {
+            if (url === '/api/maps/overlay') return {
+                nodes: ids.map((node_id, i) => ({ node_id, status: 'online', lat: i, lon: 0 })),
+                emitters: ids.map((emitter_id, i) => ({ emitter_id, lat: i, lon: 1, confidence: 0.5 })) };
+            if (url === '/api/maps/view/fp1') return { floor_plan: { width_px: 100, height_px: 80 }, nodes: [{ node_id: ids[0], x: 1, y: 2 }] };
+            return undefined;
+        },
+    });
+    await settle();
+    const L = leafletLayers();
+    f.context.L = L;
+    f.load('maps.js');
+    const viewer = vm.runInContext("new MapViewer('map-view-container')", f.context);
+    const markers = () => markersOn(f, L, popup => popup.querySelector('b').textContent);
+    const overlay = [...ids.map((id, i) => ['Node: ' + id, i + ',0']), ...ids.map((id, i) => ['Emitter: ' + id, i + ',1'])].sort();
+    await viewer.init();
+    assert.deepEqual(markers(), overlay);
+    await viewer.loadOverlay();
+    assert.deepEqual(markers(), overlay, 'a refresh replaces every marker');
+    await viewer.loadFloorPlan('fp1');
+    assert.deepEqual(markers(), [['Node: ' + ids[0], '2,1']], 'the floor plan clears the outdoor markers');
+    viewer.destroy();
+    assert.deepEqual(markers(), []);
+}
+
+test('map viewer markers are replaced on refresh and cleared for a floor plan', async () => {
+    await mapViewerKeepsOneMarkerPerId(['edge-1', 'edge-2']);
+});
+
+test('map viewer markers for IDs named after inherited object properties are replaced and cleared too', async () => {
+    await mapViewerKeepsOneMarkerPerId(['__proto__', 'constructor', 'toString']);
 });
 
 /* ------------------------------------------------------------------ */
@@ -611,6 +736,31 @@ test('a wideband peak keeps its reported frequency and class as data, flat or gr
         assert.deepEqual([row.getAttribute('data-peak-freq'), row.getAttribute('data-peak-class')], [QUOTE, MARKUP], groupBy);
         assert.equal(row.querySelector('[data-drilldown-peak-freq]').getAttribute('data-drilldown-peak-freq'), QUOTE, groupBy);
         assert.equal(row.querySelectorAll('td')[3].textContent, MARKUP, groupBy);
+    }
+});
+
+test('wideband peaks whose class or node is named after an inherited object property each get a group that starts collapsed', async () => {
+    const names = ['constructor', '__proto__', 'toString'];
+    for (const field of ['signal_class', 'node_id']) {
+        const f = bootDashboard({
+            ids: ['tbody:wb-peaks-tbody', 'wb-peaks-empty', 'wb-peaks-badge', 'select:wb-peaks-group'],
+            routes: url => (url.startsWith('/api/spectrum/monitor/peaks?')
+                ? { peaks: names.map((name, i) => ({ freq_hz: 433e6 + i * 1e6, power_dbm: -40, node_id: 'edge-1', signal_class: 'fm', classified: true, [field]: name })) }
+                : undefined),
+        });
+        await settle();
+        f.load('chart_utils.js', 'spectrum_analysis.js');
+        const monitor = new f.context.WidebandMonitor(f.db);
+        monitor._loadPeaks();
+        await settle();
+        const headers = () => f.el('wb-peaks-tbody').querySelectorAll('.wb-peaks-group-header');
+        // Grouped as the monitor starts, then as the operator's choice leaves it.
+        for (const how of ['preset', 'chosen']) {
+            if (how === 'preset') { monitor._peaksGroupBy = field; monitor._renderPeaksTable(monitor._peaks); }
+            else { const select = f.el('wb-peaks-group'); select.value = field; select.dispatchEvent(new f.context.Event('change')); }
+            assert.deepEqual(headers().map(header => header.getAttribute('data-peaks-group')).sort(), [...names].sort(), field + ', ' + how);
+            assert.deepEqual(headers().map(header => header.classList.contains('collapsed')), [true, true, true], field + ', ' + how);
+        }
     }
 });
 

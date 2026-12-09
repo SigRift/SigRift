@@ -38,6 +38,7 @@ from lifecycle_fakes import (
     SCANNER_STARTED,
     FakeDockerHost,
     FakeGit,
+    changing_calls,
     load_lifecycle_tool,
     load_state_tool,
     run_installer,
@@ -45,6 +46,7 @@ from lifecycle_fakes import (
     scanner_stub,
     seed_volume,
     source_checkout,
+    tree_digest,
 )
 
 pytestmark = pytest.mark.timeout(300)
@@ -1127,8 +1129,8 @@ def test_status_and_listing_name_release_tags(w):
            "guarded upgrade), bash %s --rollback to an older one" % (w.d, w.copy) in status, status
 
 
-# ── recheck fix B: a re-run of an install whose admin signs in with a
-#    second factor ─────────────────────────────────────────────────────
+# ── the closing check of a run: it signs in only where this start creates
+#    the first admin ───────────────────────────────────────────────────
 
 
 def real_curl():
@@ -1141,6 +1143,9 @@ def real_curl():
     return r.returncode == 0 and r.stdout.startswith("curl ")
 
 
+needs_curl = pytest.mark.skipif(not real_curl(), reason="the smoke needs a real curl")
+
+
 @pytest.fixture(scope="module")
 def tls_pair(tmp_path_factory):
     d = tmp_path_factory.mktemp("gateway-cert")
@@ -1151,11 +1156,18 @@ def tls_pair(tmp_path_factory):
     return cert, key
 
 
+ISSUED = "session_token=an-issued-session"
+
+
 @contextmanager
-def mfa_gateway(tls_pair, password="correct-horse-battery"):
-    """The gateway of an install whose admin has TOTP enrolled (S3b/S3c):
-    the right password gets a challenge and no session, any other a 401;
-    /api/auth/me without a session is refused."""
+def gateway(tls_pair, password="correct-horse-battery", mfa=False, anonymous_me=401,
+            unknown_session=401):
+    """A gateway whose admin signs in with PASSWORD: a session, or with MFA a
+    two-factor challenge and no session; any other password gets a 401.
+    /api/auth/me and /api/detections/recent answer the session it issued
+    with 200, a request without a session with ANONYMOUS_ME and any other
+    session with UNKNOWN_SESSION (401: no such session in its database).
+    Yields the port and the requests seen: (method, route, cookie, body)."""
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -1164,21 +1176,33 @@ def mfa_gateway(tls_pair, password="correct-horse-battery"):
             body = {}
             if self.command == "POST":
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
-            seen.append((route, self.headers.get("Cookie")))
-            code, reply = 200, {"status": "ok"}
+            cookie = self.headers.get("Cookie")
+            seen.append((self.command, route, cookie, body))
+            code, reply, cookies = 200, {"status": "ok"}, []
             if route == "/api/auth/login":
-                if body.get("username") == "admin" and body.get("password") == password:
+                if body.get("username") != "admin" or body.get("password") != password:
+                    code, reply = 401, {"detail": "Invalid username or password"}
+                elif mfa:
                     reply = {"mfa_required": True, "mfa_token": "a-challenge-token",
                              "session_token": "", "expires_at": "", "mfa_setup_required": False,
                              "user": {"username": "admin", "role": "admin", "display_name": ""}}
                 else:
-                    code, reply = 401, {"detail": "Invalid username or password"}
+                    reply = {"success": True, "username": "admin", "role": "admin"}
+                    cookies = [ISSUED + "; Path=/; Secure; HttpOnly"]
+            elif route in ("/api/auth/me", "/api/detections/recent"):
+                if cookie == ISSUED:
+                    reply = {"username": "admin", "role": "admin"}
+                else:
+                    code = unknown_session if cookie else anonymous_me
+                    reply = {"detail": "Not authenticated"}
             elif route.startswith("/api/") and route != "/api/version":
                 code, reply = 401, {"detail": "Not authenticated"}
             data = json.dumps(reply).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
+            for c in cookies:
+                self.send_header("Set-Cookie", c)
             self.end_headers()
             self.wfile.write(data)
 
@@ -1205,49 +1229,329 @@ def plain(text):
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
-@pytest.mark.skipif(not real_curl(), reason="the smoke needs a real curl")
-def test_a_rerun_with_a_two_factor_admin_passes_its_smoke(w, tls_pair):
-    """S3b/S3c: a plain re-run (quickstart's own path since the source-path
-    fixes) of an install whose admin has TOTP enrolled exits 0: the
-    password step answers with a challenge, which proves the login path,
-    and what needs no session is checked instead. A wrong password still
-    fails, and so does a bridge whose readiness probe fails."""
-    w.upgrade_to(A)
-    w.host.update(config_bridge_env=True)
-    exec_log = w.host.dir / "docker-log.jsonl.exec"
-    with mfa_gateway(tls_pair) as (port, seen):
-        w.host.update(published_port=str(port))
-        r = w.run()
-    out = plain(r.stdout + r.stderr)
-    assert "Guarded upgrade" not in out, out
-    assert r.returncode == 0, out
-    assert "OK   POST /api/auth/login (password accepted; the account asks for its second " \
-           "factor)" in out, out
-    assert "OK   /api/auth/me refuses a request without a session (401)" in out
-    assert "OK   bridge /api/ready (its database)" in out
-    assert "NOTE the admin account signs in with a second factor" in out
-    assert "SigRift is up." in out and "startup verification failed" not in out
-    assert [x for x in seen if x[0] == "/api/auth/me"] == [("/api/auth/me", None)]
-    assert not [x for x in seen if x[0] == "/api/detections/recent"]
+def logins(seen):
+    return [x for x in seen if x[1] == "/api/auth/login"]
+
+
+def password_reads(host):
+    """The calls that resolve the bridge's admin password for a login."""
+    return [c["argv"] for c in host.calls()
+            if c["argv"][:4] == ["compose", "--env-file", ".env", "config"]]
+
+
+def set_data(host, **kw):
+    """Change the modelled data of project sigrift (what the facts count)."""
+    st = host.load()
+    st["data"]["sigrift_bridge_data"].update(kw)
+    host.save()
+
+
+def without(path, key):
+    path.write_text("".join(line + "\n" for line in path.read_text().splitlines()
+                            if not line.startswith(key + "=")))
+
+
+def run_behind(host, tls_pair, run, **gw):
+    """RUN() with the fake host's gateway published on GATEWAY(**GW)."""
+    with gateway(tls_pair, **gw) as (port, seen):
+        host.update(published_port=str(port))
+        r = run()
+    return r, plain(r.stdout + r.stderr), seen
+
+
+NO_PASSWORD_CHECKS = (
+    "OK   gateway /health", "OK   bridge /api/version",
+    "OK   /api/auth/me refuses a request without a session (401)",
+    "OK   /api/auth/me refuses a session it never issued (401)",
+    "OK   bridge /api/ready (its database)",
+    "NOTE setup did not sign in: this install already has accounts, so browser sign-in and "
+    "the login write path were not exercised.")
+
+
+def assert_checked_without_signing_in(host, out, seen):
+    assert logins(seen) == [] and password_reads(host) == [], seen
+    assert "POST /api/auth/login" not in out and "correct-horse-battery" not in out, out
+    me = [x[2] for x in seen if x[1] == "/api/auth/me"]
+    assert len(me) == 2 and me[0] is None, me
+    assert re.fullmatch(r"session_token=[0-9a-f]{64}", me[1]), me
+    assert not [x for x in seen if x[1] == "/api/detections/recent"]
+    for line in NO_PASSWORD_CHECKS:
+        assert line in out, out
+    exec_log = host.dir / "docker-log.jsonl.exec"
     assert any(json.loads(line)[:2] == ["-T", "bridge"] and "/api/ready" in line
                for line in exec_log.read_text().splitlines())
-    assert "a-challenge-token" not in out and "correct-horse-battery" not in out
-    # The bridge's readiness probe fails: not ready.
-    w.host.update(exec_rc=1)
-    with mfa_gateway(tls_pair) as (port, seen):
-        w.host.update(published_port=str(port))
-        r = w.run()
-    out = plain(r.stdout + r.stderr)
-    assert r.returncode == 1 and "FAIL bridge /api/ready (its database)" in out, out
-    assert "startup verification failed" in out
-    # A wrong password is a failure, two-factor or not.
-    w.host.update(exec_rc=0)
-    with mfa_gateway(tls_pair, password="another-password") as (port, seen):
-        w.host.update(published_port=str(port))
-        r = w.run()
-    out = plain(r.stdout + r.stderr)
+    assert "SigRift is up." in out and "startup verification failed" not in out
+    assert "    Sign in:    with an existing account" in out
+    assert "Username:" not in out and "the one you set at prompt" not in out
+
+
+@needs_curl
+def test_a_rerun_of_an_install_with_accounts_checks_it_without_signing_in(w, tls_pair):
+    """The facts count users, so the re-run's closing check never signs in
+    (BRIDGE_ADMIN_PASSWORD created the first admin only): not when the
+    admin changed the password since, not when .env no longer holds the
+    bootstrap value, not when the admin signs in with a second
+    factor. It checks what needs no password, starts the selected scanners
+    after that, and names no account."""
+    w.upgrade_to(A)
+    w.host.update(config_bridge_env=True)
+    calls = scanner_stub(w.d, w.tmp)
+    for n, case in enumerate(("changed", "removed", "mfa"), 1):
+        if case == "removed":
+            without(w.d / ".env", "BRIDGE_ADMIN_PASSWORD")
+        w.host.clear_log()
+        r, out, seen = run_behind(w.host, tls_pair, w.run,
+                                  password="changed-since", mfa=case == "mfa")
+        assert r.returncode == 0, (case, out)
+        assert "Guarded upgrade" not in out and "Admin password" not in out, out
+        assert_checked_without_signing_in(w.host, out, seen)
+        assert scanner_starts(calls) == ["start"] * n, case
+        assert out.index(NO_PASSWORD_CHECKS[-1]) < out.index(SCANNER_STARTED) \
+            < out.index("SigRift is up."), out
+    assert "BRIDGE_ADMIN_PASSWORD" not in (w.d / ".env").read_text()
+
+
+@needs_curl
+def test_an_install_with_accounts_fails_a_check_that_needs_no_password(w, tls_pair):
+    """Without a login the closing check still fails the re-run, before the
+    selected scanners start: a session it never issued must get exactly 401
+    (503: the gateway could not read its accounts database; 200: it let the
+    session in), a request without a session too, and the bridge's
+    readiness probe must answer."""
+    if w.store == "containerd":
+        pytest.skip("the image store plays no part in the closing check")
+    w.upgrade_to(A)
+    w.host.update(config_bridge_env=True)
+    calls = scanner_stub(w.d, w.tmp)
+    never = "FAIL /api/auth/me refuses a session it never issued (401)"
+    for gw, exec_rc, failed in (({"unknown_session": 503}, 0, never),
+                                ({"unknown_session": 200}, 0, never),
+                                ({"anonymous_me": 200}, 0,
+                                 "FAIL /api/auth/me refuses a request without a session (401)"),
+                                ({}, 1, "FAIL bridge /api/ready (its database)")):
+        w.host.update(exec_rc=exec_rc)
+        r, out, seen = run_behind(w.host, tls_pair, w.run, **gw)
+        assert r.returncode == 1 and failed in out, (gw, out)
+        assert "startup verification failed" in out and "SigRift is up." not in out
+        assert logins(seen) == []
+    assert scanner_starts(calls) == []
+
+
+@needs_curl
+def test_a_rerun_of_a_first_install_without_users_still_signs_in(w, tls_pair):
+    """Data without users (a first install that stopped before the bridge
+    created its admin, which is re-run to finish): this start creates the
+    admin from .env, so the closing check signs in with that password. A
+    wrong one fails the run before the scanners start. The fake bridge
+    creates its admin when it starts, as the real one does, so a run that
+    decided after the start would see an account and not sign in."""
+    w.upgrade_to(A)
+    set_data(w.host, users=0, totp_fernet=0)
+    w.host.update(config_bridge_env=True)
+    calls = scanner_stub(w.d, w.tmp)
+    r, out, seen = run_behind(w.host, tls_pair, w.run, password="another-password")
     assert r.returncode == 1 and "FAIL POST /api/auth/login" in out, out
-    assert "startup verification failed" in out and "SigRift is up." not in out
+    assert [x[3] for x in logins(seen)] == [{"username": "admin",
+                                             "password": "correct-horse-battery"}]
+    assert "startup verification failed" in out and scanner_starts(calls) == []
+    assert w.host.load()["data"]["sigrift_bridge_data"]["users"] == 1
+    set_data(w.host, users=0)
+    r, out, seen = run_behind(w.host, tls_pair, w.run)
+    assert r.returncode == 0, out
+    assert len(logins(seen)) == 1 and "OK   POST /api/auth/login" in out, out
+    assert [x[1] for x in seen if x[2] == ISSUED] == ["/api/auth/me", "/api/detections/recent"]
+    assert "NOTE setup did not sign in" not in out
+    assert "    Username:   admin\n" in out and "Password:   (the one you set at prompt)" in out
+    assert scanner_starts(calls) == ["start"]
+    assert "correct-horse-battery" not in out
+
+
+def facts_reads_after_build(host):
+    """The argv of each facts run of the engine after the last build."""
+    calls = host.calls()
+    build = max(i for i, c in enumerate(calls)
+                if c["argv"][:1] == ["compose"] and "build" in c["argv"])
+    return [c["argv"] for c in calls[build + 1:] if c["argv"][:1] == ["run"]
+            and any(a.startswith("sigrift-lc-sigrift-facts-") for a in c["argv"])]
+
+
+UNCOUNTABLE = {"encrypted": {"encrypted": True},
+               "db_error": {"db_error": "DatabaseError: malformed"},
+               "unreadable": {"readable": False}}
+
+
+@pytest.mark.parametrize("kind,why", [
+    ("encrypted", "the database is encrypted"),
+    ("db_error", "the installer could not read the database (DatabaseError: malformed)"),
+    ("unreadable", "the installer could not read the database "
+                   "(OperationalError: unable to open database file)")])
+def test_a_rerun_whose_users_cannot_be_counted_is_refused_before_the_start(w, kind, why):
+    """The facts cannot count the users (an encrypted database, a failed
+    query, an engine that could not open the database), also when read
+    again with the image this run built: the run cannot tell which closing
+    check applies. It refuses with exit 3 before `docker compose create` or
+    `up`, says why (the engine's own error when the facts have none) and
+    where to look, and puts back the files it wrote from its files-only
+    restore point."""
+    w.upgrade_to(A)
+    set_data(w.host, **UNCOUNTABLE[kind])
+    # The run adds UC_PROXY_SECRET to .env before its build.
+    without(w.d / ".env", "UC_PROXY_SECRET")
+    before = tree_digest(w.d)
+    w.host.clear_log()
+    r = w.run()
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert "Error: setup cannot tell whether this install already has accounts: %s." % why \
+        in r.stderr, r.stderr
+    assert "does not start the stack without knowing which this is" in r.stderr
+    assert "The files this run wrote (.env, tls/, docker-compose.override.yml) were put back " \
+        "from restore point" in r.stderr
+    assert "scripts/quickstart.sh --status shows what setup reads, and docker compose logs " \
+        "--tail=50 bridge shows" in r.stderr
+    assert r.stderr.rstrip().splitlines()[-2:] == [
+        "Next: scripts/quickstart.sh --status", "Nothing was changed."]
+    assert tree_digest(w.d) == before
+    assert changing_calls(w.host) == [] and "Running smoke" not in r.stdout
+    assert [a for a in facts_reads_after_build(w.host) if w.images()["sigrift-bridge"] in a]
+
+
+@pytest.mark.parametrize("kind", ["encrypted", "db_error"])
+def test_a_guarded_upgrade_is_not_refused_for_users_it_cannot_count(w, kind):
+    """A changed commit is a guarded upgrade, which ends before the closing
+    check and never signs in: the users count plays no part in it, so data
+    whose users cannot be counted does not stop it (its own checks give
+    its verdict)."""
+    w.upgrade_to(A)
+    set_data(w.host, **UNCOUNTABLE[kind])
+    w.git.at(B)
+    r = w.run()
+    out = r.stdout + r.stderr
+    assert "==> Guarded upgrade of sigrift" in r.stdout, out
+    assert "setup cannot tell whether this install already has accounts" not in out, out
+    assert r.returncode in (0, 4), out
+
+
+def current_cert(d, sans="DNS:localhost,DNS:gateway,DNS:bridge,IP:127.0.0.1,IP:::1,DNS:sensor"):
+    """A certificate quickstart keeps (it has every name the fake host
+    needs and is far from expiry): a new one would ask the run to confirm
+    the services' recreate, which the fake's `docker inspect` cannot answer.
+    With fewer SANS, one the run replaces."""
+    tls = d / "tls"
+    tls.mkdir(exist_ok=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "365",
+                    "-subj", "/CN=localhost", "-addext", "subjectAltName=" + sans,
+                    "-keyout", str(tls / "key.pem"), "-out", str(tls / "cert.pem")],
+                   check=True, capture_output=True, timeout=30)
+
+
+def checkout_without_git(tmp_path, store="overlay2", **data):
+    """A source checkout outside any git work tree (so no restore point and
+    no guarded upgrade) with a data volume and neither containers nor images
+    (`docker compose down --rmi local`): the facts before the build have no
+    bridge image to read the data with."""
+    host = FakeDockerHost(tmp_path)
+    d = source_checkout(tmp_path, "SigRift", env=QS_ENV)
+    model = {"users": 2, "totp_fernet": 0, "mfa_key": KEY_A, "audit_rows": 40,
+             "audit_values": {"BRIDGE_AUDIT_KEY": "audit-123456"}, "schema": 56}
+    model.update(data)
+    host.add_project("sigrift", d, containers=False, data=model)
+    seed_volume(host, "sigrift")
+    current_cert(d)
+    host.update(store=store, compose_services="bridge\ngateway\nedge\n", config_bridge_env=True)
+    return host, d
+
+
+def qrun(host, d):
+    return run_installer(d, host=host, script=QUICKSTART)
+
+
+@needs_curl
+def test_counts_unknown_before_the_build_are_read_again_with_its_image(tmp_path, tls_pair):
+    """No bridge image before the build: the facts read with the image the
+    build made decide. Users -> no login; no users -> the login; still
+    unknown -> exit 3 before the start, saying that no restore point was
+    taken before the run's writes instead of "Nothing was changed."."""
+    host, d = checkout_without_git(tmp_path)
+    r, out, seen = run_behind(host, tls_pair, lambda: qrun(host, d))
+    assert r.returncode == 0, out
+    assert "no bridge image" not in out
+    assert_checked_without_signing_in(host, out, seen)
+    assert [a for a in facts_reads_after_build(host) if host.image_ids()["sigrift-bridge"] in a]
+    # The same with no users: this start creates the admin, so it signs in.
+    set_data(host, users=0)
+    host.clear_log()
+    r, out, seen = run_behind(host, tls_pair, lambda: qrun(host, d))
+    assert r.returncode == 0, out
+    assert [x[3] for x in logins(seen)] == [{"username": "admin",
+                                             "password": "correct-horse-battery"}]
+    assert "    Username:   admin\n" in out
+    assert host.load()["data"]["sigrift_bridge_data"]["users"] == 1
+    # Unknown after the read with the built image too: refused, before the start.
+    set_data(host, users=2, encrypted=True)
+    host.clear_log()
+    r = qrun(host, d)
+    assert r.returncode == 3, r.stdout + r.stderr
+    assert facts_reads_after_build(host)
+    err = r.stderr.rstrip().splitlines()
+    assert "Error: setup cannot tell whether this install already has accounts: the database " \
+        "is encrypted." in err
+    assert "  The running stack was not touched. No restore point was taken before this run " \
+        "changed its files, so the files this run updated stay as they are." in err
+    assert "  To look further: scripts/quickstart.sh --status shows what setup reads, and docker " \
+        "compose logs --tail=50 bridge shows the bridge's own view of its database." in err
+    assert not [line for line in err if "were put back" in line or "holds the certificate" in line]
+    assert err[-1] == "Next: scripts/quickstart.sh --status" and "Nothing was changed." not in err
+    assert changing_calls(host) == []
+
+
+def test_a_refusal_puts_back_nothing_from_a_point_taken_after_this_runs_writes(tmp_path):
+    """Outside a git work tree no restore point is taken before the run
+    writes .env. The one taken when it then replaces a certificate (one
+    that lacks a name) already holds that .env, so a refusal for users it
+    cannot count puts nothing back from it: .env keeps this run's update,
+    the merge's backup of the old .env stays, and the message says so and
+    names that point for the old certificate."""
+    host, d = checkout_without_git(tmp_path, encrypted=True)
+    current_cert(d, sans="DNS:localhost")
+    old_cert = (d / "tls" / "cert.pem").read_bytes()
+    without(d / ".env", "UC_PROXY_SECRET")
+    r = qrun(host, d)
+    assert r.returncode == 3, r.stdout + r.stderr
+    point = re.search(r"==> Saved the old certificate and key in restore point (\S+)", r.stdout)
+    assert point, r.stdout
+    err = r.stderr.rstrip().splitlines()
+    assert "Error: setup cannot tell whether this install already has accounts: the database " \
+        "is encrypted." in err
+    assert "  The running stack was not touched. No restore point was taken before this run " \
+        "changed its files, so the files this run updated stay as they are." in err
+    assert "  Restore point %s holds the certificate and key this run replaced." % point[1] in err
+    assert "were put back" not in r.stderr and "Nothing was changed." not in r.stderr
+    assert err[-1] == "Next: scripts/quickstart.sh --status"
+    assert re.search(r"^UC_PROXY_SECRET=", (d / ".env").read_text(), re.M)
+    baks = list(d.glob(".env.bak.*~"))
+    assert len(baks) == 1 and not re.search(r"^UC_PROXY_SECRET=", baks[0].read_text(), re.M)
+    assert (d / "tls" / "cert.pem").read_bytes() != old_cert
+    assert changing_calls(host) == []
+
+
+@needs_curl
+def test_a_fresh_install_signs_in_with_the_password_typed(tmp_path, tls_pair):
+    """No data volume: this start creates the admin from the password typed
+    at the prompt, and the closing check signs in with it."""
+    host = FakeDockerHost(tmp_path)
+    host.update(store="overlay2", compose_services="bridge\ngateway\nedge\n",
+                config_bridge_env=True)
+    d = source_checkout(tmp_path, "SigRift")
+    current_cert(d)
+    r, out, seen = run_behind(host, tls_pair, lambda: run_installer(
+        d, "--dashboard-only", host=host, script=QUICKSTART,
+        stdin="a-good-password\na-good-password\n"), password="a-good-password")
+    assert r.returncode == 0, out
+    assert "==> Wrote .env (chmod 600)" in out
+    assert [x[3] for x in logins(seen)] == [{"username": "admin", "password": "a-good-password"}]
+    assert "OK   POST /api/auth/login" in out and "NOTE setup did not sign in" not in out
+    assert [x[1] for x in seen if x[2] == ISSUED] == ["/api/auth/me", "/api/detections/recent"]
+    assert "    Username:   admin\n" in out and "Password:   (the one you set at prompt)" in out
 
 
 # ── recheck fix C: a source install names its commits ───────────────────

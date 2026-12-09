@@ -40,10 +40,11 @@ dashboard is reachable from anywhere else.
 ## 2. Auth hardening
 
 - [ ] **Change the admin password** from the one set at install time.
-      Use the dashboard's profile menu (preferred), or the container
-      one-liner in
-      [TROUBLESHOOTING.md §"Admin password lost"](TROUBLESHOOTING.md#admin-password-lost).
-- [ ] **Enable MFA on every admin/analyst user** (admin panel → Users → MFA).
+      Use the container one-liner in
+      [TROUBLESHOOTING.md §"Admin password lost"](TROUBLESHOOTING.md#admin-password-lost)
+      (the dashboard has no password-change page yet).
+- [ ] **Enable MFA on every admin/analyst user** (each user turns it on
+      under User Settings, the gear button at the top of the dashboard).
       TOTP secret stored encrypted with `BRIDGE_MFA_KEY`.
 - [ ] **Mint per-scanner API keys** instead of using the single
       `BRIDGE_LOCAL_NODE_KEY` for all scanners. Each scanner gets its own
@@ -215,9 +216,13 @@ dashboard is reachable from anywhere else.
       AWS SSM Parameter Store, etc.) and fill `.env` from there, if your
       environment supports it.
 - [ ] **Rotate secrets after operator turnover.** When someone with admin
-      access leaves: rotate `BRIDGE_ADMIN_PASSWORD`, `BRIDGE_MASTER_KEY`,
-      revoke their personal API keys, force-logout all sessions via the
-      admin panel.
+      access leaves: change the admin account's password with the
+      container one-liner in
+      [TROUBLESHOOTING.md §"Admin password lost"](TROUBLESHOOTING.md#admin-password-lost)
+      (editing `BRIDGE_ADMIN_PASSWORD` in `.env` does not change an
+      existing account, it only seeds the first admin), rotate
+      `BRIDGE_MASTER_KEY`, revoke their personal API keys, force-logout
+      all sessions via the admin panel.
 
 ## 12. First-boot procedure (one-time per host)
 

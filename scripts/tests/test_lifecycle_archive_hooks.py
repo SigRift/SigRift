@@ -214,6 +214,8 @@ def deep_tree(top, levels):
         os.close(fd)
 
 
+# A 2000-level tree: 56-93 s on macOS's APFS under a full parallel run.
+@pytest.mark.timeout(600)
 def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
     """edge_data is the RF scanner's data directory: what code there could
     plant never stops, hangs or crashes the facts, and nothing but a real
@@ -254,6 +256,9 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
          json.dumps({"phase": "done", "pad": "x" * ns["ST_SMALL_JSON"]}))
     copy(".sigrift-replaced-20261201T001400Z", json.dumps({"phase": "\x1b]0;x\x07done"}))
     copy(".sigrift-replaced-20261201T001500Z", "[1, 2]")
+    # "none" is what a missing phase file means; no writer writes it, and
+    # finish refuses one that says it (it would pass the pre-check).
+    copy(".sigrift-replaced-20261201T001800Z", json.dumps({"format": 1, "phase": "none"}))
     deep = copy(".sigrift-replaced-20261201T001600Z")
     deep_tree(deep, 2000)
     staged = v.edge / ".sigrift-restore-20261201T001700Z"
@@ -266,7 +271,7 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
     got = dict((x["id"], x["phase"]) for x in f["lifecycle"]["replaced"] if x["volume"] == "edge_data")
     assert got == {RB: "done", "20261201T001200Z": "unparsed", "20261201T001300Z": "unparsed",
                    "20261201T001400Z": "unparsed", "20261201T001500Z": "unparsed",
-                   "20261201T001600Z": "done"}, got
+                   "20261201T001600Z": "done", "20261201T001800Z": "unparsed"}, got
     [d] = [x for x in f["lifecycle"]["replaced"] if x["id"] == "20261201T001600Z"]
     assert d["bytes"] > 0 and "partial" not in d
     assert [(x["id"], x["staged"]) for x in f["lifecycle"]["staging"]] == [
@@ -280,8 +285,12 @@ def test_the_facts_list_only_valid_lifecycle_entries_of_edge_data(v, ns):
                       edge_dir=str(v.edge))
     assert rc == 0 and r["removed"] == [RB], r
     assert (v.edge / ".sigrift-replaced-20261201T000102Z").is_symlink() and (v.data / "detections.db").exists()
+    rc, r, _ = v.call("finish", volume="edge_data", ids=["20261201T001800Z"], edge_dir=str(v.edge))
+    assert rc == 1 and r["code"] == "phase", r
 
 
+# A 2000-level tree: 56-93 s on macOS's APFS under a full parallel run.
+@pytest.mark.timeout(600)
 def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns, tmp_path):
     """st_rmtree (finish, swap's staging, discard) works down a stack of
     directory fds: a tree deeper than the recursion limit and longer than
@@ -313,6 +322,108 @@ def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns,
     ns["st_rmtree"](str(link))
     assert not os.path.lexists(link) and (outside / "keep").exists()
     ns["st_rmtree"](str(tmp_path / "gone"))
+
+
+def test_st_rmtree_keeps_its_fd_cap_and_finishes_the_levels_it_opens_again(ns, tmp_path,
+                                                                           monkeypatch):
+    """Past ST_RMTREE_FDS levels st_rmtree closes the shallowest fds and
+    opens those levels again by name on the way up. At most
+    ST_RMTREE_FDS + 2 fds of its own are open at once (the top's, and one
+    more while it opens a level; os.scandir's own duplicate comes on top).
+    Each level here lists its deeper level first, so every level it opens
+    again still has an entry left, and that entry is removed too."""
+    cap = ns["ST_RMTREE_FDS"]
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    d, dirs = top, 1
+    for _ in range(cap * 2 + 10):
+        (d / "s").mkdir(parents=True)
+        (d / "s" / "f").write_text("x")
+        d, dirs = d / "n", dirs + 2
+    d.mkdir()
+    real_open, real_close, real_scandir = os.open, os.close, os.scandir
+    held, seen = set(), {"opens": 0, "most": 0}
+
+    def counting_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_open(path, flags, mode, dir_fd=dir_fd)
+        held.add(fd)
+        seen["opens"] += 1
+        seen["most"] = max(seen["most"], len(held))
+        return fd
+
+    def counting_close(fd):
+        held.discard(fd)
+        real_close(fd)
+
+    class DeeperFirst:
+        def __init__(self, fd):
+            self.it = real_scandir(fd)
+
+        def __enter__(self):
+            return iter(sorted(self.it, key=lambda e: e.name != "n"))
+
+        def __exit__(self, *exc):
+            self.it.close()
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", counting_open)
+        m.setattr(os, "close", counting_close)
+        m.setattr(os, "scandir", DeeperFirst)
+        ns["st_rmtree"](str(top))
+    assert not os.path.lexists(top)
+    assert not held
+    assert seen["most"] <= cap + 2, seen
+    assert seen["opens"] > dirs, seen  # levels were opened again
+
+
+def test_st_rmtree_removes_a_readable_but_not_searchable_directory(ns, tmp_path):
+    """A directory with read but no search permission (0400) that holds
+    only directories: they are listed but cannot be opened or chmodded
+    through it, so it is made 0700 first (v0.2.0 left the tree; the
+    shutil.rmtree it replaced recovered on a second call)."""
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    ro = top / "ro"
+    (ro / "a" / "deeper").mkdir(parents=True)
+    (ro / "b").mkdir()
+    ro.chmod(0o400)
+    try:
+        ns["st_rmtree"](str(top))
+    finally:
+        if ro.exists():
+            ro.chmod(0o700)
+    assert not os.path.lexists(top)
+
+
+def test_st_rmtree_never_changes_a_mode_through_a_symlink_swapped_in(ns, tmp_path, monkeypatch):
+    """A locked directory swapped for a symlink between the failed open and
+    the chmod retry (code in the scan container can race st_rmtree in
+    edge_data): the retry does not follow it, so the target's mode stays."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside.chmod(0o500)
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    (top / "locked").mkdir(parents=True)
+    (top / "locked").chmod(0)
+    real_open, swapped = os.open, []
+
+    def racing_open(path, flags, mode=0o777, *, dir_fd=None):
+        try:
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+        except PermissionError:
+            if path == "locked" and not swapped:
+                swapped.append(path)
+                (top / "locked").chmod(0o700)
+                (top / "locked").rename(top / "was-locked")
+                (top / "locked").symlink_to(outside)
+            raise
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(os, "open", racing_open)
+            ns["st_rmtree"](str(top))
+    finally:
+        mode = outside.stat().st_mode & 0o777
+        outside.chmod(0o700)
+    assert swapped and mode == 0o500, oct(mode)
+    assert (top / "locked").is_symlink()
 
 
 def test_pki_part_records_and_restores_owners_only_from_the_allowed_set(v, ns, monkeypatch):

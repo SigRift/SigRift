@@ -7,6 +7,146 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.2.1] — 2026-12-10
+
+This patch release fixes the archive passphrase prompt's handling of
+signals, a `scripts/quickstart.sh` re-run that failed on an install whose
+admin password had changed, and dashboard tables, maps and panels that
+broke on names every JavaScript object inherits. It includes three
+input-handling fixes contributed by courier6 (#14), hardens the lifecycle
+commands against odd content in the data volumes, and updates serde_json
+in the gateway and filelock in the bridge.
+Upgrade as for v0.2.0: run this release's `install-release.sh`, or
+`git pull && scripts/quickstart.sh` in a source checkout.
+
+### Fixed
+- **A signal at the archive passphrase prompt could wait for Enter.** A
+  SIGINT, SIGTERM, SIGHUP, SIGQUIT or Ctrl-Z that reached `--export` or
+  `--import` in the few microseconds between the prompt and the start of
+  its read was acted on only after the next line typed. Echo stayed off and
+  nothing typed was shown or used, but the prompt did not stop, end or
+  start over until Enter. Such a signal is now acted on within 0.25 s. A
+  person at the keyboard cannot hit this window; automation that signals
+  the instant the prompt appears could, and it made a CI test flaky. A
+  prompt in a background job still stops the job at once.
+- A signal that reached the passphrase prompt just after it turned echo
+  off, before its signal handlers were in place, could leave the terminal
+  with echo off. The handlers are now in place first.
+- `--rollback --finish`, and an upgrade that removes the copies a rollback
+  kept, reported a copy as removed even when part of it could not be
+  removed (a directory mode or a mount there forbade it), and then forgot
+  it. Such a copy is now an error that names it, and it stays listed for
+  the next `--rollback --finish`.
+- A rollback's kept copy whose phase file says `none` (only a missing phase
+  file means that, and SigRift never writes one) passed the check of
+  `--rollback --finish` and was then refused inside the run. It is now
+  listed as unparsed and refused before anything starts. Only code running
+  in the RF scanner's container could plant such a file in `edge_data`.
+- The removal of a rollback's kept copy or a staging directory again
+  removes a directory that can be read but not searched (mode 0400) and
+  holds only directories; v0.2.0 left such a tree in place. It changes a
+  mode only without following a symlink, so a symlink swapped in during
+  the removal never changes a mode outside the tree, and an entry whose
+  type cannot be read no longer keeps the rest of its directory from being
+  removed. No SigRift writer creates such modes; code running in the RF
+  scanner's container could.
+- When `--reactivate` refused because a bridge volume held a marker other
+  than this folder's move marker, it printed that marker's fields as they
+  were, terminal control characters included. They are now escaped, as
+  everything else read from the volumes is.
+- On macOS with the system bash (3.2), an interrupted model download in
+  `scripts/quickstart.sh` (Ctrl-C or SIGTERM during the transfer) left its
+  staging folder `models/.model-download.*` behind. It is now removed, as
+  it already was with newer versions of bash.
+- A refusal because of a restore marker that no journal names pointed to
+  the TROUBLESHOOTING section on leftover `.sigrift-replaced-*` and
+  `.sigrift-restore-*` directories, which does not cover markers. It now
+  names "A restore marker without a journal", which says what to check
+  before a marker is removed.
+- **A re-run of `scripts/quickstart.sh` could fail on a correct install.**
+  On an install whose admin had changed the password, or whose `.env` no
+  longer held the bootstrap password, a plain re-run failed its startup
+  check (`POST /api/auth/login`) and never started the selected scanners.
+  Each failed run also counted toward the admin's lockout (by default, 10
+  failed logins within 30 minutes lock the account for up to 30 minutes).
+  A re-run of an install that already has accounts now checks the stack
+  without signing in: the gateway must refuse a request without a session
+  and one with a session it never issued, and the bridge must be ready.
+  `BRIDGE_ADMIN_PASSWORD` seeds the first admin only; editing it in
+  `.env` changes no account (TROUBLESHOOTING.md "Admin password lost"
+  shows how to set a password). A new install, or one whose data has no
+  users yet, still signs in with it. A plain re-run that cannot count the
+  accounts (an encrypted or unreadable database) now stops with exit
+  status 3 before it starts the stack. A guarded upgrade never signs in,
+  so it does not count them.
+- **Dashboard tables grouped by an inherited name failed.** Grouped Wi-Fi,
+  RF-anomaly and spectrum tables broke when a group was named
+  `constructor`, `__proto__`, `toString` or another name every
+  JavaScript object inherits. Such names now group like any other.
+  Reported and fixed by courier6 (#14).
+- **The map, the floor-plan viewer, the alert banner and three panels
+  had the same fault.** A node named `constructor` or `toString` stopped
+  every map update. An ID of `__proto__` left its marker on the
+  floor-plan viewer and added a new one on every refresh. An alert rule
+  named `constructor` stopped the critical-alert banner. A signal class
+  or a raw-ingest node named `hasOwnProperty` stopped the class
+  suggestions or the raw-ingest warning panel without a message. A node
+  whose SSH audit reported a configuration file named `__proto__`
+  changed a method every object in the dashboard page shares, which
+  stopped the freshness indicators and the raw-ingest warnings until the
+  page was reloaded. These lookups no longer see inherited names.
+- **An `X-API-Version` header that is not UTF-8 got an error 500.** The
+  bridge now answers it with the 400 an unsupported version gets.
+  Reported and fixed by courier6 (#14).
+- **A truncated Zigbee frame could be misread.** A frame without PAN
+  compression that ended early could stop its parsing with an error, or
+  store a source address read from the wrong bytes. Such a frame now
+  stores no address. Reported and fixed by courier6 (#14).
+
+### Security
+- The gateway uses serde_json 1.0.157 (was 1.0.150). It fixes
+  RUSTSEC-2026-0650, in which parsing a JSON value from untrusted input
+  could overflow the stack, and two smaller faults: RUSTSEC-2026-0649 (a
+  `RawValue` read from a map skipped JSON validation) and RUSTSEC-2026-0659
+  (a `bool` map key could produce an error message that is not UTF-8).
+- The bridge image carries filelock 4.3.3 (was 4.2.9), which fixes the
+  lock-timeout and lock-directory advisories reported against 4.2.x. In
+  the bridge only torch uses filelock.
+- The browser tests use pytest 9.0.3 (GHSA-6w46-j5rx-g56g, temporary
+  directory handling) with pytest-playwright 0.7.2; they are not part of
+  any image.
+
+### Known limits
+- The release images are not signed or pinned by digest: the installer
+  pulls them by version tag. Only the release files are signed.
+- After a rollback to v0.2.0, a plain re-run of v0.2.0's
+  `scripts/quickstart.sh` still has the re-run fault fixed above; use
+  `--status` there, or upgrade again.
+- A plain re-run of `scripts/quickstart.sh` on an install whose database
+  is encrypted stops with exit status 3: the installer cannot read that
+  database, so it cannot count the accounts. An unreadable database stops
+  it the same way; the refusal names the read error, which `--status`
+  does not show.
+- Code running in the RF scanner's container can still plant content in
+  `edge_data` that slows or blocks the lifecycle commands: very many
+  leftover-copy directories, a very deep tree, a FIFO, or a planted
+  `.sigrift-restore-*` directory. TROUBLESHOOTING.md
+  (".sigrift-replaced-* or .sigrift-restore-* in a data volume") shows how
+  to remove such leftovers.
+- `--import FILE --replace` does not keep the install's own backend
+  subnet settings in `.env` (`SIGRIFT_BACKEND_SUBNET` and its two
+  companions, which the installers write when the default
+  `10.203.84.0/28` is taken). While another Docker network still uses the
+  default subnet, the restarted stack then cannot create its network
+  (`Pool overlaps with other one on this address space`), and `--resume`
+  fails the same way. `--abort --confirm <project>` puts `.env` back and
+  reports success, but leaves the stack unreachable: run
+  `docker compose up -d --pull never --force-recreate` in the install's
+  folder after it, and in a source checkout with selected scanners also
+  `python3 scripts/scanner_setup.py start --recreate`. v0.2.0 has the same
+  fault.
+- The known limits of v0.2.0 still apply.
+
 ## [0.2.0] — 2026-12-03
 
 This release adds a guarded upgrade system. A release install now
