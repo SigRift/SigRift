@@ -1366,6 +1366,48 @@ class TestZigbeePassiveSniffer:
         assert "0x1234" in seen
         assert seen["0x1234"]["channel"] == 15
 
+    def test_parse_raw_802154_frame_with_source_pan(self):
+        """Without PAN compression a source PAN precedes the source address."""
+        from sigrift.bridge.zigbee_scanner import EZSPScanner
+        import struct
+
+        seen: dict[str, dict] = {}
+        # FC 0x8801: data frame, dst_mode=2, src_mode=2, pan_compress=0.
+        frame = struct.pack("<HBHHHH", 0x8801, 0, 0x0000, 0x0000, 0x0000, 0x1234)
+        frame += b"\x00" * 4
+
+        EZSPScanner._parse_raw_802154_frame(frame, 15, seen)
+        assert list(seen) == ["0x1234"]
+
+    def test_parse_raw_802154_frame_cut_before_short_source(self):
+        """A chunk that ends at the source PAN holds no source address."""
+        from sigrift.bridge.zigbee_scanner import EZSPScanner
+        import struct
+
+        seen: dict[str, dict] = {}
+        # Same header as above, cut after the source PAN: 9 bytes, the
+        # shortest chunk the parser accepts.
+        frame = struct.pack("<HBHHH", 0x8801, 0, 0x0000, 0x0000, 0x0000)
+        assert len(frame) == 9
+
+        EZSPScanner._parse_raw_802154_frame(frame, 15, seen)
+        assert seen == {}
+
+    def test_parse_raw_802154_frame_cut_inside_long_source(self):
+        """A 64-bit source address with a byte missing is not stored."""
+        from sigrift.bridge.zigbee_scanner import EZSPScanner
+        import struct
+
+        seen: dict[str, dict] = {}
+        # FC 0xC801: data frame, dst_mode=2, src_mode=3, pan_compress=0.
+        # Seven of the eight source address bytes follow the source PAN.
+        frame = struct.pack("<HBHHH", 0xC801, 0, 0x0000, 0x0000, 0x0000)
+        frame += bytes(range(0x11, 0x18))
+        assert len(frame) == 16
+
+        EZSPScanner._parse_raw_802154_frame(frame, 15, seen)
+        assert seen == {}
+
     def test_scan_passive_bellows_not_available(self):
         from sigrift.bridge.zigbee_scanner import EZSPScanner
 

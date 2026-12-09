@@ -804,10 +804,10 @@ class CombinedMiddleware:
 
         # --- API version check ---
         if is_api:
-            req_ver = headers_raw.get(b"x-api-version")
-            if req_ver and req_ver.decode() not in SUPPORTED_API_VERSIONS:
+            req_ver = headers_raw.get(b"x-api-version", b"").decode(errors="replace")
+            if req_ver and req_ver not in SUPPORTED_API_VERSIONS:
                 response = Response(
-                    content=f"Unsupported API version: {req_ver.decode()}",
+                    content=f"Unsupported API version: {req_ver}",
                     status_code=400,
                 )
                 await response(scope, receive, send)

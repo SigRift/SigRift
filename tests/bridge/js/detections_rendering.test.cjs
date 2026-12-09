@@ -165,6 +165,20 @@ test('the default RF anomaly queue renders its cards and acts on the exact anoma
     assert.deepEqual(f.body(f.lastWrite()), { ids: ['7', '8'] });
 });
 
+test('anomalies whose class or node is named after an inherited object property each get a group', async () => {
+    // Both fields accept these names: a signal class is [A-Za-z0-9_/.-]{1,128}
+    // and a node ID is [a-zA-Z0-9_-]{1,64}.
+    const names = ['constructor', '__proto__', 'toString'];
+    const now = new Date().toISOString();
+    for (const field of ['signal_class', 'node_id']) {
+        const anomalies = names.map((name, i) => ({ id: i + 1, detection_id: 'd' + i, signal_class: 'fm', node_id: 'edge-1',
+            anomaly_score: 0.9 - i / 10, timestamp: now, [field]: name }));
+        const f = panel({ anomalies });
+        await loadAnomalies(f, field);
+        assert.deepEqual(cards(f).map(card => card.querySelector('strong').textContent), names, field);
+    }
+});
+
 test('grouping and filtering anomalies use the exact stored values', async () => {
     const now = new Date().toISOString();
     const anomalies = [

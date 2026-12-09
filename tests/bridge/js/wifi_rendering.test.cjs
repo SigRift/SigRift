@@ -97,6 +97,35 @@ test('grouping and authorization filters keep SSID labels literal', async () => 
     assert.equal(rows(f).length, 2);
 });
 
+// An SSID is chosen by whoever runs the access point. These three are also
+// names every plain object inherits, so a lookup table keyed by SSID must not
+// have a prototype.
+const INHERITED = ['constructor', '__proto__', 'toString'];
+
+test('networks named after inherited object properties group, collapse and expand like any other SSID', async () => {
+    const f = panel({ networks: INHERITED.map((ssid, i) => network('02:00:00:00:01:0' + i, ssid)) });
+    await settle();
+    change(f, f.el('wifi-net-group-select'), 'ssid');
+    const headers = () => f.el('wifi-network-tbody').querySelectorAll('.wifi-net-group-header');
+    assert.deepEqual(headers().map(header => header.getAttribute('data-net-group')).sort(), [...INHERITED].sort());
+    assert.equal(rows(f).length, 3, 'every group starts expanded');
+    for (const ssid of INHERITED) {
+        const header = () => headers().find(candidate => candidate.getAttribute('data-net-group') === ssid);
+        header().click();
+        assert.equal(rows(f).length, 2, ssid + ' collapses');
+        header().click();
+        assert.equal(rows(f).length, 3, ssid + ' expands again');
+    }
+});
+
+test('Wi-Fi anomalies from networks named after inherited object properties each get a group', async () => {
+    const f = panel({ anomalies: INHERITED.map((ssid, i) => anomaly(21 + i, { ssid })) });
+    await loadAnomalies(f);
+    change(f, f.el('wifi-anomaly-group-select'), 'ssid');
+    const labels = f.el('wifi-anomaly-queue').querySelectorAll('.wifi-mac-group').map(group => group.querySelector('strong').textContent);
+    assert.deepEqual(labels.sort(), INHERITED.map(ssid => 'ssid: ' + ssid).sort());
+});
+
 test('a raw SSID with a quote cannot break out of the Whitelist button attributes', async () => {
     const f = panel({ networks: [network(AP, QUOTE)], anomalies: [anomaly(1, { ssid: QUOTE })] });
     await loadAnomalies(f);
