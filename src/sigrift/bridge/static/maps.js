@@ -27,9 +27,10 @@ class MapViewer {
         this.container = document.getElementById(containerId);
         this.leafletMap = null;
         this.floorPlanOverlay = null;
-        this.nodeMarkers = {};
-        this.emitterMarkers = {};
-        this.trackLines = {};
+        // Keyed by node or emitter ID, with no prototype: an ID may be "__proto__".
+        this.nodeMarkers = Object.create(null);
+        this.emitterMarkers = Object.create(null);
+        this.trackLines = Object.create(null);
         this.zonePolygons = [];
         this.autoRefreshTimer = null;
         this.currentFloorPlanId = null;
@@ -310,15 +311,15 @@ class MapViewer {
         for (const key of Object.keys(this.nodeMarkers)) {
             this.nodeMarkers[key].remove();
         }
-        this.nodeMarkers = {};
+        this.nodeMarkers = Object.create(null);
         for (const key of Object.keys(this.emitterMarkers)) {
             this.emitterMarkers[key].remove();
         }
-        this.emitterMarkers = {};
+        this.emitterMarkers = Object.create(null);
         for (const key of Object.keys(this.trackLines)) {
             this.trackLines[key].remove();
         }
-        this.trackLines = {};
+        this.trackLines = Object.create(null);
         for (const poly of this.zonePolygons) {
             poly.remove();
         }

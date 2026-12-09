@@ -7,7 +7,8 @@
 function GeoMap(dashboard) {
     this.dashboard = dashboard;
     this.map = null;
-    this.nodeMarkers = {};
+    // Keyed by node ID, with no prototype: a node may be named "constructor".
+    this.nodeMarkers = Object.create(null);
     this.heatmapLayer = null;
     this.coverageLayer = null;
     this.showHeatmap = false;
@@ -158,7 +159,7 @@ GeoMap.prototype._nodeIcon = function(color) {
 
 GeoMap.prototype.updateMarkers = function(nodes) {
     var self = this;
-    var seen = {};
+    var seen = Object.create(null);
     var bounds = [];
 
     for (var i = 0; i < nodes.length; i++) {
@@ -301,7 +302,7 @@ GeoMap.prototype._showPlacePopup = function(latlng) {
     self._placePending = L.marker(latlng, { draggable: true }).addTo(self.map);
 
     // Build node options — unplaced nodes first, then placed
-    var placedSet = {};
+    var placedSet = Object.create(null);
     for (var nid in self.nodeMarkers) placedSet[nid] = true;
     var unplaced = self._allNodes.filter(function(n) { return !placedSet[n]; });
     var placed = self._allNodes.filter(function(n) { return placedSet[n]; });
@@ -440,6 +441,6 @@ GeoMap.prototype.destroy = function() {
         this.map.remove();
         this.map = null;
     }
-    this.nodeMarkers = {};
+    this.nodeMarkers = Object.create(null);
     this.initialized = false;
 };

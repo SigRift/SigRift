@@ -92,6 +92,16 @@ class TestUnsupportedVersionRejection:
         resp = client.get("/api/health")
         assert resp.status_code == 200
 
+    def test_empty_version_header_passes(self, client: TestClient) -> None:
+        """An empty header names no version, so the request goes through.
+
+        The empty value encodes to no bytes, so TestClient delivers it as is.
+        """
+        resp = client.get("/api/health", headers={"X-API-Version": ""})
+        assert resp.status_code == 200
+        assert resp.headers["X-API-Version"] == API_VERSION
+        assert resp.json()["version"] == __version__
+
 
 # ---------------------------------------------------------------------------
 # GET /api/version discovery endpoint

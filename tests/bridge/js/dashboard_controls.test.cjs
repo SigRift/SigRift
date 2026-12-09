@@ -239,6 +239,21 @@ test('signal-class suggestions take a row\'s class list over its single signal_c
     assert.deepEqual(suggest('fsk'), [], 'the signal_class beside it is not read');
 });
 
+test('signal-class suggestions list classes named after object properties once each, and the classes after them', async () => {
+    // A signal class is [A-Za-z0-9_/.-]{1,128}, so each of these can be observed.
+    const f = bootDashboard({ ids: BUILDER, routes: url => url.startsWith('/api/status?freq_hours=24')
+        ? { active_frequency_list: [{ freq_mhz: 433.9, count: 4, classes: 'dmr,hasOwnProperty,drone', nodes: 'a' },
+            { freq_mhz: 868.3, count: 2, classes: '__proto__,drone,hasOwnProperty', nodes: 'a' },
+            { freq_mhz: 915, count: 1, signal_class: '__proto__', nodes: 'a' }] } : undefined });
+    await settle();
+    f.el('cb-add-condition').click();
+    const row = f.el('cb-conditions').querySelector('.cb-condition-row');
+    change(f, row.querySelector('.cb-field-select'), 'signal_class');
+    await settle();
+    type(f, row.querySelector('.cb-value-input'), 'r');
+    assert.deepEqual(row.querySelectorAll('.cb-autocomplete-item').map(item => item.textContent), ['dmr', 'hasOwnProperty', 'drone', '__proto__']);
+});
+
 /* -- Tabs, shortcuts and display preferences ---------------------------- */
 
 test('tab buttons switch panels, remember the tab and bring each tab back to where the operator left it', async () => {

@@ -3,6 +3,7 @@
  * sockets and every untrusted string the Summary tab renders. */
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const vm = require('node:vm');
 const { bootDashboard, response, injected, settle } = require('./untrusted_dom.cjs');
 
 // Script-bearing markup: must only ever appear as text.
@@ -314,6 +315,23 @@ test('critical alert bursts coalesce by name as text, mark repeats, and clear on
     assert.equal(f.document.title, 'SigRift');
 });
 
+test('critical alerts from rules named after inherited object properties coalesce like any other name', async () => {
+    const f = dashboard();
+    await settle();
+    const alerts = f.sockets[1];
+    alerts.open();
+    const text = f.el('critical-banner-msg');
+    // An analyst names the rule; a node ID may be "__proto__" too.
+    alerts.message({ alert_id: 'p-1', severity: 'critical', name: '__proto__', message: 'alone' });
+    assert.equal(text.textContent, 'alone');
+    assert.equal(vm.runInContext("'count' in {} || 'lastMessage' in {}", f.context), false, 'no property reaches every object of the page');
+    let n = 1;
+    for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
+        for (const node_id of ['__proto__', 'edge-1']) alerts.message({ alert_id: 'p-' + ++n, severity: 'critical', name, node_id, message: name });
+    }
+    assert.equal(text.textContent, 'alone — constructor × 2 (2 nodes) — toString × 2 (2 nodes) — hasOwnProperty × 2 (2 nodes)');
+});
+
 test('node fields render as literal text and node controls address the exact node', async () => {
     const node = { node_id: 'edge-1', host: MARKUP, status: 'active', last_seen: new Date().toISOString(),
         cpu_percent: 12.5, memory_mb: 512, position_x: 50, position_y: 50, floor_label: MARKUP,
@@ -595,6 +613,19 @@ test('activity, ingest and frequency panels render node and signal strings as te
     assert.ok(suspicious.textContent.includes('Single-node sighting (edge-<b>1</b>)'), suspicious.textContent);
     assert.ok(suspicious.textContent.includes('Military band activity'));
     for (const panel of [activity, ingest, active, suspicious, f.el('unique-freqs-grid')]) assert.deepEqual(injected(panel), []);
+});
+
+test('raw-ingest warnings list nodes named after inherited object properties like any other', async () => {
+    const f = dashboard({ routes: url => {
+        if (url.startsWith('/api/detections/ingest-status')) return JSON.parse(
+            '{"raw_ingest_nodes": {"hasOwnProperty": 1700000002, "constructor": 1700000001, "edge-1": 1700000000},'
+            + ' "summary_ingest_nodes": {"toString": 1}}');
+        return undefined;
+    } });
+    await settle();
+    const rows = f.el('raw-ingest-tbody').querySelectorAll('tr');
+    assert.deepEqual(rows.map(row => row.querySelector('td').textContent), ['hasOwnProperty', 'constructor', 'edge-1']);
+    assert.equal(f.el('raw-ingest-badge').textContent, '3');
 });
 
 test('sign-out revokes the server session first, then clears credentials and stops live sockets', async () => {

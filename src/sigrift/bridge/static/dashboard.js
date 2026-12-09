@@ -743,10 +743,12 @@ BridgeDashboard.prototype._pollIngestStatus = function() {
 
         // Filter to nodes that are ONLY using raw ingest (not also using summary)
         var offenders = [];
+        // Node IDs are keys here: one named "hasOwnProperty" must not hide the method.
+        var own = Object.prototype.hasOwnProperty;
         for (var nodeId in rawNodes) {
-            if (!rawNodes.hasOwnProperty(nodeId)) continue;
+            if (!own.call(rawNodes, nodeId)) continue;
             // Skip nodes that have migrated (summary timestamp is newer)
-            if (summaryNodes[nodeId] && summaryNodes[nodeId] >= rawNodes[nodeId]) continue;
+            if (own.call(summaryNodes, nodeId) && summaryNodes[nodeId] >= rawNodes[nodeId]) continue;
             offenders.push({ id: nodeId, ts: rawNodes[nodeId] });
         }
 
@@ -2705,7 +2707,9 @@ BridgeDashboard.prototype._cbAttachAutocomplete = function(input) {
     if (!s._observedClasses.length) {
         s.apiFetch("/api/status?freq_hours=24").then(function(d) {
             var fl = d.active_frequency_list || [];
-            var seen = {};
+            // No prototype, and hasOwnProperty borrowed from Object: a
+            // class may be named "__proto__" or "hasOwnProperty".
+            var seen = Object.create(null);
             // Rows carry a comma-joined "classes" field
             // (detection_analytics.get_active_frequencies); a single
             // signal_class is accepted too.
@@ -2714,7 +2718,7 @@ BridgeDashboard.prototype._cbAttachAutocomplete = function(input) {
                 var names = String(raw == null ? "" : raw).split(",");
                 for (var j = 0; j < names.length; j++) {
                     var name = names[j].trim();
-                    if (name && !seen.hasOwnProperty(name)) {
+                    if (name && !Object.prototype.hasOwnProperty.call(seen, name)) {
                         seen[name] = true;
                         s._observedClasses.push(name);
                     }
@@ -3764,14 +3768,15 @@ function _humanAgo(ms) {
 
 function _composeBannerText() {
     if (_activeBannerEvents.length === 0) return '';
-    // Group by (name) — count events, count distinct nodes.
-    var groups = {};
+    // Group by (name) — count events, count distinct nodes. No prototype:
+    // a rule may be named "constructor" and a node "__proto__".
+    var groups = Object.create(null);
     var order = [];
     for (var i = 0; i < _activeBannerEvents.length; i++) {
         var ev = _activeBannerEvents[i];
         var key = ev.name || ev.message || 'alert';
         if (!groups[key]) {
-            groups[key] = { name: key, count: 0, nodes: {}, lastMessage: ev.message };
+            groups[key] = { name: key, count: 0, nodes: Object.create(null), lastMessage: ev.message };
             order.push(key);
         }
         groups[key].count += 1;
