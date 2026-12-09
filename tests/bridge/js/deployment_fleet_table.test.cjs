@@ -4,6 +4,7 @@
  * fmtTime, the auth guard's CSRF wrapper) in untrusted_dom's parse5 DOM. */
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const vm = require('node:vm');
 const { bootDashboard, response, settle, injected } = require('./untrusted_dom.cjs');
 
 const IDS = ['deploy-table-wrap', 'deploy-empty', 'deploy-cache-info', 'button:deploy-refresh-btn'];
@@ -289,6 +290,33 @@ test('services, script versions, legacy scripts and config checksums flag drift 
     assert.deepEqual(classes(config['rf_scan.py']), ['deploy-ok', 'deploy-bad', 'deploy-ok', '', '']);
     assert.deepEqual(texts(config['node_agent.py']), ['n1n1n1n1', 'missing', 'n1n1n1n1', 'missing', 'Unavailable without a verified SSH audit']);
     assert.deepEqual(texts(config['edge_inference.py']).slice(0, 4), ['missing', 'missing', 'missing', 'missing']);
+});
+
+test('names and values a node reports that every object inherits are counted like any other and reach no other object', async () => {
+    // A node's SSH audit output is untrusted: it may name a configuration
+    // file "__proto__" or report "constructor" as its OS or hash. Parsed
+    // from JSON, as the API reply is, "__proto__" is an own key.
+    const checksums = hash => JSON.parse('{"__proto__": "' + hash + '", "rf_scan.py": "constructor", "node_agent.py": "toString"}');
+    const f = page({
+        fleet: {
+            nodes: {
+                a: verified({ os: 'constructor', kernel: 'hasOwnProperty', config_checksums: checksums('hasOwnProperty') }),
+                b: verified({ os: 'constructor', kernel: 'hasOwnProperty', config_checksums: checksums('zz') }),
+                c: verified({ os: 'Debian', kernel: '6.1', config_checksums: { 'rf_scan.py': 'c1c1c1c1c1c1', 'node_agent.py': 'n1n1n1n1n1' } }),
+            },
+        },
+    });
+    await f.refresh();
+    assert.equal(vm.runInContext("typeof ({}).hasOwnProperty === 'function' && typeof ({}).toString === 'function' && !('zz' in {})", f.context), true,
+        'no reported name or hash reaches every object of the page');
+    const g = grid(f);
+    assert.deepEqual(texts(g['System Info'].OS), ['constructor', 'constructor', 'Debian']);
+    assert.deepEqual(classes(g['System Info'].OS), ['deploy-ok', 'deploy-ok', 'deploy-warn']);
+    assert.deepEqual(classes(g['System Info'].Kernel), ['deploy-ok', 'deploy-ok', 'deploy-warn']);
+    const config = g['Config Checksums'];
+    assert.deepEqual(texts(config['rf_scan.py']), ['construc', 'construc', 'DRIFT c1c1c1c1']);
+    assert.deepEqual(classes(config['rf_scan.py']), ['deploy-ok', 'deploy-ok', 'deploy-bad']);
+    assert.deepEqual(texts(config['node_agent.py']), ['toString', 'toString', 'DRIFT n1n1n1n1']);
 });
 
 test('a fleet without legacy scripts has no Legacy Scripts row', async () => {

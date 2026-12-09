@@ -84,14 +84,17 @@ Upgrade as for v0.2.0: run this release's `install-release.sh`, or
   `constructor`, `__proto__`, `toString` or another name every
   JavaScript object inherits. Such names now group like any other.
   Reported and fixed by courier6 (#14).
-- **The map, the floor-plan viewer, the alert banner and two panels had
-  the same fault.** A node named `constructor` or `toString` stopped every
-  map update. An ID of `__proto__` left its marker on the floor-plan
-  viewer and added a new one on every refresh. An alert rule named
-  `constructor` stopped the critical-alert banner. A signal class or a
-  raw-ingest node named `hasOwnProperty` stopped the class suggestions or
-  the raw-ingest warning panel without a message. These lookups no longer
-  see inherited names.
+- **The map, the floor-plan viewer, the alert banner and three panels
+  had the same fault.** A node named `constructor` or `toString` stopped
+  every map update. An ID of `__proto__` left its marker on the
+  floor-plan viewer and added a new one on every refresh. An alert rule
+  named `constructor` stopped the critical-alert banner. A signal class
+  or a raw-ingest node named `hasOwnProperty` stopped the class
+  suggestions or the raw-ingest warning panel without a message. A node
+  whose SSH audit reported a configuration file named `__proto__`
+  changed a method every object in the dashboard page shares, which
+  stopped the freshness indicators and the raw-ingest warnings until the
+  page was reloaded. These lookups no longer see inherited names.
 - **An `X-API-Version` header that is not UTF-8 got an error 500.** The
   bridge now answers it with the 400 an unsupported version gets.
   Reported and fixed by courier6 (#14).
