@@ -407,7 +407,7 @@ curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
 <p>Shipped signatures you have not edited are updated to each release's definition at startup. To use an inactive one, enable it in the Threats tab; to let one match without its required evidence, remove its <code>requires:</code> tag.</p>
 
 <h3 id="incident-lifecycle">Incident Lifecycle</h3>
-<p>Incidents follow a state machine: <code>open</code> &rarr; <code>investigating</code> &rarr; <code>resolved</code> (or <code>closed</code>). Each transition is recorded in the incident timeline.</p>
+<p>An incident has one of five statuses: <code>open</code>, <code>investigating</code>, <code>escalated</code>, <code>resolved</code> or <code>closed</code>. The usual path is <code>open</code> &rarr; <code>investigating</code> (&rarr; <code>escalated</code>) &rarr; <code>resolved</code> or <code>closed</code>, but any status can be set at any time (<code>PUT /api/incidents/{id}/status</code>). Each change is recorded in the incident timeline.</p>
 <pre><code># Create an incident manually
 curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
   -d '{"title":"Unknown 433 MHz transmitter","severity":"high","description":"Persistent FSK signal in secure area"}' \
