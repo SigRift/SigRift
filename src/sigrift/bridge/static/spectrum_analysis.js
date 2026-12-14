@@ -594,12 +594,17 @@ WidebandMonitor.prototype._loadNodes = function() {
         .then(function(data) {
             // GET /api/nodes/ answers with the list itself.
             var nodes = Array.isArray(data) ? data : (data.nodes || []);
+            // Two refreshes in a row both ask before either reply lands, so
+            // each reply replaces the list instead of adding to it.
+            var prev = select.value;
+            while (select.options.length > 1) select.remove(1);
             for (var i = 0; i < nodes.length; i++) {
                 var opt = document.createElement("option");
                 opt.value = nodes[i].node_id;
                 opt.textContent = nodes[i].node_id;
                 select.appendChild(opt);
             }
+            select.value = prev;
         })
         .catch(function() {});
 };

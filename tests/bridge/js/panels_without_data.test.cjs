@@ -120,9 +120,13 @@ test('the Wideband Monitor and Detected Peaks stay hidden, asking only for the m
     assert.deepEqual(asked(), ['/api/spectrum/monitor'], 'no peaks or node list for hidden panels');
     assert.equal(f.el('wb-peaks-badge').textContent, '0');
 
+    // Opening the Spectrum tab refreshes twice in a row (the tab's refresh,
+    // then activate), so both replies list the nodes before either list lands.
     snapshots = [snapshot];
     monitor.refresh();
+    monitor.activate();
     await settle();
+    monitor.deactivate();
     assert.deepEqual(hidden(), [false, false], 'shown once a node has posted a snapshot');
     assert.ok(asked().includes('/api/spectrum/monitor/peaks?hours=24') && asked().includes('/api/nodes/'));
     assert.deepEqual([f.el('wb-status-badge').textContent, f.el('wb-peaks-badge').textContent], ['1 node', '1']);
