@@ -207,6 +207,68 @@ class TestIncidentStore:
         assert metrics["total"] >= 2
         assert isinstance(metrics["total"], int)
 
+    def test_sla_metrics_count_escalated_incidents(self, incident_store):
+        for title in ("Open", "Investigating", "Escalated", "Resolved"):
+            incident_store.create_incident(title=title)
+        by_title = {
+            inc["title"]: inc["incident_id"]
+            for inc in incident_store.list_incidents()
+        }
+        incident_store.update_status(by_title["Investigating"], "investigating")
+        incident_store.update_status(by_title["Escalated"], "escalated")
+        incident_store.resolve_incident(by_title["Resolved"], "benign")
+        metrics = incident_store.get_sla_metrics()
+        assert {
+            state: metrics[state]
+            for state in ("open", "investigating", "escalated", "resolved", "closed")
+        } == {"open": 1, "investigating": 1, "escalated": 1, "resolved": 1, "closed": 0}
+        assert metrics["total"] == 4
+
+    def test_sla_metrics_mtta_is_creation_to_first_action(self, incident_store):
+        """MTTA averages creation to the first action; a linked detection is not one."""
+        assert incident_store.get_sla_metrics()["mtta_hours"] is None
+        assigned = incident_store.create_incident(title="Assigned after 1 h")
+        incident_store.assign_incident(assigned["incident_id"], "alice")
+        incident_store.add_note(assigned["incident_id"], "later note")
+        escalated = incident_store.create_incident(title="Escalated after 3 h")
+        incident_store.link_detection(escalated["incident_id"], "det-1")
+        incident_store.update_status(escalated["incident_id"], "escalated")
+        incident_store.create_incident(title="Nobody acted")
+        other = incident_store.create_incident(
+            title="Other tenant", tenant_id="other"
+        )
+        incident_store.add_note(other["incident_id"], "elsewhere")
+
+        # Pin every timestamp: creation at T0, then the events in order.
+        t0 = "2026-12-01T10:00:00+00:00"
+        offsets = {
+            "assigned": "2026-12-01T11:00:00+00:00",
+            "note": "2026-12-01T13:00:00+00:00",
+            "detection_linked": "2026-12-01T10:30:00+00:00",
+            "escalated": "2026-12-01T13:00:00+00:00",
+        }
+        with incident_store._ctx.write_transaction() as conn:
+            conn.execute("UPDATE incidents SET created_at = ?", (t0,))
+            conn.execute(
+                "UPDATE incident_events SET created_at = ? WHERE event_type = 'created'",
+                (t0,),
+            )
+            for event_type, at in offsets.items():
+                conn.execute(
+                    "UPDATE incident_events SET created_at = ? WHERE event_type = ?",
+                    (at, event_type),
+                )
+            conn.execute(
+                "UPDATE incident_events SET created_at = ? WHERE incident_id = ? "
+                "AND event_type = 'note'",
+                ("2026-12-01T20:00:00+00:00", other["incident_id"]),
+            )
+
+        metrics = incident_store.get_sla_metrics()
+        # (1 h + 3 h) / 2; the untouched incident and the other tenant's do not count.
+        assert metrics["mtta_hours"] == 2.0
+        assert incident_store.get_sla_metrics(tenant_id="other")["mtta_hours"] == 10.0
+
     def test_count_incidents(self, incident_store):
         incident_store.create_incident(title="Count Test")
         count = incident_store.count_incidents()
@@ -357,6 +419,20 @@ class TestIncidentEndpoints:
         assert isinstance(data["open"], int)
         assert "total" in data
         assert isinstance(data["total"], int)
+
+    def test_sla_metrics_via_api_carry_the_dashboard_tiles(self, client):
+        """The Incidents tab reads escalated and mtta_hours from this reply."""
+        inc = client.post("/api/incidents/", json={"title": "Escalate me"}).json()
+        resp = client.put(
+            f"/api/incidents/{inc['incident_id']}/status",
+            json={"status": "escalated"},
+        )
+        assert resp.status_code == 200
+        data = client.get("/api/incidents/metrics").json()
+        assert data["escalated"] == 1
+        assert data["total"] == 1
+        assert isinstance(data["mtta_hours"], float)
+        assert data["mtta_hours"] < 1.0
 
     def test_full_lifecycle(self, client):
         """Test the complete incident lifecycle: create -> assign -> investigate -> resolve -> close."""

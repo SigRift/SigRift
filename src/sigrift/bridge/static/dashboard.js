@@ -351,9 +351,9 @@ BridgeDashboard.prototype._pollStatus = function() {
         s._updateTabBadge("rf", anomCount, anomCount > 0 ? "warning" : "");
         var alertCount = d.unacked_alerts || 0;
         s._updateTabBadge("alerts", alertCount, alertCount > 0 ? "critical" : "");
-        // Incidents tab badge (fetch open incident count)
+        // Incidents tab badge (fetch the unresolved incident count)
         s.apiFetch("/api/incidents/metrics").then(function(m) {
-            var incOpen = (m.open || 0) + (m.investigating || 0);
+            var incOpen = (m.open || 0) + (m.investigating || 0) + (m.escalated || 0);
             s._updateTabBadge("incidents", incOpen, incOpen > 0 ? "warning" : "");
         }).catch(function() {});
         // PR-16 (cog review §1.1): populate the canonical

@@ -198,12 +198,12 @@ test('missing status counters show placeholders, and tab badges appear with a ca
 
     status = { detections_per_second: 2.5, total_detections_24h: 900, active_anomalies: 150, alert_count: 7, unacked_alerts: 3,
         active_frequencies: 12, uptime_seconds: 3725 };
-    metrics = { open: 1, investigating: 2 };
+    metrics = { open: 1, investigating: 2, escalated: 4, resolved: 8 };
     await f.tick(15000);
     assert.deepEqual(cards(), ['2.5/sec', '900 total (24h)', '150', '150 active', '7', '3 unacked', '12', 'last 1h', 'Uptime: 1h 2m']);
     assert.deepEqual(badge('tab-badge-rf'), ['tab-badge badge-visible badge-warning', '99+']);
     assert.deepEqual(badge('tab-badge-alerts'), ['tab-badge badge-visible badge-critical', '3']);
-    assert.deepEqual(badge('tab-badge-incidents'), ['tab-badge badge-visible badge-warning', '3']);
+    assert.deepEqual(badge('tab-badge-incidents'), ['tab-badge badge-visible badge-warning', '7'], 'escalated incidents are unresolved too');
 
     // Counters back at zero show 0, not a placeholder, and clear the badges; a negative uptime is not shown.
     status = { detections_per_second: 0, total_detections_24h: 0, active_anomalies: 0, alert_count: 0, unacked_alerts: 0,
