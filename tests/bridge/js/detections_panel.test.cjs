@@ -637,7 +637,8 @@ test('the deep dive shows receiver fields and captured IQ quality, or says it is
     await openFromFeed(f, 'lora');
     assert.deepEqual([fields(f).Power, fields(f).Gain, fields(f).LNA, fields(f).Frequency, fields(f).Node],
         ['-40.4 dB', '12.0 dB', 'high', '915.00 MHz', 'edge-1']);
-    assert.equal(source().querySelector('.iq-source-badge').textContent, 'Real Captured Waveform');
+    assert.equal(source().querySelector('.iq-source-badge').textContent, 'Uploaded IQ capture (node edge-1)',
+        'uploaded IQ is not claimed to be a real capture');
     assert.ok(source().querySelector('.iq-quality-badge').classList.contains('iq-quality-fair'));
     assert.ok(source().querySelector('.iq-quality-badge').textContent.startsWith('Quality: 60%'));
     assert.equal(source().querySelector('.iq-quality-warn').textContent, 'ADC clipped, DC offset, Phase incoherent');
@@ -748,7 +749,7 @@ test('baseline comparison and the 48 h history accept every API shape and say wh
     const baseline = f.el('dd-baseline');
     const reopen = async () => { f.el('deep-dive-close').click(); await openFromFeed(f, 'lora'); };
     await reopen();
-    assert.equal(baseline.querySelector('.baseline-match').textContent, 'Match — lora is expected at this frequency');
+    assert.equal(baseline.querySelector('.baseline-match').textContent, 'Seen on the network in the last 24 h — lora');
     assert.deepEqual(baseline.querySelectorAll('.baseline-class-tag').map(tag => [tag.textContent, tag.classList.contains('match')]),
         [['fm', false], ['lora', true]]);
     assert.deepEqual(plain(calls.drawSparkline.at(-1)[2]), [2, 0]);
@@ -756,14 +757,69 @@ test('baseline comparison and the 48 h history accept every API shape and say wh
     history = [];
     const cleared = calls.clearCanvas.length;
     await reopen();
-    assert.equal(baseline.querySelector('.baseline-mismatch').textContent, 'Mismatch — lora is NOT expected at this frequency');
+    assert.equal(baseline.querySelector('.baseline-mismatch').textContent, 'Not seen on the network in the last 24 h — lora');
     assert.ok(calls.clearCanvas.slice(cleared).some(([, canvas]) => canvas === f.el('dd-history-sparkline')), 'an empty history clears the sparkline');
     distribution = {};
     await reopen();
-    assert.equal(baseline.textContent, 'No baseline data for this frequency band');
+    assert.equal(baseline.textContent, 'No detections on the network in the last 24 h');
     distribution = NOT_JSON();
     await reopen();
     assert.equal(baseline.textContent, 'Could not load baseline data');
+});
+
+test('investigating a novel-class anomaly says the class is new at its frequency, though the network saw it', async () => {
+    // The anomaly's own detection is in the network-wide 24 h distribution.
+    const anomalies = [
+        { id: 1, detection_id: 'd-1', signal_class: 'lora', anomaly_score: 0.62, freq_hz: 433.92e6, baseline_status: 'stable',
+            dimensions: { novel_class: 1, rare_class: 0.4 } },
+        { id: 2, detection_id: 'd-2', signal_class: 'fm', anomaly_score: 0.31, freq_hz: 100.1e6, baseline_status: 'stable',
+            dimensions: { novel_class: 0, rare_class: 0.9 } }];
+    let distribution = [{ signal_class: 'lora' }, { signal_class: 'fm' }];
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/anomalies?limit=50')) return { anomalies, total: 2 };
+        if (url.startsWith('/api/detections/distribution?hours=24')) return distribution;
+        return undefined;
+    } });
+    await f.tick(2000);
+    const investigate = async cls => {
+        f.el('deep-dive-close').click();
+        cards(f).find(card => card.querySelector('strong').textContent === cls).querySelector('[data-investigate-idx]').click();
+        await settle();
+        return f.el('dd-baseline');
+    };
+    let baseline = await investigate('lora');
+    assert.equal(baseline.querySelector('.baseline-mismatch').textContent, 'New class at this frequency — the scorer had not seen lora here before');
+    assert.equal(baseline.querySelector('.baseline-match'), null, 'never "expected at this frequency"');
+    assert.deepEqual(baseline.querySelectorAll('.baseline-class-tag').map(tag => tag.textContent), ['lora', 'fm'],
+        'the network-wide list is still shown');
+    baseline = await investigate('fm');
+    assert.equal(baseline.querySelector('.baseline-match').textContent, 'Seen on the network in the last 24 h — fm');
+    distribution = [];
+    baseline = await investigate('lora');
+    assert.equal(baseline.textContent, 'New class at this frequency — the scorer had not seen lora here before');
+    baseline = await investigate('fm');
+    assert.equal(baseline.textContent, 'No detections on the network in the last 24 h');
+});
+
+test('the checklist grades a stable baseline by the anomaly score, not as a match', async () => {
+    const feed = [
+        { signal_class: 'S', snr_db: 20, baseline_status: 'stable', anomaly_score: 0.85, confidence: 0.9, has_iq_capture: true },
+        { signal_class: 'L', snr_db: 20, baseline_status: 'learning', anomaly_score: 0.85, confidence: 0.9, has_iq_capture: true },
+        { signal_class: 'Q', snr_db: 20, baseline_status: 'stable', anomaly_score: 0.1, confidence: 0.9, has_iq_capture: true }];
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=50')) return { detections: feed };
+        return undefined;
+    } });
+    await settle();
+    const step = name => f.el('dd-investigation-checklist').querySelectorAll('.inv-step')
+        .find(el => el.querySelector('.inv-step-label').textContent === name);
+    const graded = name => [step(name).className.replace('inv-step inv-', ''), step(name).querySelector('.inv-step-detail').textContent];
+    await openFromFeed(f, 'S');
+    assert.deepEqual(graded('Baseline Comparison'), ['fail', 'Significant deviation from baseline (score 0.85 > 0.7)']);
+    await openFromFeed(f, 'L');
+    assert.deepEqual(graded('Baseline Comparison'), ['warn', 'Baseline still learning — insufficient historical data']);
+    await openFromFeed(f, 'Q');
+    assert.deepEqual(graded('Baseline Comparison'), ['pass', 'Minor deviation (score 0.10)']);
 });
 
 test('the investigation checklist grades each check and recommends an action from the failures and warnings', async () => {
@@ -793,11 +849,11 @@ test('the investigation checklist grades each check and recommends an action fro
     const advice = () => f.el('dd-investigation-recommendation').querySelector('.inv-rec-action').textContent;
     const expected = {
         A: ['Investigate further', 'Multiple warnings — consider additional monitoring', ['warn', 'warn', 'warn', 'pass', 'warn', 'warn']],
-        B: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['pass', 'pass', 'pass', 'pass', 'pass', 'pass']],
+        B: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['pass', 'unknown', 'pass', 'pass', 'pass', 'pass']],
         C: ['Add to baseline', 'All checks nominal — likely benign or expected signal', ['pass', 'warn', 'pass', 'warn', 'pass', 'pass']],
         D: ['Investigate further', 'One failure flag — review details before taking action', ['fail', 'pass', 'pass', 'warn', 'pass', 'warn']],
         E: ['Escalate', 'One failure flag — review details before taking action', ['pass', 'fail', 'pass', 'warn', 'pass', 'warn']],
-        F: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['unknown', 'pass', 'unknown', 'warn', 'pass', 'pass']],
+        F: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['unknown', 'unknown', 'unknown', 'warn', 'pass', 'pass']],
     };
     for (const [cls, [action, threat, statuses]] of Object.entries(expected)) {
         await openFromFeed(f, cls);
@@ -934,7 +990,7 @@ test('View on an IQ capture opens the deep dive of that capture', async () => {
     await settle();
     assert.equal(f.el('deep-dive-overlay').style.display, '');
     assert.equal(f.el('dd-mark-known').style.display, '', 'the deep dive knows which detection it shows');
-    assert.ok(f.el('dd-iq-source').textContent.startsWith('Real Captured Waveform'));
+    assert.ok(f.el('dd-iq-source').textContent.startsWith('Uploaded IQ capture (node n1)'), f.el('dd-iq-source').textContent);
 });
 
 test('View on an IQ capture shows that capture\'s class, node and frequency from the inventory row', async () => {
