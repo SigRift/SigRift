@@ -677,6 +677,7 @@ async def _evaluate_condition_rules(
             "anomaly_score": det.anomaly_score,
             "node_id": det.node_id,
             "family": det.family,
+            "bandwidth_hz": det.bandwidth_hz,
             "confidence": det.confidence,
         }
 
