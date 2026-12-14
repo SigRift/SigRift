@@ -1391,7 +1391,9 @@ async def _insert_rf_anomalies(
     A threat signature counts only when the scorer found its required
     evidence; the scorer then also gives its reason. The detection's
     bandwidth (sent by the node or estimated at ingest) widens a
-    signature's range to half of it; rf_anomalies does not store it.
+    signature's range to half of it; rf_anomalies does not store it. It is
+    given to signature matching only: usually it is the estimate for the
+    class, not a measurement, so it must not score the bandwidth dimension.
     """
     rf_scorer = getattr(state, "rf_scorer", None)
     rf_anomaly_dicts = []
@@ -1408,11 +1410,12 @@ async def _insert_rf_anomalies(
             "power_dbm": det.power_dbm,
             "anomaly_score": det.anomaly_score,
             "baseline_status": det.baseline_status,
-            "bandwidth_hz": det.bandwidth_hz,
         }
         if rf_scorer:
             try:
-                result = rf_scorer.score(d)
+                result = rf_scorer.score(
+                    {**d, "signature_bandwidth_hz": det.bandwidth_hz}
+                )
                 d["priority"] = result.priority
                 d["dimensions"] = result.dimensions
                 d["reasons"] = list(result.reasons)

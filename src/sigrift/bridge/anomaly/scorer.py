@@ -275,7 +275,11 @@ class AnomalyScorer:
         ----------
         detection : dict
             Detection data with keys: signal_class, confidence,
-            freq_hz, power_dbm (optional), timestamp (optional).
+            freq_hz, power_dbm (optional), timestamp (optional),
+            bandwidth_hz (optional; scored by the bandwidth dimension and
+            used in signature matching) and signature_bandwidth_hz
+            (optional; used in signature matching only, before
+            bandwidth_hz).
 
         Returns
         -------
@@ -980,11 +984,17 @@ class AnomalyScorer:
         sig_store = getattr(self, "_sig_store", None)
         if sig_store is None or not evidence:
             return 0.0, None
+        # ``signature_bandwidth_hz`` is a bandwidth for matching only (such
+        # as ingest's estimate for the class), which the bandwidth dimension
+        # must not score.
+        bandwidth_hz = detection.get("signature_bandwidth_hz")
+        if bandwidth_hz is None:
+            bandwidth_hz = detection.get("bandwidth_hz")
         try:
             matches = sig_store.match_by_parameters(
                 freq_hz=detection.get("freq_hz"),
                 signal_class=detection.get("signal_class", ""),
-                bandwidth_hz=detection.get("bandwidth_hz"),
+                bandwidth_hz=bandwidth_hz,
                 evidence=evidence,
             )
             if getattr(self, "_sig_match_failing", False):

@@ -1307,6 +1307,65 @@ class TestBridgeIngestSignatureMatch:
         [reason] = [r for r in row["reasons"] if "signature" in r.lower()]
         assert "Wide gated jammer (jammer, medium)" in reason
 
+    def test_the_bandwidth_does_not_score_the_bandwidth_dimension(self, app, client):
+        """The bandwidth is for signature matching only.
+
+        Ingest stores the class estimate when the node sends no bandwidth,
+        and a frequency's bandwidth samples mix every class seen there, so
+        under the default weights (bandwidth dimension off) a stored anomaly
+        gets neither a bandwidth score nor a bandwidth reason.
+        """
+        import random
+        import uuid
+
+        from sigrift.bridge.anomaly.baseline import BaselineManager
+        from sigrift.bridge.anomaly.scorer import AnomalyScorer
+        from sigrift.bridge.rf_utils import estimate_bandwidth
+
+        freq = 100.1e6
+        rng = random.Random(7)
+        bm = BaselineManager()
+        for i in range(320):  # 45 % FM, 35 % AM, 20 % tone at one frequency
+            cls = "fm" if i % 20 < 9 else "am" if i % 20 < 16 else "tone"
+            bm.update(
+                freq,
+                cls,
+                0.9,
+                -60.0 + rng.gauss(0, 1.5),
+                i % 24,
+                snr_db=15 + rng.gauss(0, 1.0),
+                bandwidth_hz=estimate_bandwidth(cls, freq),
+                timestamp_epoch=1_767_225_600.0 + i * 60,
+            )
+        scorer = AnomalyScorer(bm)
+        scorer._sig_store = app.state.signature_library_store
+        app.state.rf_scorer = scorer
+        node = "node-sig-bw-dim"
+        client.post("/api/nodes/register", json={"node_id": node})
+        resp = client.post(
+            "/api/detections/ingest-summary",
+            json={
+                "node_id": node,
+                "summaries": [],
+                "high_anomaly_detections": [
+                    {
+                        "detection_id": f"bw-{uuid.uuid4().hex}",
+                        "node_id": node,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                        "signal_class": "fm",
+                        "confidence": 0.9,
+                        "freq_hz": freq,
+                        "power_dbm": -60.0,
+                        "anomaly_score": 0.9,
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        [row] = self._rows(app)
+        assert row["dimensions"]["bandwidth_anomaly"] == 0.0
+        assert "Unusual bandwidth for this signal class" not in row["reasons"]
+
 
 class TestThreatMatchEndpoint:
     def test_needs_evidence_is_listed_apart(self, client, sig_store):
