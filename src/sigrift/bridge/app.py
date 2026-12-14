@@ -1268,8 +1268,10 @@ def _write_owner_only_file(path: Path, text: str) -> None:
         # No partial password file is left behind (nothing deletes it).
         try:
             path.unlink()
-        except OSError:
-            pass
+        except FileNotFoundError:
+            pass  # already gone
+        except OSError as exc:
+            logger.warning("Could not remove %s after a failed write: %s", path, exc)
         raise
 
 
@@ -2764,12 +2766,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except asyncio.CancelledError:
             pass
         # Ensure file is removed on shutdown regardless
-        if _admin_pw_file is not None and _admin_pw_file.exists():
+        if _admin_pw_file is not None:
             try:
                 _admin_pw_file.unlink()
                 logger.info("SEC-M18: Admin password file removed on shutdown")
-            except OSError:
-                pass
+            except FileNotFoundError:
+                pass  # already removed by the 60 s auto-delete or by hand
+            except OSError as exc:
+                logger.warning(
+                    "Failed to remove admin password file on shutdown: %s", exc
+                )
 
     # Stop spectrum materializer
     materializer.stop()

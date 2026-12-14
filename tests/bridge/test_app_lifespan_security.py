@@ -16,7 +16,8 @@ helpers of ``test_lifespan``).  Covers what ``test_lifespan``,
   (the final save); enabled: every periodic task is stopped before it;
 * the generated admin password file: owner-only, removed on shutdown, a
   write failure still leaves a must-change admin and no partial file, a
-  planted symlink or file at its name is replaced, never written through.
+  removal that fails is logged, a planted symlink or file at its name is
+  replaced, never written through.
 """
 
 from __future__ import annotations
@@ -541,6 +542,22 @@ def permissive_umask() -> Iterator[None]:
         os.umask(previous)
 
 
+def _unlink_refused_for(target: Path):
+    """A ``Path.unlink`` that cannot remove *target* (as for another user's
+    file in a sticky ``/tmp``) and removes everything else.
+
+    Patched in rather than made with permissions, so it binds as root too.
+    """
+    real_unlink = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == target:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    return unlink
+
+
 class TestAdminPasswordFile:
     def test_it_is_owner_only_and_removed_on_shutdown(
         self, data, temp_dir, permissive_umask
@@ -617,6 +634,64 @@ class TestAdminPasswordFile:
         with pytest.raises(OSError) as closed:
             os.fstat(fd)
         assert closed.value.errno == errno.EBADF
+
+    def test_a_cleanup_that_cannot_remove_the_file_says_so(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        # The write failed and so did removing the half-made file: say so,
+        # since it may hold part of a password, and raise the write's error,
+        # not the cleanup's.
+        path = tmp_path / _PW_FILE_NAME
+
+        def failing_fchmod(fd: int, mode: int) -> None:
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "fchmod", failing_fchmod)
+            mp.setattr(Path, "unlink", _unlink_refused_for(path))
+            with pytest.raises(OSError) as raised:
+                app_module._write_owner_only_file(path, "username: admin\n")
+        assert raised.value.errno == errno.EPERM
+        assert "Could not remove" in caplog.text
+        assert str(path) in caplog.text
+        assert os.path.lexists(path)
+
+    def test_a_cleanup_of_a_file_already_gone_is_quiet(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        path = tmp_path / _PW_FILE_NAME
+
+        def fchmod_after_a_removal(fd: int, mode: int) -> None:
+            os.remove(path)  # removed by someone else in the meantime
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "fchmod", fchmod_after_a_removal)
+            with pytest.raises(OSError) as raised:
+                app_module._write_owner_only_file(path, "username: admin\n")
+        assert raised.value.errno == errno.EPERM
+        assert "Could not remove" not in caplog.text
+        assert not os.path.lexists(path)
+
+    def test_a_file_that_cannot_be_removed_at_shutdown_is_reported(
+        self, data, temp_dir, monkeypatch, caplog
+    ):
+        pw_file = temp_dir / _PW_FILE_NAME
+        with monkeypatch.context() as mp:
+            with _booted(data, BRIDGE_ADMIN_PASSWORD=""):
+                assert pw_file.exists()
+                mp.setattr(Path, "unlink", _unlink_refused_for(pw_file))
+        assert "Failed to remove admin password file on shutdown" in caplog.text
+        assert pw_file.exists()
+
+    def test_a_file_removed_before_shutdown_is_not_reported(
+        self, data, temp_dir, caplog
+    ):
+        pw_file = temp_dir / _PW_FILE_NAME
+        with _booted(data, BRIDGE_ADMIN_PASSWORD=""):
+            os.remove(pw_file)  # read and removed by hand
+        assert "Failed to remove" not in caplog.text
+        assert not pw_file.exists()
 
     def test_a_supplied_password_writes_no_file(self, data, temp_dir):
         with _booted(data) as client:
