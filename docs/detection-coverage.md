@@ -1,6 +1,6 @@
 # What SigRift detects, and what it doesn't
 
-SigRift is an RF intrusion detection system. It listens, scores what it hears and raises alerts. It does not block or respond, and it never transmits in response to what it detects. This page lists what each sensor contributes, how alerts are raised, and the limits to know before you rely on it. It describes the community edition at v0.2.0.
+SigRift is an RF intrusion detection system. It listens, scores what it hears and raises alerts. It does not block or respond, and it never transmits in response to what it detects. This page lists what each sensor contributes, how alerts are raised, and the limits to know before you rely on it. It describes the community edition at v0.2.2.
 
 A quiet dashboard does not prove that nothing is there. Use SigRift as one layer of monitoring, not as a guarantee.
 
@@ -33,8 +33,8 @@ A quiet dashboard does not prove that nothing is there. Use SigRift as one layer
 
 ### What it doesn't
 
-- **It samples; it does not watch continuously.** The default scan list visits 43 frequencies between 27 MHz and 1.7 GHz. Each capture covers about 2 MHz, for 0.25 s per frequency per pass. A transmitter between listed frequencies, or one that is on only briefly, can be missed. For receivers that can tune there, opt-in lists add 14 HF frequencies (`MLRF_EXTENDED_HF=1`) and 4 between 1.8 and 2.2 GHz (`MLRF_EXTENDED_UPPER=1`). The HackRF modes add 15 frequencies between 1.8 and 5.825 GHz.
-- **An RTL-SDR cannot hear 2.4 or 5 GHz.** Watching Wi-Fi, Bluetooth or drone-control bands as RF needs a HackRF or USRP, and those are a manual install (see [Hardware](#hardware)).
+- **It samples; it does not watch continuously.** The default scan list visits 43 frequencies between 27 MHz and 1.7 GHz. Each visit classifies one snapshot of 8,192 samples: about 4 ms of signal, about 2 MHz wide. With an RTL-SDR the scanner first waits 0.25 s for the tuner to settle. A transmitter between listed frequencies, or one that is on only briefly, can be missed. For receivers that can tune there, opt-in lists add 14 HF frequencies (`MLRF_EXTENDED_HF=1`) and 4 between 1.8 and 2.2 GHz (`MLRF_EXTENDED_UPPER=1`). The HackRF modes add 15 frequencies between 1.8 and 5.825 GHz; the USRP mode scans the RTL-SDR list, with the same opt-ins.
+- **An RTL-SDR cannot hear 2.4 or 5 GHz.** Watching Wi-Fi, Bluetooth or drone-control bands as RF needs a HackRF, in the `hackrf` or `dual` capture mode, and that is a manual install (see [Hardware](#hardware)). The USRP mode does not visit those bands.
 - **The classifier was trained only on synthetic signals.** It has not been validated on real-world captures, so expect misclassifications on live data (see the `v0.1.0-models` release notes). It has no class for GSM, DMR, P25, TETRA, DECT and many other protocols. Their signals are labelled with one of the 16 classes or dropped for low confidence.
 - **The anomaly score alone does not raise alerts with default settings.** Classifications below 0.5 confidence are dropped, and the live score's weights then keep every RTL-SDR detection below the 0.7 automatic-alert threshold. Use the alert rules and watch bands, or lower the alert threshold in the detection settings.
 - **New frequencies score lower at first.** Scores are partly damped while a frequency's baseline learns.
@@ -84,10 +84,10 @@ Cooldowns are kept in memory, so a restart resets them.
 
 ### What it detects
 
-- **An inventory of nearby networks.** The scanner puts a spare adapter into monitor mode and hops channels. It reads beacons and probe responses for SSID, security and channel, and records signal strength. Vendors are looked up from MAC address prefixes.
+- **An inventory of nearby networks.** The scanner puts a spare adapter into monitor mode and hops channels. It reads beacons and probe responses for SSID, security and channel, and records signal strength. Vendor lookup from MAC address prefixes needs an OUI database file that this release does not ship, so vendors are left blank.
 - **Channel coverage.** 2.4 GHz channels 1–11 and 5 GHz channels 36–165.
 - **Deauthentication and disassociation floods.** The scanner counts both frame types per network. A network with 50 or more in one upload (a 30 s summary window by default, or one raw batch) raises a `wifi_deauth_flood` warning, whatever its anomaly score. This works in both upload modes. A node raises at most one such warning per 300 s cooldown, however many networks a flood spoofs, and a network one node has alerted for is not alerted again by another node within that time. Roaming clients and access points that steer clients between bands send these frames too, so a few are normal. The threshold is the `wifi_deauth_flood_threshold` detection setting; 0 turns the alert off.
-- **Anomaly scoring with raw upload.** With `MLRF_SUMMARIZE=0`, the scanner uploads a record for every frame it captures instead of a summary per network. Each network is then scored on 7 dimensions: evil-twin candidates (a known SSID from a new BSSID), security downgrades, signal anomalies, deauthentication frames and retries, new networks, channel changes and client surges. Scores of 0.4 or more are stored as Wi-Fi anomalies, and 0.7 or more raise an alert.
+- **Anomaly scoring with raw upload.** With `MLRF_SUMMARIZE=0`, the scanner uploads a record for every frame it captures instead of a summary per network. Each network is then scored on 7 dimensions: evil-twin candidates (a known SSID from a new BSSID; it is scored only for the new BSSID's first upload, while that baseline is learning and scores are halved, so it never reaches 0.4 and is never stored), security downgrades, signal anomalies, deauthentication frames and retries, new networks, channel changes and client surges. Scores of 0.4 or more are stored as Wi-Fi anomalies, and 0.7 or more raise an alert.
 
 ### What it doesn't
 
@@ -107,7 +107,7 @@ Also:
 - **Discovery.** The scanner finds Classic and BLE devices through BlueZ on the host (an HCI adapter, `hci0` by default). It is in the Compose stack, but setup never selects it automatically. You start it yourself.
 - **Scoring only with raw upload.** In the default summary mode, devices are listed but not scored. With `MLRF_SUMMARIZE=0`, each scan is scored on 6 dimensions: spoofed identity, rogue device, RSSI anomaly, service change, BLE beacon spoofing and device surge. Scores of 0.4 or more are stored as Bluetooth anomalies.
 - **No automatic alerts** in either mode.
-- **The vulnerability check is a heuristic.** It compares the Bluetooth version a remote device reports with 10 entries for 7 known vulnerabilities: BlueBorne, KNOB, BLURtooth, SweynTooth, BIAS, BrakTooth and BLUFFS. When a device reports no version, the check infers one from its type. Two entries, SweynTooth and BrakTooth, carry placeholder IDs, not CVE numbers. The check does not examine the host's own BlueZ.
+- **The vulnerability check is a heuristic.** It compares a Bluetooth version with 10 entries for 7 known vulnerabilities: BlueBorne, KNOB, BLURtooth, SweynTooth, BIAS, BrakTooth and BLUFFS. The scanner does not read a device's version, so the check always infers one from the device type: 4.0 for BLE and dual-mode devices, 3.0 for Classic. Two entries, SweynTooth and BrakTooth, carry placeholder IDs, not CVE numbers. The check does not examine the host's own BlueZ.
 - There is no BLE detection of specific products, such as licence-plate cameras.
 
 ## Zigbee
