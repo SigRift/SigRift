@@ -799,10 +799,10 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "freq_max_hz": 2480e6,
         "burst_duration_ms": 5,
         "burst_interval_ms": 2000,
-        "description": "Flock Safety ALPR camera BLE beacon — OUI 58:8e:81/cc:cc:cc/ec:1b:bd, MFG ID 0x09C8",
+        "description": "Flock Safety ALPR camera BLE advertising. Community scanners identify it by MAC prefix and BLE manufacturer ID (unverified); matching reads neither.",
     },
     {
-        "name": "SoundThinking Raven Gunshot Sensor",
+        "name": "Raven Gunshot Sensor (BLE)",
         "protocol": "bluetooth",
         "signal_class": "2gfsk",
         "threat_category": "surveillance_infra",
@@ -811,7 +811,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 2441e6,
         "freq_min_hz": 2402e6,
         "freq_max_hz": 2480e6,
-        "description": "Gunshot-detection sensor BLE advertising — MAC prefix d4:11:d6, GATT UUIDs 0x3100-0x3500 (vendor attribution unverified)",
+        "description": 'Acoustic gunshot-detection sensor sold as Raven, reportedly by Flock Safety. Community scanners identify it by GATT service UUIDs 0x3100-0x3500 (unverified); matching does not read them. Named "SoundThinking Raven Gunshot Sensor" before v0.2.2.',
     },
     {
         "name": "Ring Doorbell/Camera (BLE)",
@@ -823,7 +823,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 2441e6,
         "freq_min_hz": 2402e6,
         "freq_max_hz": 2480e6,
-        "description": "Ring doorbell/security camera BLE advertising — 11 known OUI prefixes",
+        "description": "Ring doorbell or security camera BLE advertising. Matching does not read MAC prefixes or other identifiers.",
     },
     {
         "name": "Axon Body Camera (BLE)",
@@ -892,7 +892,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "freq_max_hz": 2484e6,
         "burst_duration_ms": 10,
         "burst_interval_ms": 1000,
-        "description": "Spoofed drone Remote ID from ESP32 — multiple fake drone IDs from single source",
+        "description": "Spoofed drone Remote ID: many fake drone IDs from a single source, as ESP32-based spoofing tools send. Legitimate add-on Remote ID modules use ESP32 chips too, so the chip is not a sign of spoofing.",
     },
     {
         "name": "Remote ID Swarm Spoof",
@@ -904,7 +904,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 2437e6,
         "freq_min_hz": 2400e6,
         "freq_max_hz": 5875e6,
-        "description": "Mass spoofed Remote ID — 20+ fake drones, ESP32 RF fingerprint, algorithmic GPS patterns",
+        "description": "Mass spoofed Remote ID — 20+ fake drones from one source, with algorithmic GPS tracks",
     },
     # =====================================================================
     # COUNTER-SURVEILLANCE TOOLS (4) — inactive by default
@@ -1262,6 +1262,17 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
 
 SEED_REVISION = 2
 SEED_CREATED_BY = f"sigrift-seed-r{SEED_REVISION}"
+
+SEED_FORMER_NAMES: dict[str, str] = {
+    # Earlier releases credited Raven to a vendor not known to make it.
+    "SoundThinking Raven Gunshot Sensor": "Raven Gunshot Sensor (BLE)",
+}
+"""Names earlier releases shipped a seed under, mapped to its current name.
+
+The frozen history keeps the former name. The seeder does not add the
+current name while a shipped row still has the former one, and
+``reconcile_seed_signatures`` renames that row only if it was never edited.
+"""
 
 # Columns of a seed's stored form (all but id, name, the two fingerprint
 # blobs, which a seed row never has, and the timestamps).
@@ -2164,8 +2175,9 @@ class SignatureLibraryStore:
 
         Each is stored in its :func:`seed_stored_form`. Idempotent: a name
         already present (whatever its source) is skipped, so a deleted seed
-        comes back and a renamed one comes back under its shipped name.
-        Reads and inserts in one immediate transaction.
+        comes back and a renamed one comes back under its shipped name. A
+        shipped row still under a former name (:data:`SEED_FORMER_NAMES`)
+        counts as present. Reads and inserts in one immediate transaction.
 
         Returns
         -------
@@ -2174,8 +2186,15 @@ class SignatureLibraryStore:
         """
         added = 0
         with self._ctx.write_transaction(immediate=True) as conn:
-            existing = {
-                r[0] for r in conn.execute("SELECT name FROM reference_signatures")
+            rows = conn.execute(
+                "SELECT name, source, threat_category FROM reference_signatures"
+            ).fetchall()
+            existing = {r[0] for r in rows}
+            # reconcile_seed_signatures renames it, or keeps it if edited.
+            existing |= {
+                SEED_FORMER_NAMES[r[0]]
+                for r in rows
+                if r[0] in SEED_FORMER_NAMES and r[1] == "seed" and r[2]
             }
             for threat in _THREAT_SEED_DATA:
                 if threat["name"] in existing:
@@ -2207,6 +2226,10 @@ class SignatureLibraryStore:
         imported copies are left alone, and nothing is ever deleted or
         added. Idempotent; runs at every start.
 
+        An unedited row under a former shipped name
+        (:data:`SEED_FORMER_NAMES`) also takes the current name, unless a
+        row already has that name.
+
         Edited rows whose shipped definition changed are named in the log
         at every start: as a warning on a start that updated rows (the
         upgrade), otherwise as information, since nothing clears them.
@@ -2226,7 +2249,8 @@ class SignatureLibraryStore:
         kept: list[str] = []
         changed_definition: list[str] = []
         now = datetime.now(timezone.utc).isoformat()
-        set_sql = ", ".join(f"{c} = ?" for c in SEED_FORM_COLUMNS)
+        renamed: list[tuple[str, str]] = []
+        set_sql = ", ".join(f"{c} = ?" for c in ("name", *SEED_FORM_COLUMNS))
         cas_sql = " AND ".join(f"{c} IS ?" for c in ("name", *SEED_FORM_COLUMNS))
         update_sql = (
             f"UPDATE reference_signatures SET {set_sql}, updated_at = ? "
@@ -2234,17 +2258,23 @@ class SignatureLibraryStore:
             "AND embedding IS NULL AND features_48dim IS NULL"
         )
         with self._ctx.write_transaction(immediate=True) as conn:
+            names_before = {
+                r[0] for r in conn.execute("SELECT name FROM reference_signatures")
+            }
             rows = conn.execute(
                 "SELECT * FROM reference_signatures WHERE source = 'seed' ORDER BY id"
             ).fetchall()
             for row in rows:
                 name = row["name"]
-                target = targets.get(name)
+                new_name = SEED_FORMER_NAMES.get(name, name)
+                target = targets.get(new_name)
                 if target is None or not row["threat_category"]:
                     continue  # renamed, not a shipped seed, or an imported copy
                 if row["created_by"] == SEED_CREATED_BY:
                     current += 1
                     continue
+                if new_name != name and new_name in names_before:
+                    continue  # renaming would duplicate a row already there
                 old = next(
                     (
                         forms[name]
@@ -2270,7 +2300,7 @@ class SignatureLibraryStore:
                     ):
                         changed_definition.append(name)
                     continue
-                new_values = [
+                new_values = [new_name] + [
                     json.dumps(target[c]) if c == "tags" else target[c]
                     for c in SEED_FORM_COLUMNS
                 ]
@@ -2282,6 +2312,8 @@ class SignatureLibraryStore:
                     updated += 1
                     if old["active"] and not target["active"]:
                         deactivated += 1
+                    if new_name != name:
+                        renamed.append((name, new_name))
         kept.sort()
         if updated or current or kept:
             logger.info(
@@ -2294,6 +2326,8 @@ class SignatureLibraryStore:
                 current,
                 len(kept),
             )
+        for old_name, new_name in sorted(set(renamed)):
+            logger.info("Threat signature %r is now named %r", old_name, new_name)
         if changed_definition:
             logger.log(
                 logging.WARNING if updated else logging.INFO,

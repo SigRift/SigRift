@@ -25,6 +25,7 @@ from sigrift.bridge.storage.signature_library import (
     _THREAT_SEED_DATA,
     SEED_CREATED_BY,
     SEED_FORM_COLUMNS,
+    SEED_FORMER_NAMES,
     SignatureLibraryStore,
     seed_stored_form,
 )
@@ -43,6 +44,11 @@ from .test_lifespan import (
 R1 = SEED_HISTORY[1]
 R1_SHA256 = "7fa0f4b143a46a84a35884c033fa089315df274104c4bc6c9690f15f3a1111bb"
 TARGETS = {t["name"]: seed_stored_form(t) for t in _THREAT_SEED_DATA}
+# A revision 1 name and the current name of the same seed, both ways.
+CURRENT_NAME = {old: SEED_FORMER_NAMES.get(old, old) for old in R1}
+R1_NAME = {new: old for old, new in CURRENT_NAME.items()}
+RAVEN_R1 = "SoundThinking Raven Gunshot Sensor"
+RAVEN = "Raven Gunshot Sensor (BLE)"
 LOGGER = "sigrift.bridge.storage.signature_library"
 INACTIVE = {t["name"] for t in _THREAT_SEED_DATA if t.get("active") is False}
 COUNTER_SURVEILLANCE = sorted(
@@ -55,7 +61,7 @@ def _differs(name: str) -> set[str]:
     return {
         c
         for c in SEED_FORM_COLUMNS
-        if c != "created_by" and R1[name][c] != TARGETS[name][c]
+        if c != "created_by" and R1[name][c] != TARGETS[CURRENT_NAME[name]][c]
     }
 
 
@@ -67,14 +73,16 @@ def _store(path: Path) -> SignatureLibraryStore:
     return SignatureLibraryStore(DetectionStore(db_path=path)._ctx)
 
 
-def _write_rows(store: SignatureLibraryStore, rows: list[tuple[str, dict]]) -> None:
+def _write_rows(
+    store: SignatureLibraryStore, rows: list[tuple[str, dict]], prefix: str = "old"
+) -> None:
     """INSERT (name, stored form) rows exactly as an older release left them."""
     cols = ["id", "name", *SEED_FORM_COLUMNS, "created_at", "updated_at"]
     with store._ctx.write_transaction() as conn:
         for i, (name, form) in enumerate(rows):
             values = {
                 **form,
-                "id": f"old-{i:03d}",
+                "id": f"{prefix}-{i:03d}",
                 "name": name,
                 "tags": json.dumps(form["tags"]),
                 "created_at": "2026-12-01T00:00:00+00:00",
@@ -134,7 +142,7 @@ def test_upgrade_updates_every_unmodified_row_once(store, caplog):
     with caplog.at_level(logging.INFO, logger=LOGGER):
         counts = store.reconcile_seed_signatures()
     expected_off = sum(
-        1 for n, f in TARGETS.items() if R1[n]["active"] and not f["active"]
+        1 for n, f in TARGETS.items() if R1[R1_NAME[n]]["active"] and not f["active"]
     )
     assert counts == {
         "updated": len(R1),
@@ -151,7 +159,8 @@ def test_upgrade_updates_every_unmodified_row_once(store, caplog):
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == [
         f"Threat signatures: {len(R1)} seed rows updated to seed revision 2 "
         f"({expected_off} deactivated), 0 already current, 0 left unchanged "
-        "because they were edited locally"
+        "because they were edited locally",
+        f"Threat signature {RAVEN_R1!r} is now named {RAVEN!r}",
     ]
 
     # Idempotent: the second start changes nothing.
@@ -311,7 +320,7 @@ def test_a_renamed_seed_comes_back_under_its_name_in_the_current_form(store):
 
 @pytest.mark.parametrize("name", [t["name"] for t in _THREAT_SEED_DATA])
 def test_a_deleted_seed_comes_back_in_the_current_form(store, name):
-    _write_r1(store, skip=(name,))
+    _write_r1(store, skip=(R1_NAME[name],))
     assert store.seed_threat_signatures() == 1
     counts = store.reconcile_seed_signatures()
     assert counts["updated"] == len(R1) - 1
@@ -404,6 +413,82 @@ def test_two_processes_reconciling_at_once_update_each_row_once(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# A seed shipped under a former name
+# ---------------------------------------------------------------------------
+
+
+def test_fresh_install_uses_the_current_name(store):
+    store.seed_threat_signatures()
+    names = {r["name"] for r in _rows(store)}
+    assert RAVEN in names
+    assert RAVEN_R1 not in names
+
+
+def test_upgrade_renames_the_unedited_row_in_place(store):
+    _write_r1(store)
+    [before] = [r for r in _rows(store) if r["name"] == RAVEN_R1]
+    assert store.seed_threat_signatures() == 0
+    store.reconcile_seed_signatures()
+    [after] = [r for r in _rows(store) if r["id"] == before["id"]]
+    assert after["name"] == RAVEN
+    assert _form(after) == TARGETS[RAVEN]
+    assert after["created_at"] == before["created_at"]
+    assert RAVEN_R1 not in {r["name"] for r in _rows(store)}
+    # Later starts neither add nor rename anything.
+    assert store.seed_threat_signatures() == 0
+    assert store.reconcile_seed_signatures()["current"] == len(R1)
+    assert len(_rows(store)) == len(R1)
+
+
+def test_an_edited_row_keeps_its_former_name_and_no_copy_is_added(store, caplog):
+    _write_r1(store)
+    with store._ctx.write_transaction() as conn:
+        conn.execute(
+            "UPDATE reference_signatures SET description = 'Ours' WHERE name = ?",
+            (RAVEN_R1,),
+        )
+    [edited] = [r for r in _rows(store) if r["name"] == RAVEN_R1]
+    for _ in range(2):
+        assert store.seed_threat_signatures() == 0
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            assert store.reconcile_seed_signatures()["kept"] == [RAVEN_R1]
+        assert [r for r in _rows(store) if r["id"] == edited["id"]] == [edited]
+        assert RAVEN not in {r["name"] for r in _rows(store)}
+    assert any(RAVEN_R1 in r.getMessage() for r in caplog.records)
+
+
+def test_a_former_name_row_is_not_renamed_onto_an_existing_name(store):
+    """Both names present (a newer library opened by an older release): no duplicate."""
+    _write_r1(store)
+    store.reconcile_seed_signatures()
+    _write_rows(store, [(RAVEN_R1, R1[RAVEN_R1])], prefix="older")
+    [old] = [r for r in _rows(store) if r["name"] == RAVEN_R1]
+    assert store.seed_threat_signatures() == 0
+    store.reconcile_seed_signatures()
+    assert [r for r in _rows(store) if r["name"] == RAVEN_R1] == [old]
+    assert [r["name"] for r in _rows(store)].count(RAVEN) == 1
+
+
+def test_duplicate_former_name_rows_are_each_renamed(store):
+    _write_rows(store, [(RAVEN_R1, R1[RAVEN_R1]), (RAVEN_R1, R1[RAVEN_R1])])
+    assert store.reconcile_seed_signatures()["updated"] == 2
+    assert [r["name"] for r in _rows(store)] == [RAVEN, RAVEN]
+
+
+def test_an_imported_copy_under_the_former_name_does_not_block_seeding(store):
+    store.add_signature(
+        name=RAVEN_R1,
+        protocol="bluetooth",
+        signal_class="2gfsk",
+        source="seed",
+    )
+    store.seed_threat_signatures()
+    names = [r["name"] for r in _rows(store)]
+    assert names.count(RAVEN) == 1
+    assert names.count(RAVEN_R1) == 1
+
+
+# ---------------------------------------------------------------------------
 # Startup and the API
 # ---------------------------------------------------------------------------
 
@@ -463,7 +548,9 @@ def test_revision_1_is_frozen():
 
 def test_unchanged_seeds_differ_only_by_the_revision_marker():
     for name in UNCHANGED:
-        assert {**R1[name], "created_by": SEED_CREATED_BY} == TARGETS[name], name
+        assert {**R1[name], "created_by": SEED_CREATED_BY} == TARGETS[
+            CURRENT_NAME[name]
+        ], name
 
 
 def test_no_seed_changes_only_its_active_flag():
@@ -473,7 +560,9 @@ def test_no_seed_changes_only_its_active_flag():
 
 
 def test_every_shipped_seed_has_a_revision_1_form():
-    assert set(R1) == set(TARGETS)
+    assert set(CURRENT_NAME.values()) == set(TARGETS)
+    assert set(R1) == {*TARGETS} - {RAVEN} | {RAVEN_R1}
+    assert SEED_FORMER_NAMES == {RAVEN_R1: RAVEN}
     for name, old in R1.items():
         assert set(old) == set(SEED_FORM_COLUMNS), name
         assert old["created_by"] == "", name
