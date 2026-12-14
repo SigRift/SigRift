@@ -131,11 +131,17 @@ def _threat_seed_entries(repo: Path) -> list[ast.expr] | None:
 
 
 def _seed_is_inactive(entry: ast.expr) -> bool:
+    """Whether a seed entry ships inactive, as the seeder stores it.
+
+    The seeder stores ``active`` as 0 for any false value, so a literal
+    False, 0, None or "" is inactive. A value that is not a literal cannot
+    be read here and counts as active.
+    """
     if not isinstance(entry, ast.Dict):
         return False
     for key, value in zip(entry.keys, entry.values):
         if isinstance(key, ast.Constant) and key.value == "active":
-            return isinstance(value, ast.Constant) and value.value is False
+            return isinstance(value, ast.Constant) and not value.value
     return False
 
 
@@ -145,7 +151,7 @@ def count_tscm_threat_signatures(repo: Path) -> int:
 
 
 def count_tscm_threat_signatures_active(repo: Path) -> int:
-    """Seed entries that ship active (no ``"active": False``)."""
+    """Seed entries that ship active (no false ``"active"`` value)."""
     entries = _threat_seed_entries(repo)
     if entries is None:
         return 0

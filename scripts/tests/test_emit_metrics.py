@@ -169,7 +169,12 @@ def test_signature_selection_prefers_largest_existing_candidate(metrics, tmp_pat
 @pytest.mark.parametrize(
     "source,expected",
     [
-        ('_THREAT_SEED_DATA = [{"active": False}, {"active": 0}, {}]', (3, 2)),
+        # Inactive as the seeder stores it: any false value of "active".
+        ('_THREAT_SEED_DATA = [{"active": False}, {"active": 0}, {}]', (3, 1)),
+        (
+            '_THREAT_SEED_DATA = [{"active": None}, {"active": ""}, {"active": 1}]',
+            (3, 1),
+        ),
         ("_THREAT_SEED_DATA = []", (0, 0)),
         ('_THREAT_SEED_DATA = ({"name": "tuple"},)', (0, 0)),
         ('seeds = [{"name": "unnamed list"}]', (0, 0)),
