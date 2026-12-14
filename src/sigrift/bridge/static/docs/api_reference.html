@@ -1470,7 +1470,7 @@ pre code { background: none; padding: 0; }
 
 <div class="endpoint" id="threats-seed">
 <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/api/signatures/threats/seed</span><span class="role-badge role-admin">ADMIN</span></div>
-<div class="endpoint-body"><p>Add any of the 82 curated threat signatures missing from the library, then update the shipped signatures you have not edited to this release's definition (as at every start). Idempotent. Returns <code>{seeded, reconciled: {updated, deactivated, current, kept}}</code>; <code>kept</code> names the edited shipped signatures left as they are.</p></div></div>
+<div class="endpoint-body"><p>Add any of the 82 curated threat signatures missing from the library, then update the shipped signatures you have not edited to this release's definition (as at every start). Idempotent. Returns <code>{seeded, reconciled: {updated, deactivated, current, kept}}</code>; <code>kept</code> names the shipped signatures left as they are: those you edited, and one under a former name whose new name another signature already has.</p></div></div>
 
 <div class="endpoint" id="threats-edit">
 <div class="endpoint-header"><span class="method method-put">PUT</span><span class="endpoint-path">/api/signatures/{id}</span><span class="role-badge role-analyst">ANALYST</span></div>

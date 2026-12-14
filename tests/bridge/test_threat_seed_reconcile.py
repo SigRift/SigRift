@@ -161,7 +161,7 @@ def test_upgrade_updates_every_unmodified_row_once(store, caplog):
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == [
         f"Threat signatures: {len(R1)} seed rows updated to seed revision 2 "
         f"({expected_off} deactivated), 0 already current, 0 left unchanged "
-        "because they were edited locally",
+        "because they were edited locally or their new name is taken",
         f"Threat signature {RAVEN_R1!r} is now named {RAVEN!r}",
     ]
 
@@ -510,7 +510,8 @@ def test_a_former_name_row_is_not_renamed_onto_an_existing_name(store, caplog):
         caplog.clear()
         assert store.seed_threat_signatures() == 0
         with caplog.at_level(logging.INFO, logger=LOGGER):
-            store.reconcile_seed_signatures()
+            # Named in the seed route's reply too.
+            assert store.reconcile_seed_signatures()["kept"] == [RAVEN_R1]
         assert message in [r.getMessage() for r in caplog.records]
         assert [r for r in _rows(store) if r["name"] == RAVEN_R1] == [old]
         assert [r["name"] for r in _rows(store)].count(RAVEN) == 1

@@ -818,7 +818,7 @@ def seed_threats(
     ``seeded`` counts the signatures added; ``reconciled`` reports the
     shipped signatures brought to this release's definition (``updated``,
     ``deactivated``), those already current, and the names of those ``kept``
-    because they were edited.
+    because they were edited or their new name is taken.
     """
     store = _get_signature_store(request)
     count = store.seed_threat_signatures()

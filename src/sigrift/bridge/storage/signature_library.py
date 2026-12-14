@@ -2366,7 +2366,8 @@ class SignatureLibraryStore:
         dict
             ``updated`` and ``deactivated`` (of those updated) counts,
             ``current`` (already at this revision) and ``kept``, the sorted
-            names of seed rows left unchanged because they were edited.
+            names of seed rows left unchanged because they were edited, or
+            because the name this release gives them is taken.
         """
         from sigrift.bridge.threat_seed_history import SEED_HISTORY
 
@@ -2433,6 +2434,7 @@ class SignatureLibraryStore:
                         changed_definition.append(name)
                     continue
                 if new_name != name and new_name in names_before:
+                    kept.append(name)
                     name_taken.append((name, new_name))
                     continue  # renaming would duplicate a row already there
                 new_values = [new_name] + [
@@ -2452,7 +2454,7 @@ class SignatureLibraryStore:
             logger.info(
                 "Threat signatures: %d seed rows updated to seed revision %d "
                 "(%d deactivated), %d already current, %d left unchanged because "
-                "they were edited locally",
+                "they were edited locally or their new name is taken",
                 updated,
                 SEED_REVISION,
                 deactivated,
