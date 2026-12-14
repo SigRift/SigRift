@@ -746,7 +746,14 @@ def seed_threats(
     request: Request,
     _key_id: str = Depends(require_role(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Seed the threat signature library with curated TSCM signatures."""
+    """Add missing shipped threat signatures and update unmodified ones.
+
+    ``seeded`` counts the signatures added; ``reconciled`` reports the
+    shipped signatures brought to this release's definition (``updated``,
+    ``deactivated``), those already current, and the names of those ``kept``
+    because they were edited.
+    """
     store = _get_signature_store(request)
     count = store.seed_threat_signatures()
-    return {"seeded": count}
+    reconciled = store.reconcile_seed_signatures()
+    return {"seeded": count, "reconciled": reconciled}

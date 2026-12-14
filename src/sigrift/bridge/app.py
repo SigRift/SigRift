@@ -1556,6 +1556,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if os.environ.get("BRIDGE_SEED_THREATS", "true").lower() in ("true", "1", "yes"):
         if hasattr(signature_library_store, "seed_threat_signatures"):
             signature_library_store.seed_threat_signatures()
+    # Bring unmodified shipped signatures to this release's definition. Runs
+    # with seeding off too (it never adds rows), and before the RF scorer and
+    # the rf_anomalies backfill below use the library.
+    try:
+        signature_library_store.reconcile_seed_signatures()
+    except Exception:
+        logger.error(
+            "Updating the shipped threat signatures failed; they keep their "
+            "previous definition",
+            exc_info=True,
+        )
 
     # -- Incident store -----------------------------------------------------
     from sigrift.bridge.storage.incidents import IncidentStore
@@ -3348,6 +3359,7 @@ def create_test_app(
     signature_library_store = SignatureLibraryStore(ctx)
     if hasattr(signature_library_store, "seed_threat_signatures"):
         signature_library_store.seed_threat_signatures()
+    signature_library_store.reconcile_seed_signatures()
 
     from sigrift.bridge.storage.incidents import IncidentStore
 

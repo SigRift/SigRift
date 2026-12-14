@@ -1206,6 +1206,127 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
 ]
 
 
+# -- Seed revisions -----------------------------------------------------------
+# Every seed row this release writes (seeded or reconciled) carries
+# SEED_CREATED_BY. No API route can change created_by, so the marker tells a
+# row at this revision apart from an older one; rows written by v0.1.0
+# through v0.2.1 have created_by ''. The stored forms of older revisions are
+# frozen in sigrift.bridge.threat_seed_history.
+
+SEED_REVISION = 2
+SEED_CREATED_BY = f"sigrift-seed-r{SEED_REVISION}"
+
+# Columns of a seed's stored form (all but id, name, the two fingerprint
+# blobs, which a seed row never has, and the timestamps).
+SEED_FORM_COLUMNS: tuple[str, ...] = (
+    "protocol",
+    "signal_class",
+    "description",
+    "center_freq_hz",
+    "bandwidth_hz",
+    "sample_rate_hz",
+    "iq_file_path",
+    "iq_samples",
+    "sigmf_metadata",
+    "threat_category",
+    "threat_level",
+    "freq_min_hz",
+    "freq_max_hz",
+    "burst_duration_ms",
+    "burst_interval_ms",
+    "power_min_dbm",
+    "power_max_dbm",
+    "active",
+    "tags",
+    "source",
+    "verified",
+    "created_by",
+)
+_SEED_REAL_COLUMNS = frozenset(
+    {
+        "center_freq_hz",
+        "bandwidth_hz",
+        "sample_rate_hz",
+        "freq_min_hz",
+        "freq_max_hz",
+        "burst_duration_ms",
+        "burst_interval_ms",
+        "power_min_dbm",
+        "power_max_dbm",
+    }
+)
+
+
+def _real(value: Any) -> float | None:
+    return None if value is None else float(value)
+
+
+def seed_stored_form(entry: dict[str, Any]) -> dict[str, Any]:
+    """The row a seed entry is stored as at :data:`SEED_REVISION`.
+
+    ``center_freq_hz`` stays unstored, as it always was: the range decides.
+    """
+    category = entry.get("threat_category", "")
+    return {
+        "protocol": entry["protocol"],
+        "signal_class": entry["signal_class"],
+        "description": entry.get("description", ""),
+        "center_freq_hz": None,
+        "bandwidth_hz": None,
+        "sample_rate_hz": None,
+        "iq_file_path": None,
+        "iq_samples": None,
+        "sigmf_metadata": None,
+        "threat_category": category,
+        "threat_level": entry.get("threat_level", ""),
+        "freq_min_hz": _real(entry.get("freq_min_hz")),
+        "freq_max_hz": _real(entry.get("freq_max_hz")),
+        "burst_duration_ms": _real(entry.get("burst_duration_ms")),
+        "burst_interval_ms": _real(entry.get("burst_interval_ms")),
+        "power_min_dbm": _real(entry.get("power_min_dbm")),
+        "power_max_dbm": _real(entry.get("power_max_dbm")),
+        "active": 1 if entry.get("active", True) else 0,
+        "tags": ["threat", category, *entry.get("tags", [])],
+        "source": "seed",
+        "verified": 1,
+        "created_by": SEED_CREATED_BY,
+    }
+
+
+def _stored_equals_form(row: Any, form: dict[str, Any]) -> bool:
+    """Whether a stored row holds exactly *form* (NULL-aware, column by column)."""
+    if row["embedding"] is not None or row["features_48dim"] is not None:
+        return False
+    for column in SEED_FORM_COLUMNS:
+        stored, wanted = row[column], form[column]
+        if column == "tags":
+            try:
+                stored = json.loads(stored) if isinstance(stored, str) else None
+            except (json.JSONDecodeError, TypeError):
+                return False
+            if stored != wanted:
+                return False
+        elif stored is None or wanted is None:
+            if stored is not wanted:
+                return False
+        elif column in _SEED_REAL_COLUMNS:
+            try:
+                if float(stored) != float(wanted):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        elif stored != wanted or type(stored) is not type(wanted):
+            return False
+    return True
+
+
+def _format_names(names: list[str], limit: int = 20) -> str:
+    shown = ", ".join(names[:limit])
+    if len(names) > limit:
+        shown += f", … and {len(names) - limit} more"
+    return shown
+
+
 class SignatureLibraryStore:
     """Reference IQ signature library backed by a :class:`SharedContext`.
 
@@ -1317,7 +1438,25 @@ class SignatureLibraryStore:
         """
         if sig_id is None:
             sig_id = str(uuid.uuid4())
+        with self._ctx.write_transaction() as conn:
+            self._insert_signature(
+                conn, sig_id, name, protocol, signal_class, embedding, features, kwargs
+            )
+        logger.debug("Reference signature stored: %s (name=%s)", sig_id, name)
+        return sig_id
 
+    def _insert_signature(
+        self,
+        conn: Any,
+        sig_id: str,
+        name: str,
+        protocol: str,
+        signal_class: str,
+        embedding: list[float] | None,
+        features: list[float] | None,
+        kwargs: dict[str, Any],
+    ) -> None:
+        """INSERT one signature on *conn*, inside the caller's write transaction."""
         emb_blob = self._serialize_vec(embedding) if embedding else None
         feat_blob = self._serialize_vec(features) if features else None
         now = datetime.now(timezone.utc).isoformat()
@@ -1332,58 +1471,55 @@ class SignatureLibraryStore:
         if isinstance(sigmf, dict):
             sigmf = json.dumps(sigmf)
 
-        with self._ctx.write_transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO reference_signatures
-                    (id, name, protocol, signal_class, description,
-                     center_freq_hz, bandwidth_hz, sample_rate_hz,
-                     embedding, features_48dim,
-                     iq_file_path, iq_samples,
-                     sigmf_metadata,
-                     threat_category, threat_level,
-                     freq_min_hz, freq_max_hz,
-                     burst_duration_ms, burst_interval_ms,
-                     power_min_dbm, power_max_dbm, active,
-                     tags, source, verified,
-                     created_by, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    sig_id,
-                    name,
-                    protocol,
-                    signal_class,
-                    kwargs.get("description", ""),
-                    kwargs.get("center_freq_hz"),
-                    kwargs.get("bandwidth_hz"),
-                    kwargs.get("sample_rate_hz"),
-                    emb_blob,
-                    feat_blob,
-                    kwargs.get("iq_file_path"),
-                    kwargs.get("iq_samples"),
-                    sigmf,
-                    kwargs.get("threat_category", ""),
-                    kwargs.get("threat_level", ""),
-                    kwargs.get("freq_min_hz"),
-                    kwargs.get("freq_max_hz"),
-                    kwargs.get("burst_duration_ms"),
-                    kwargs.get("burst_interval_ms"),
-                    kwargs.get("power_min_dbm"),
-                    kwargs.get("power_max_dbm"),
-                    1 if kwargs.get("active", True) else 0,
-                    tags_str,
-                    kwargs.get("source", ""),
-                    1 if kwargs.get("verified") else 0,
-                    kwargs.get("created_by", ""),
-                    now,
-                    now,
-                ),
-            )
-        logger.debug("Reference signature stored: %s (name=%s)", sig_id, name)
-        return sig_id
+        conn.execute(
+            """
+            INSERT INTO reference_signatures
+                (id, name, protocol, signal_class, description,
+                 center_freq_hz, bandwidth_hz, sample_rate_hz,
+                 embedding, features_48dim,
+                 iq_file_path, iq_samples,
+                 sigmf_metadata,
+                 threat_category, threat_level,
+                 freq_min_hz, freq_max_hz,
+                 burst_duration_ms, burst_interval_ms,
+                 power_min_dbm, power_max_dbm, active,
+                 tags, source, verified,
+                 created_by, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sig_id,
+                name,
+                protocol,
+                signal_class,
+                kwargs.get("description", ""),
+                kwargs.get("center_freq_hz"),
+                kwargs.get("bandwidth_hz"),
+                kwargs.get("sample_rate_hz"),
+                emb_blob,
+                feat_blob,
+                kwargs.get("iq_file_path"),
+                kwargs.get("iq_samples"),
+                sigmf,
+                kwargs.get("threat_category", ""),
+                kwargs.get("threat_level", ""),
+                kwargs.get("freq_min_hz"),
+                kwargs.get("freq_max_hz"),
+                kwargs.get("burst_duration_ms"),
+                kwargs.get("burst_interval_ms"),
+                kwargs.get("power_min_dbm"),
+                kwargs.get("power_max_dbm"),
+                1 if kwargs.get("active", True) else 0,
+                tags_str,
+                kwargs.get("source", ""),
+                1 if kwargs.get("verified") else 0,
+                kwargs.get("created_by", ""),
+                now,
+                now,
+            ),
+        )
 
     # -- Read operations ----------------------------------------------------
 
@@ -1971,41 +2107,148 @@ class SignatureLibraryStore:
     # -- Threat signature operations ----------------------------------------
 
     def seed_threat_signatures(self) -> int:
-        """Populate the library with curated TSCM threat signatures.
+        """Add the curated threat signatures whose names are not in the library.
 
-        Idempotent: skips signatures whose name already exists.
+        Each is stored in its :func:`seed_stored_form`. Idempotent: a name
+        already present (whatever its source) is skipped, so a deleted seed
+        comes back and a renamed one comes back under its shipped name.
+        Reads and inserts in one immediate transaction.
 
         Returns
         -------
         int
             Number of new signatures added (0 if already seeded).
         """
-        existing = {s["name"] for s in self.list_signatures(limit=10000)}
         added = 0
-        for threat in _THREAT_SEED_DATA:
-            if threat["name"] in existing:
-                continue
-            self.add_signature(
-                name=threat["name"],
-                protocol=threat["protocol"],
-                signal_class=threat["signal_class"],
-                description=threat.get("description", ""),
-                threat_category=threat.get("threat_category", ""),
-                threat_level=threat.get("threat_level", ""),
-                freq_min_hz=threat.get("freq_min_hz"),
-                freq_max_hz=threat.get("freq_max_hz"),
-                burst_duration_ms=threat.get("burst_duration_ms"),
-                burst_interval_ms=threat.get("burst_interval_ms"),
-                power_min_dbm=threat.get("power_min_dbm"),
-                power_max_dbm=threat.get("power_max_dbm"),
-                source="seed",
-                verified=True,
-                tags=["threat", threat.get("threat_category", "")],
-            )
-            added += 1
+        with self._ctx.write_transaction(immediate=True) as conn:
+            existing = {
+                r[0] for r in conn.execute("SELECT name FROM reference_signatures")
+            }
+            for threat in _THREAT_SEED_DATA:
+                if threat["name"] in existing:
+                    continue
+                form = seed_stored_form(threat)
+                self._insert_signature(
+                    conn,
+                    str(uuid.uuid4()),
+                    threat["name"],
+                    form.pop("protocol"),
+                    form.pop("signal_class"),
+                    None,
+                    None,
+                    form,
+                )
+                existing.add(threat["name"])
+                added += 1
         if added:
             logger.info("Seeded %d threat signatures", added)
         return added
+
+    def reconcile_seed_signatures(self) -> dict[str, Any]:
+        """Bring unmodified shipped signatures to :data:`SEED_REVISION`.
+
+        A ``source='seed'`` row is updated in place only when every stored
+        column equals a frozen earlier revision of its seed (see
+        ``sigrift.bridge.threat_seed_history``): it was never edited. Rows at
+        this revision, edited rows, renamed rows, user-created rows and
+        imported copies are left alone, and nothing is ever deleted or
+        added. Idempotent; runs at every start.
+
+        Returns
+        -------
+        dict
+            ``updated`` and ``deactivated`` (of those updated) counts,
+            ``current`` (already at this revision) and ``kept``, the sorted
+            names of seed rows left unchanged because they were edited.
+        """
+        from sigrift.bridge.threat_seed_history import SEED_HISTORY
+
+        targets = {t["name"]: seed_stored_form(t) for t in _THREAT_SEED_DATA}
+        history = sorted(SEED_HISTORY.items())
+        updated = deactivated = current = 0
+        kept: list[str] = []
+        changed_definition: list[str] = []
+        now = datetime.now(timezone.utc).isoformat()
+        set_sql = ", ".join(f"{c} = ?" for c in SEED_FORM_COLUMNS)
+        cas_sql = " AND ".join(f"{c} IS ?" for c in ("name", *SEED_FORM_COLUMNS))
+        update_sql = (
+            f"UPDATE reference_signatures SET {set_sql}, updated_at = ? "
+            f"WHERE id = ? AND {cas_sql} "
+            "AND embedding IS NULL AND features_48dim IS NULL"
+        )
+        with self._ctx.write_transaction(immediate=True) as conn:
+            rows = conn.execute(
+                "SELECT * FROM reference_signatures WHERE source = 'seed' ORDER BY id"
+            ).fetchall()
+            for row in rows:
+                name = row["name"]
+                target = targets.get(name)
+                if target is None or not row["threat_category"]:
+                    continue  # renamed, not a shipped seed, or an imported copy
+                if row["created_by"] == SEED_CREATED_BY:
+                    current += 1
+                    continue
+                old = next(
+                    (
+                        forms[name]
+                        for _rev, forms in history
+                        if name in forms and _stored_equals_form(row, forms[name])
+                    ),
+                    None,
+                )
+                if old is None:
+                    kept.append(name)
+                    last = next(
+                        (
+                            forms[name]
+                            for _rev, forms in reversed(history)
+                            if name in forms
+                        ),
+                        None,
+                    )
+                    if last is not None and any(
+                        last[c] != target[c]
+                        for c in SEED_FORM_COLUMNS
+                        if c != "created_by"
+                    ):
+                        changed_definition.append(name)
+                    continue
+                new_values = [
+                    json.dumps(target[c]) if c == "tags" else target[c]
+                    for c in SEED_FORM_COLUMNS
+                ]
+                old_values = [row["name"]] + [row[c] for c in SEED_FORM_COLUMNS]
+                cur = conn.execute(
+                    update_sql, (*new_values, now, row["id"], *old_values)
+                )
+                if cur.rowcount == 1:
+                    updated += 1
+                    if old["active"] and not target["active"]:
+                        deactivated += 1
+        kept.sort()
+        if updated or current or kept:
+            logger.info(
+                "Threat signatures: %d seed rows updated to seed revision %d "
+                "(%d deactivated), %d already current, %d left unchanged because "
+                "they were edited locally",
+                updated,
+                SEED_REVISION,
+                deactivated,
+                current,
+                len(kept),
+            )
+        if changed_definition:
+            logger.warning(
+                "Seed signatures edited locally were not updated to the v0.2.2 "
+                "definition: %s. Review them in the Threats tab.",
+                _format_names(sorted(set(changed_definition))),
+            )
+        return {
+            "updated": updated,
+            "deactivated": deactivated,
+            "current": current,
+            "kept": kept,
+        }
 
     def get_threat_signatures(
         self,
