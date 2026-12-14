@@ -3156,8 +3156,24 @@ def _mount_static_and_templates(app: FastAPI) -> None:
 
         @app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
         async def dashboard(request: Request) -> HTMLResponse:
-            """Serve the Bridge dashboard index page."""
-            return _templates.TemplateResponse(request, "index.html")
+            """Serve the Bridge dashboard index page.
+
+            The signal browser's badge counts the taxonomy classes it lists
+            (``/api/signals/classes``) and the classes the shipped model
+            outputs, both read from the taxonomies rather than written into
+            the page.
+            """
+            from sigrift.bridge.class_map import CANONICAL_CLASSES
+            from sigrift.lib.taxonomy_open import OPEN_DEFAULT_CLASSES
+
+            return _templates.TemplateResponse(
+                request,
+                "index.html",
+                {
+                    "taxonomy_class_count": len(CANONICAL_CLASSES),
+                    "model_class_count": len(OPEN_DEFAULT_CLASSES),
+                },
+            )
 
         @app.get("/admin", response_class=HTMLResponse, include_in_schema=False)
         async def admin_page(request: Request) -> HTMLResponse:

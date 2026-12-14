@@ -124,6 +124,22 @@ class TestDashboardAuthGuard:
         assert '<span class="header-logo">RF</span> SigRift' in html
         assert "The Bridge" not in html
 
+    def test_signal_browser_badge_counts_its_classes_and_the_model(
+        self, page_client: TestClient
+    ):
+        """The badge counts what /api/signals/classes lists and what the model outputs."""
+        from sigrift.bridge.class_map import CANONICAL_CLASSES
+        from sigrift.lib.taxonomy_open import OPEN_DEFAULT_CLASSES
+
+        html = page_client.get("/dashboard").text
+        badge = re.search(r'<span class="card-badge" id="signal-class-count-badge"[^>]*>([^<]*)</span>', html)
+        assert badge is not None
+        assert badge.group(1) == (
+            f"{len(CANONICAL_CLASSES)} classes &middot; model outputs {len(OPEN_DEFAULT_CLASSES)}"
+        )
+        assert "40 classes" not in html
+        assert "{{" not in html
+
     def test_startup_page_is_named_sigrift(self, page_client: TestClient):
         html = page_client.get("/static/startup.html").text
         assert "<title>SigRift — Starting Up</title>" in html

@@ -919,7 +919,7 @@
             <section class="card" id="panel-signals">
                 <div class="card-header" data-collapse="signals">
                     <h2 class="card-title" data-help-label="Signal Browser" data-help="Inspect recorded signals and available DSP features. Plots require supporting sample data and may be empty when it was not captured.">Signal Browser</h2>
-                    <span class="card-badge">40 classes</span>
+                    <span class="card-badge" id="signal-class-count-badge" title="The browser lists the {{ taxonomy_class_count }} classes of the signal taxonomy; the shipped classifier outputs {{ model_class_count }} classes.">{{ taxonomy_class_count }} classes &middot; model outputs {{ model_class_count }}</span>
                     <button class="collapse-btn" aria-label="Toggle panel">&#9660;</button>
                 </div>
                 <div class="card-content" id="signals-content">

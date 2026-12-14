@@ -179,7 +179,7 @@ pip install -e .
 <li><strong>SecurityConfig:</strong> <code>rate_limit_per_minute</code> (default: 300), <code>tls_enabled</code>, <code>require_auth</code>, <code>api_key_length</code> (32), <code>max_request_size_mb</code> (10)</li>
 <li><strong>TrainingConfig:</strong> Epochs, batch size, learning rate, early stopping, SNR ranges</li>
 <li><strong>HardwareConfig:</strong> Sample rate, capture settings</li>
-<li><strong>ModelConfig:</strong> Architecture parameters (base_channels, num_classes=40, dropout)</li>
+<li><strong>ModelConfig:</strong> Architecture parameters (base_channels, num_classes, dropout). The shipped classifier outputs the classes listed in <code>sigrift/lib/taxonomy_open.py</code>.</li>
 </ul>
 
 <h2 id="bridge-server">Bridge Server Setup</h2>

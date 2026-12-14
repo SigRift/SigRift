@@ -973,7 +973,7 @@ pre code { background: none; padding: 0; }
 
 <!-- ======== SIGNALS ======== -->
 <h2 id="signals">Signal Browser</h2>
-<p>Prefix: <code>/api/signals</code>. Browse the 40-class signal taxonomy and generate synthetic waveforms.</p>
+<p>Prefix: <code>/api/signals</code>. Browse the canonical signal taxonomy and generate synthetic waveforms. The shipped classifier outputs the smaller class set in <code>sigrift/lib/taxonomy_open.py</code>.</p>
 
 <div class="endpoint" id="sig-classes">
 <div class="endpoint-header">
@@ -981,7 +981,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/signals/classes</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>List all 40 signal classes with hierarchy (name, mod_type, family, super_family). Also: <code>GET /families</code> and <code>GET /super-families</code>.</p></div></div>
+<div class="endpoint-body"><p>List every canonical signal class with hierarchy (name, mod_type, family, super_family). Also: <code>GET /families</code> and <code>GET /super-families</code>.</p></div></div>
 
 <div class="endpoint" id="sig-generate">
 <div class="endpoint-header">
