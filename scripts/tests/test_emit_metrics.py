@@ -70,7 +70,11 @@ def repository(tmp_path):
         (root / f"src/sigrift/{directory}/directory.py").mkdir()
         write(root, f"src/sigrift/{directory}/ignored.pyc", b"compiled")
     write(
-        root, SIGNATURES, 'entries = [\n {"name": "first"},\n {"name" : "second"},\n]\n'
+        root,
+        SIGNATURES,
+        'other = [{"name": "not a seed"}]\n'
+        '_THREAT_SEED_DATA: list = [\n {"name": "first"},\n'
+        ' {"name" : "second", "active": False},\n {"name": "third", "active": True},\n]\n',
     )
     write(
         root,
@@ -89,7 +93,7 @@ def expected_counts():
     return {
         "tests": {"python_bridge": 3, "rust_workspace": 2},
         "code": {"bridge_routers": 2, "bridge_storage": 2, "edge_modules": 3},
-        "signatures": {"tscm_threat_signatures": 2},
+        "signatures": {"tscm_threat_signatures": 3, "tscm_threat_signatures_active": 2},
         "scoring": {
             "python_anomaly_dimensions": 2,
             "python_anomaly_dimensions_opt_in": 1,
@@ -122,7 +126,10 @@ def test_empty_checkout_distinguishes_missing_weight_values_from_zero_counts(
         "bridge_storage": 0,
         "edge_modules": 0,
     }
-    assert result["signatures"] == {"tscm_threat_signatures": 0}
+    assert result["signatures"] == {
+        "tscm_threat_signatures": 0,
+        "tscm_threat_signatures_active": 0,
+    }
     assert result["scoring"] == {
         "python_anomaly_dimensions": None,
         "python_anomaly_dimensions_opt_in": None,
@@ -153,10 +160,32 @@ def test_signature_selection_prefers_largest_existing_candidate(metrics, tmp_pat
     largest = write(
         tmp_path,
         SIGNATURES,
-        '# curated\n"name": "one"\n"name": "two"\n"name": "three"\n',
+        '# curated\n_THREAT_SEED_DATA = [{"name": "one"}, {"name": "two"}, {}]\n',
     )
     assert metrics._find_signature_library(tmp_path) == largest
     assert metrics.count_tscm_threat_signatures(tmp_path) == 3
+
+
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ('_THREAT_SEED_DATA = [{"active": False}, {"active": 0}, {}]', (3, 2)),
+        ("_THREAT_SEED_DATA = []", (0, 0)),
+        ('_THREAT_SEED_DATA = ({"name": "tuple"},)', (0, 0)),
+        ('seeds = [{"name": "unnamed list"}]', (0, 0)),
+        ("_THREAT_SEED_DATA = [", (0, 0)),
+    ],
+)
+def test_threat_seeds_are_counted_from_the_list_literal(
+    metrics, tmp_path, caplog, source, expected
+):
+    write(tmp_path, SIGNATURES, source + "\n")
+    assert (
+        metrics.count_tscm_threat_signatures(tmp_path),
+        metrics.count_tscm_threat_signatures_active(tmp_path),
+    ) == expected
+    if expected == (0, 0) and "[]" not in source:
+        assert "_THREAT_SEED_DATA" in caplog.text or "parse failed" in caplog.text
 
 
 def test_signature_disappearing_between_file_check_and_stat_uses_remaining_candidate(
@@ -257,7 +286,7 @@ def test_rust_constants_take_precedence_then_only_public_float_fields_count(
     assert metrics.count_rust_gateway_dimensions(tmp_path) == expected
 
 
-def test_stdout_cli_has_only_valid_json_and_logs_nine_leaf_counts(
+def test_stdout_cli_has_only_valid_json_and_logs_ten_leaf_counts(
     metrics, repository, capsys, caplog
 ):
     caplog.set_level(logging.INFO, logger="emit_metrics")
@@ -269,7 +298,7 @@ def test_stdout_cli_has_only_valid_json_and_logs_nine_leaf_counts(
     assert output.out.endswith("\n")
     assert result["commit"] == "fixture-sha"
     assert {key: result[key] for key in expected_counts()} == expected_counts()
-    assert "emitted 9 counts to <stdout>" in caplog.text
+    assert "emitted 10 counts to <stdout>" in caplog.text
 
 
 def test_file_cli_creates_parent_directories_and_does_not_mix_stdout(
@@ -286,7 +315,7 @@ def test_file_cli_creates_parent_directories_and_does_not_mix_stdout(
     result = json.loads(payload)
     assert {key: result[key] for key in expected_counts()} == expected_counts()
     assert result["commit"] is None
-    assert f"emitted 9 counts to {destination}" in caplog.text
+    assert f"emitted 10 counts to {destination}" in caplog.text
 
 
 def test_nonexistent_repo_fails_without_creating_output(metrics, tmp_path, caplog):
@@ -345,4 +374,4 @@ def test_real_process_default_root_is_script_location_not_working_directory(
     payload = json.loads(result.stdout)
     assert payload["commit"] is None
     assert {key: payload[key] for key in expected_counts()} == expected_counts()
-    assert "emitted 9 counts to <stdout>" in result.stderr
+    assert "emitted 10 counts to <stdout>" in result.stderr
