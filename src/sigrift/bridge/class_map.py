@@ -212,7 +212,9 @@ NUM_CANONICAL_CLASSES: int = len(CANONICAL_CLASSES)
 # The shipped 16-class "open-default" model (sigrift.lib.taxonomy_open)
 # emits these family-level names, which are not canonical classes here.
 # Its other 10 names already are. Without this table they fell through to
-# "UNKNOWN", which the "Novel Signal Detected" alert rule keys on. They are
+# "UNKNOWN", which the default family-UNKNOWN alert rule keys on
+# ("Unrecognised Class Label"; "Novel Signal Detected" on installs set up
+# before v0.2.2). They are
 # kept out of CANONICAL_CLASSES / CANONICAL_CLASS_TO_FAMILY so the class
 # list and the Rust gateway parity (class_map.rs) are unchanged.
 

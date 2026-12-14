@@ -343,7 +343,8 @@ DEFAULT_CLASSES = [
 
 # The bare names (ask, psk, ..., pocsag) are the open-default model's
 # classes, with the families the bridge's class_map assigns; UNKNOWN would
-# trip the default "Novel Signal Detected" rule. lora-css is spread
+# trip the default family-UNKNOWN alert rule ("Unrecognised Class Label";
+# "Novel Signal Detected" on installs set up before v0.2.2). lora-css is spread
 # spectrum there and in edge_inference.FAMILIES, not analog.
 FAMILIES = {
     "ASK": {"ook", "4ask", "8ask", "16ask", "ask"},

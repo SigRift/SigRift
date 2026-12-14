@@ -3,7 +3,8 @@
 G1: InferenceEngine.classify fed receiver-scaled windows to a model trained
     on unit-power windows.
 G2: the edge family lookups returned UNKNOWN for most open-default classes,
-    which trips the default "Novel Signal Detected" rule.
+    which trips the default family-UNKNOWN alert rule ("Unrecognised
+    Class Label"; "Novel Signal Detected" on installs set up before v0.2.2).
 G3: a missing metadata file silently swapped in an older model's class list.
 G4: the benchmark and stdin frame size were hard-coded to 4096 samples.
 
