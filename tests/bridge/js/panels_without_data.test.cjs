@@ -17,8 +17,8 @@ const NAV = /<nav class="tab-bar" id="dashboard-tabs"[^>]*>([\s\S]*?)<\/nav>/.ex
 
 /* A request's URL without the cache-busting _t the dashboard adds to a GET. */
 const bare = url => url.replace(/[?&]_t=\d+$/, '');
-const leases = protocols => [{ node_id: 'edge-1', host: 'h', status: 'active', scanner_status: Object.fromEntries(protocols.map(protocol =>
-    [protocol, { protocol, state: 'running', active: true, expires_in_seconds: 120, reported_at: new Date().toISOString() }])) }];
+const leases = (protocols, nodeIds = ['edge-1']) => nodeIds.map(node_id => ({ node_id, host: 'h', status: 'active', scanner_status: Object.fromEntries(protocols.map(protocol =>
+    [protocol, { protocol, state: 'running', active: true, expires_in_seconds: 120, reported_at: new Date().toISOString() }])) }));
 function tabBar(f) {
     f.el('dashboard-tabs').innerHTML = NAV;
     f.db._initTabs();
@@ -29,14 +29,14 @@ function tabBar(f) {
 
 const CORR = '/api/detections/correlations/';
 
-test('Cross-Node Correlation stays hidden, asking only for clusters, until two nodes report; then it renders while the SDR tab is open', async () => {
-    let nodes = 1;
+test('Cross-Node Correlation asks nothing while one node is registered, then stays hidden, asking only for clusters, until two nodes report; then it renders while the SDR tab is open', async () => {
+    let registered = ['edge-1'], nodes = 1;
     const cluster = { signal_class: 'lora', freq_hz: 868.1e6, node_count: 2, node_ids: ['edge-1', 'edge-2'], agreement: 1,
         avg_confidence: 0.9, detection_count: 4, duration_sec: 2.5, first_seen: '2026-12-14T10:00:00+00:00' };
     const f = bootDashboard({
         ids: ['nav:dashboard-tabs', 'tab-summary', 'tab-rf', 'panel-correlation'], subtrees: ['panel-correlation'], scripts: ['correlation.js'],
         routes: url => {
-            if (url.startsWith('/api/nodes/?')) return leases(['sdr']);
+            if (url.startsWith('/api/nodes/?')) return leases(['sdr'], registered);
             if (url.startsWith(CORR + 'clusters?')) {
                 return { hours: 4, min_nodes: 2, total_active_nodes: nodes, cluster_count: nodes > 1 ? 1 : 0, clusters: nodes > 1 ? [cluster] : [] };
             }
@@ -58,9 +58,16 @@ test('Cross-Node Correlation stays hidden, asking only for clusters, until two n
     await settle();
     tab('rf').click();  // a second click does not start a second poll
     await settle();
+    await f.tick(60000);
+    assert.deepEqual(asked(), [], 'a single-node install never asks: one node has nothing to correlate');
+    assert.equal(panel.hidden, true);
+
+    // The dashboard's node poll lists a second node; only one has reported.
+    registered = ['edge-1', 'edge-2'];
+    await f.tick(30000);
     assert.deepEqual(asked(), ['clusters']);
     assert.equal(bare(f.requests.find(call => call.url.startsWith(CORR)).url), CORR + 'clusters?hours=4&limit=20');
-    assert.equal(panel.hidden, true, 'one node has nothing to correlate');
+    assert.equal(panel.hidden, true, 'one reporting node has nothing to correlate');
     await f.tick(30000);
     assert.deepEqual(asked(), ['clusters', 'clusters'], 'polled every 30 s, clusters only');
 
@@ -74,6 +81,7 @@ test('Cross-Node Correlation stays hidden, asking only for clusters, until two n
     assert.equal(f.el('corr-cluster-empty').style.display, 'none');
 
     // Once shown it stays, so the range buttons do not vanish mid-use.
+    registered = ['edge-1'];
     nodes = 1;
     await f.tick(30000);
     assert.equal(panel.hidden, false);

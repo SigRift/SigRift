@@ -3,7 +3,8 @@
  * Matrix heatmap, multi-node timeline, and cluster cards
  * for visualizing correlated detections across nodes.
  * The panel stays hidden until two or more nodes have reported detections
- * in the selected range; until then only the clusters endpoint is asked.
+ * in the selected range; until then only the clusters endpoint is asked,
+ * and only once the dashboard's node list has two or more nodes.
  * Security: All dynamic content HTML-escaped via esc().
  */
 "use strict";
@@ -70,7 +71,13 @@ CorrelationView.prototype.refresh = function() {
     var self = this;
     var h = self.rangeHours;
 
-    if (self._shown) self._refreshDetails(h);
+    if (self._shown) {
+        self._refreshDetails(h);
+    } else if (self._registeredNodes() < 2) {
+        // One node has nothing to correlate, so a single-node install asks
+        // nothing until the dashboard's node poll lists a second node.
+        return;
+    }
 
     // The clusters reply says how many nodes reported: with fewer than two
     // there is nothing to correlate, and the panel stays hidden.  Once shown
@@ -86,6 +93,19 @@ CorrelationView.prototype.refresh = function() {
             self._updateKPIs(d);
         })
         .catch(function() {});
+};
+
+/* Distinct nodes in the dashboard's last node list (GET /api/nodes/ or the
+   status WebSocket snapshot). */
+CorrelationView.prototype._registeredNodes = function() {
+    var availability = this.db.scannerAvailability;
+    var nodes = availability && Array.isArray(availability.nodes) ? availability.nodes : [];
+    var ids = Object.create(null);
+    for (var i = 0; i < nodes.length; i++) {
+        var id = nodes[i] && nodes[i].node_id;
+        if (typeof id === "string" && id) ids[id] = true;
+    }
+    return Object.keys(ids).length;
 };
 
 CorrelationView.prototype._show = function() {
