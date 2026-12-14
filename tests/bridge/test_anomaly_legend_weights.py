@@ -5,13 +5,17 @@ weights of ``ScoringWeights::default()`` (weights.rs), and its learning
 damping is in scorer.rs. The legend in templates/index.html is static, so
 this test reads both Rust sources and the template and requires them to
 agree: every dimension in the same order with its weight in whole percent,
-and the damping the "learning" row describes.
+and the damping the "learning" row describes. CI runs this file also for a
+PR that touches only those two Rust files (the ``python`` paths filter in
+``.github/workflows/ci.yml``).
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+from .test_key_role_parity import _ci_path_filters, _paths_filter_matches
 
 _ROOT = Path(__file__).resolve().parents[2]
 _SCORING = _ROOT / "src/gateway/crates/sigrift-gateway-core/src/scoring"
@@ -80,3 +84,19 @@ def test_learning_row_states_the_gateway_damping() -> None:
     percent = round((1 - float(factor.group(1))) * 100)
     assert f"every dimension except novel_class counts {percent}% less" in _legend()
     assert "dampened 50%" not in _legend()
+
+
+def test_ci_runs_this_check_when_only_the_gateway_scorer_changes() -> None:
+    """The Rust job passes against new default weights or damping: only this
+    file notices the legend is stale, so a PR that touches only weights.rs or
+    scorer.rs must still run the Python jobs."""
+    python_paths = _ci_path_filters()["python"]
+    for path in (
+        _SCORING / "weights.rs",
+        _SCORING / "scorer.rs",
+        Path(__file__).resolve(),
+    ):
+        relative = path.relative_to(_ROOT).as_posix()
+        assert any(_paths_filter_matches(relative, p) for p in python_paths), (
+            f"ci.yml: the python paths filter misses {relative}"
+        )
