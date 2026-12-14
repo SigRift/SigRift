@@ -682,6 +682,32 @@ class TestThreatEndpoints:
 class TestSeedDataIntegrity:
     """Verify seed data quality and completeness."""
 
+    def test_descriptions_agree_with_the_seed_fields(self):
+        from sigrift.bridge.class_map import match_family
+        from sigrift.bridge.storage.signature_library import _THREAT_SEED_DATA
+
+        seeds = {s["name"]: s for s in _THREAT_SEED_DATA}
+        bump = seeds["UHF Bump Mic (Induction)"]
+        assert bump["freq_max_hz"] < 300e6  # VHF, whatever the name says
+        assert "is VHF" in bump["description"]
+        p25 = seeds["P25 Digital Voice Bug"]
+        assert match_family(p25["signal_class"]) == "fsk"  # Phase 1 C4FM
+        assert "Phase 1" in p25["description"]
+        assert "Phase II" not in p25["description"]
+        sigfox = seeds["Sigfox Covert Tracker/Exfil"]
+        assert sigfox["burst_interval_ms"] == 10 * 60_000
+        assert "one every 10 minutes" in sigfox["description"]
+
+    def test_every_seed_category_is_a_known_threat_category(self):
+        from sigrift.bridge.storage.signature_library import (
+            _THREAT_SEED_DATA,
+            THREAT_CATEGORIES,
+        )
+
+        assert {s["threat_category"] for s in _THREAT_SEED_DATA} == set(
+            THREAT_CATEGORIES
+        )
+
     def test_all_seeds_have_required_fields(self):
         from sigrift.bridge.storage.signature_library import _THREAT_SEED_DATA
         required = {"name", "protocol", "signal_class", "threat_category", "threat_level"}

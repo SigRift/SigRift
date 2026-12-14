@@ -330,7 +330,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "freq_max_hz": 160e6,
         "power_min_dbm": -70,
         "power_max_dbm": -30,
-        "description": "Low-power AM contact microphone — requires close proximity receiver",
+        "description": "Low-power AM contact microphone that needs a receiver close by. Despite the name, its range, 140-160 MHz, is VHF.",
     },
     {
         "name": "DMR Covert Radio",
@@ -1042,7 +1042,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "freq_max_hz": 870e6,
         "power_min_dbm": -25,
         "power_max_dbm": 10,
-        "description": "P25 Phase II encrypted voice — law enforcement tactical radio used covertly",
+        "description": "P25 Phase 1 digital voice (C4FM, compared as FSK), possibly encrypted: law enforcement tactical radio used covertly",
     },
     {
         "name": "TETRA Covert Transmitter",
@@ -1259,7 +1259,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "burst_interval_ms": 600000,
         "power_min_dbm": -40,
         "power_max_dbm": -15,
-        "description": "Sigfox LPWAN tracker — ultra-narrowband 100 Hz bursts, a few uplinks a day",
+        "description": "Sigfox LPWAN tracker: ultra-narrowband uplink bursts, at most about 140 a day (one every 10 minutes)",
     },
     # =====================================================================
     # IMSI CATCHER VARIANTS (2) — additional bands

@@ -175,7 +175,7 @@ def test_upgrading_v0_2_1_rows_to_this_release(store):
     _write_r1(store)
     counts = store.reconcile_seed_signatures()
     assert (counts["updated"], counts["deactivated"]) == (82, 7)
-    assert (len(CHANGED), len(UNCHANGED)) == (56, 26)
+    assert (len(CHANGED), len(UNCHANGED)) == (58, 24)
     rows = _rows(store)
     assert sum(r["active"] for r in rows) == 75
     assert all(r["created_by"] == SEED_CREATED_BY for r in rows)
