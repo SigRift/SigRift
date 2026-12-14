@@ -1883,7 +1883,7 @@ class SignatureLibraryStore:
         **kwargs
             Fields to update. Supported: name, protocol, signal_class,
             description, center_freq_hz, bandwidth_hz, sample_rate_hz,
-            source, verified, created_by.
+            source, verified, created_by, the threat fields and active.
 
         Returns
         -------
@@ -1915,8 +1915,9 @@ class SignatureLibraryStore:
         if not updates:
             return False
 
-        if "verified" in updates:
-            updates["verified"] = 1 if updates["verified"] else 0
+        for flag in ("verified", "active"):
+            if flag in updates:
+                updates[flag] = 1 if updates[flag] else 0
 
         now = datetime.now(timezone.utc).isoformat()
         set_clauses = ", ".join(f"{k} = ?" for k in updates)
@@ -2022,7 +2023,7 @@ class SignatureLibraryStore:
             Keys: total, by_protocol, by_signal_class, verified_count, and
             for the threat signatures ``get_threat_signatures`` lists (a
             threat category, active): threat_count, by_threat_category and
-            by_threat_level.
+            by_threat_level; threat_inactive_count counts the inactive ones.
         """
         conn = self._ctx.get_conn()
 
@@ -2059,6 +2060,10 @@ class SignatureLibraryStore:
             f"WHERE {threat_where} GROUP BY threat_level"
         ).fetchall()
         by_threat_level = {r["threat_level"]: r["cnt"] for r in level_rows}
+        inactive_row = conn.execute(
+            "SELECT COUNT(*) as cnt FROM reference_signatures "
+            "WHERE threat_category != '' AND active = 0"
+        ).fetchone()
 
         return {
             "total": total,
@@ -2068,6 +2073,7 @@ class SignatureLibraryStore:
             "threat_count": sum(by_threat_category.values()),
             "by_threat_category": by_threat_category,
             "by_threat_level": by_threat_level,
+            "threat_inactive_count": inactive_row["cnt"] if inactive_row else 0,
         }
 
     # -- Export / Import ----------------------------------------------------
@@ -2316,7 +2322,7 @@ class SignatureLibraryStore:
         Returns
         -------
         list[dict]
-            Matching threat signatures.
+            Matching threat signatures, most severe level first, then by name.
         """
         where = ["threat_category != ''"]
         params: list[Any] = []
@@ -2329,7 +2335,11 @@ class SignatureLibraryStore:
         if active_only:
             where.append("active = 1")
 
-        sql = f"SELECT * FROM reference_signatures WHERE {' AND '.join(where)} ORDER BY threat_level, name"
+        sql = (
+            f"SELECT * FROM reference_signatures WHERE {' AND '.join(where)} "
+            "ORDER BY CASE threat_level WHEN 'critical' THEN 0 WHEN 'high' THEN 1 "
+            "WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, name"
+        )
         conn = self._ctx.get_conn()
         conn.row_factory = self._ctx.get_conn().row_factory
         rows = conn.execute(sql, params).fetchall()

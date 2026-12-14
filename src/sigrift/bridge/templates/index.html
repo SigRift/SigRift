@@ -1852,7 +1852,7 @@
                 </div>
                 <div class="stat-card">
                     <div class="stat-value" id="threat-stat-threats">--</div>
-                    <div class="stat-label">Threat Sigs</div>
+                    <div class="stat-label">Active Threat Sigs</div>
                 </div>
                 <div class="stat-card">
                     <div class="stat-value" style="color:var(--accent-red);" id="threat-stat-critical">0</div>
@@ -1872,12 +1872,13 @@
                 </div>
             </div>
             <div style="font-size:0.85em;color:var(--text-secondary);margin-bottom:12px;">
-                <strong>Categories:</strong> <span id="threat-stat-categories">--</span>
+                <strong>Threat signatures:</strong> <span id="threat-stat-split">--</span>
+                &nbsp;&nbsp;<strong>Categories:</strong> <span id="threat-stat-categories">--</span>
             </div>
 
             <section class="card" id="panel-threats">
                 <div class="card-header">
-                    <h2 class="card-title" data-help-label="Threat Signature Library" data-help="Manage patterns used to match observations. Test a signature against known examples and review matches for false positives.">Threat Signature Library</h2>
+                    <h2 class="card-title" data-help-label="Threat Signature Library" data-help="Band and signal-class hints, checked on demand. A match means activity in a band such devices use, not that one is present.">Threat Signature Library</h2>
                     <div style="display:flex;gap:8px;align-items:center;">
                         <button class="btn btn-sm btn-primary" id="threat-create-btn">New Signature</button>
                         <button class="btn btn-sm" id="threat-seed-btn">Seed Defaults</button>
@@ -1993,6 +1994,7 @@
                             <option value="low">Low</option>
                         </select>
                         <input type="text" id="threat-filter-search" class="form-input" placeholder="Search signatures...">
+                        <label style="font-size:0.85em;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="threat-show-inactive"> Show inactive</label>
                     </div>
 
                     <!-- Threat Table -->
@@ -2480,7 +2482,7 @@
     <script src="{{ url_for('static', path='drone.js') }}?v=3"></script>
     <script src="{{ url_for('static', path='iot.js') }}?v=2"></script>
     <script src="{{ url_for('static', path='incidents.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='threats.js') }}?v=5"></script>
+    <script src="{{ url_for('static', path='threats.js') }}?v=6"></script>
     <script src="{{ url_for('static', path='alerts.js') }}?v=40"></script>
     <script src="{{ url_for('static', path='deployment.js') }}?v=33"></script>
     <script src="{{ url_for('static', path='ux_enhancements.js') }}?v=4"></script>

@@ -41,11 +41,11 @@ test('the incident tiles show the escalated count and MTTA the bridge computes',
 /* -- Threats ----------------------------------------------------------- */
 
 const THREAT_TILES = ['threat-stat-total', 'threat-stat-threats', 'threat-stat-critical', 'threat-stat-high', 'threat-stat-medium',
-    'threat-stat-low', 'span:threat-stat-categories'];
+    'threat-stat-low', 'span:threat-stat-categories', 'span:threat-stat-split'];
 
 test('the threat tiles fill from the signature stats, categories as plain text in name order', async () => {
     // storage/signature_library.get_stats: the three threat aggregates count the active threat signatures.
-    const stats = { total: 90, by_protocol: {}, by_signal_class: {}, verified_count: 82, threat_count: 9,
+    const stats = { total: 90, by_protocol: {}, by_signal_class: {}, verified_count: 82, threat_count: 9, threat_inactive_count: 2,
         by_threat_category: { video_tx: 2, covert_mic: 4, 'r&d_<b>': 1, jammer: 0, constructor: 2 },
         by_threat_level: { critical: 1, high: 3, medium: 5 } };
     const f = bootDashboard({
@@ -59,4 +59,5 @@ test('the threat tiles fill from the signature stats, categories as plain text i
     await settle();
     assert.deepEqual(THREAT_TILES.slice(0, 6).map(id => text(f, id)), ['90', '9', '1', '3', '5', '0']);
     assert.equal(text(f, 'threat-stat-categories'), 'constructor: 2, covert mic: 4, r&d <b>: 1, video tx: 2');
+    assert.equal(text(f, 'threat-stat-split'), '9 active · 2 inactive');
 });

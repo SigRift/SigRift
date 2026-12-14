@@ -12,10 +12,9 @@ document.addEventListener('DOMContentLoaded', function() {
         power_zscore: 'Power Z-Score', snr_zscore: 'SNR Z-Score', timing_anomaly: 'Timing Anomaly',
         quiet_frequency: 'Quiet Frequency', iq_quality: 'IQ Quality', spectral_anomaly: 'Spectral Anomaly',
         modulation_anomaly: 'Modulation Anomaly', correlation: 'Correlation',
-        signature_match: 'SIGNATURE MATCH (Threat Detection)',
+        signature_match: 'Signature match (with required evidence)',
         bandwidth_anomaly: 'Bandwidth Anomaly', inter_arrival_anomaly: 'Inter-Arrival Anomaly'
     };
-    var highlight = { signature_match: true };
 
     function doFetch(path, opts) {
         if (window.adminPanel) return window.adminPanel.apiFetch(path, opts);
@@ -54,23 +53,19 @@ document.addEventListener('DOMContentLoaded', function() {
     function renderWeights() {
         container.innerHTML = '';
         var keys = Object.keys(weights).sort(function(a, b) {
-            if (a === 'signature_match') return -1;
-            if (b === 'signature_match') return 1;
             return (weights[b] || 0) - (weights[a] || 0);
         });
         keys.forEach(function(k) {
             var v = weights[k] || 0;
             var label = labels[k] || k;
-            var isHighlight = highlight[k];
             var div = document.createElement('div');
-            div.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;' +
-                (isHighlight ? 'background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);' : 'background:var(--bg-secondary);');
+            div.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px;border-radius:6px;background:var(--bg-secondary);';
             div.innerHTML =
-                '<label style="flex:1;font-size:0.85em;' + (isHighlight ? 'font-weight:700;color:#ef4444;' : '') + '">' +
+                '<label style="flex:1;font-size:0.85em;">' +
                     esc(label) +
                 '</label>' +
                 '<input type="range" min="0" max="0.5" step="0.01" value="' + esc(v) + '" ' +
-                    'data-key="' + esc(k) + '" style="flex:1;accent-color:' + (isHighlight ? '#ef4444' : 'var(--accent-blue)') + ';">' +
+                    'data-key="' + esc(k) + '" style="flex:1;accent-color:var(--accent-blue);">' +
                 '<input type="number" min="0" max="1" step="0.01" value="' + esc(v) + '" ' +
                     'data-key="' + esc(k) + '" style="width:60px;text-align:center;background:var(--bg-primary);color:var(--text-primary);border:1px solid var(--border-color);border-radius:4px;padding:2px 4px;">';
             container.appendChild(div);

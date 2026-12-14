@@ -961,7 +961,8 @@
                         <div class="card-content">
                             <p style="color:var(--text-secondary);font-size:0.85em;margin-bottom:16px;">
                                 Each weight controls how much that dimension contributes to the final anomaly score.
-                                <strong>SIGNATURE_MATCH</strong> must be &gt;0 for threat signature detection to be active.
+                                Signature match is used when stored RF anomalies are re-scored; it adds only when a
+                                signature's required evidence is present. The live gateway score does not use signatures.
                                 Total: <span id="scorer-total" style="font-weight:bold;">--</span>
                             </p>
                             <div id="scorer-weights-container" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"></div>
@@ -1465,7 +1466,7 @@
     <script src="{{ url_for('static', path='training.js') }}?v=30"></script>
     <script src="{{ url_for('static', path='protocol_admin.js') }}?v=2"></script>
     <script src="{{ url_for('static', path='crypto_admin.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='scorer_weights.js') }}?v=2"></script>
+    <script src="{{ url_for('static', path='scorer_weights.js') }}?v=3"></script>
     <script src="{{ url_for('static', path='panel_help.js') }}?v=1"></script>
 </body>
 </html>

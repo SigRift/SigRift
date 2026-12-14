@@ -213,6 +213,9 @@ class UpdateSignatureRequest(BaseModel):
     bandwidth_hz: float | None = Field(None, description="Bandwidth")
     sample_rate_hz: float | None = Field(None, description="Sample rate")
     source: str | None = Field(None, description="Source")
+    active: bool | None = Field(
+        None, description="Enable or disable the signature for matching"
+    )
 
 
 class CreateFromDetectionRequest(BaseModel):
@@ -524,6 +527,16 @@ def update_signature(
             detail=f"Signature {sig_id!r} not found",
         )
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    if (
+        sig.get("source") == "seed"
+        and "name" in updates
+        and updates["name"] != sig.get("name")
+    ):
+        # The next start would re-add the shipped name beside the renamed row.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Seed signatures keep their shipped name",
+        )
     if updates:
         store.update_signature(sig_id, **updates)
     return store.get_signature(sig_id)
@@ -677,13 +690,18 @@ def list_threats(
     request: Request,
     threat_category: str | None = None,
     threat_level: str | None = None,
+    include_inactive: bool = False,
     _key_id: str = Depends(require_role(Role.VIEWER)),
 ) -> list[dict[str, Any]]:
-    """List threat signatures with optional category/level filters."""
+    """List threat signatures, most severe first, with optional filters.
+
+    Inactive signatures are listed only with ``include_inactive=true``.
+    """
     store = _get_signature_store(request)
     return store.get_threat_signatures(
         threat_category=threat_category,
         threat_level=threat_level,
+        active_only=not include_inactive,
     )
 
 

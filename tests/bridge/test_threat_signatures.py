@@ -1072,3 +1072,92 @@ class TestThreatMatchEndpoint:
             "needs_evidence": [],
             "note": "freq_hz is required",
         }
+
+
+class TestThreatsTabApi:
+    """Listing, enabling and renaming as the Threats tab uses them."""
+
+    def _by_name(self, client, name):
+        listed = client.get("/api/signatures/threats/list?include_inactive=true").json()
+        return next(s for s in listed if s["name"] == name)
+
+    def test_inactive_signatures_are_listed_only_when_asked(self, client):
+        active = client.get("/api/signatures/threats/list").json()
+        everything = client.get(
+            "/api/signatures/threats/list?include_inactive=true"
+        ).json()
+        assert (len(active), len(everything)) == (75, 82)
+        assert all(s["active"] == 1 for s in active)
+        assert sorted(s["name"] for s in everything if not s["active"]) == [
+            "Amazon Sidewalk Listening Device",
+            "AntiHunter Fox Tracker",
+            "Bluetooth Audio Interceptor",
+            "DECT Phone Interceptor",
+            "Flock-You Scanner AP",
+            "Mesh-Detect Scanner",
+            "OUI-SPY Detector AP",
+        ]
+
+    def test_list_is_most_severe_first_then_by_name(self, client):
+        listed = client.get("/api/signatures/threats/list").json()
+        rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+        keys = [(rank[s["threat_level"]], s["name"]) for s in listed]
+        assert keys == sorted(keys)
+        assert listed[0]["threat_level"] == "critical"
+        assert listed[-1]["threat_level"] == "low"
+
+    def test_stats_count_the_inactive_signatures(self, client):
+        stats = client.get("/api/signatures/stats").json()
+        assert (stats["threat_count"], stats["threat_inactive_count"]) == (75, 7)
+        sig = self._by_name(client, "GPS L1 Jammer")
+        resp = client.put(f"/api/signatures/{sig['id']}", json={"active": False})
+        assert resp.status_code == 200
+        stats = client.get("/api/signatures/stats").json()
+        assert (stats["threat_count"], stats["threat_inactive_count"]) == (74, 8)
+
+    def test_enable_and_disable(self, client, viewer_client):
+        sig = self._by_name(client, "DECT Phone Interceptor")
+        assert sig["active"] == 0
+        resp = client.put(f"/api/signatures/{sig['id']}", json={"active": True})
+        assert resp.status_code == 200
+        assert resp.json()["active"] == 1
+        resp = client.put(f"/api/signatures/{sig['id']}", json={"active": False})
+        assert resp.json()["active"] == 0
+        resp = viewer_client.put(f"/api/signatures/{sig['id']}", json={"active": True})
+        assert resp.status_code == 403
+
+    def test_edits_made_in_the_tab_survive_the_next_start(self, client, sig_store):
+        dect = self._by_name(client, "DECT Phone Interceptor")
+        jammer = self._by_name(client, "GPS L1 Jammer")
+        resp = client.put(f"/api/signatures/{dect['id']}", json={"active": True})
+        assert resp.status_code == 200
+        resp = client.put(
+            f"/api/signatures/{jammer['id']}/tags", json={"tags": ["threat", "jammer"]}
+        )
+        assert resp.status_code == 200
+        sig_store.reconcile_seed_signatures()
+        assert self._by_name(client, "DECT Phone Interceptor")["active"] == 1
+        assert self._by_name(client, "GPS L1 Jammer")["tags"] == ["threat", "jammer"]
+        assert sig_store.match_by_parameters(1575.42e6, "noise")[0]["name"] == (
+            "GPS L1 Jammer"
+        )
+
+    def test_a_seed_keeps_its_shipped_name(self, client):
+        sig = self._by_name(client, "GPS L1 Jammer")
+        resp = client.put(f"/api/signatures/{sig['id']}", json={"name": "Mine"})
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == "Seed signatures keep their shipped name"
+        assert self._by_name(client, "GPS L1 Jammer")["id"] == sig["id"]
+        # Saving the form with the name unchanged is not a rename.
+        resp = client.put(
+            f"/api/signatures/{sig['id']}",
+            json={"name": "GPS L1 Jammer", "description": "Ours"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["description"] == "Ours"
+
+    def test_user_signatures_can_be_renamed(self, client, sig_store):
+        sig_id = _threat(sig_store, "Ours", 40, 60)
+        resp = client.put(f"/api/signatures/{sig_id}", json={"name": "Renamed"})
+        assert resp.status_code == 200
+        assert resp.json()["name"] == "Renamed"

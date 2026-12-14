@@ -835,7 +835,8 @@ test('threat signatures: frequencies that are not numbers and a match count rend
             if (url.startsWith('/api/signatures/threats/list')) return [sig];
             if (url === '/api/signatures/sig-1') return sig;
             if (url === '/api/signatures/threats/match' && options.method === 'POST') {
-                return { matched: true, count: MARKUP, matches: [{ name: QUOTE, threat_level: 'high', match_score: 0.5 }] };
+                return { matched: true, count: MARKUP, matches: [{ name: QUOTE, threat_category: MARKUP, threat_level: QUOTE, match_kind: 'band_hint', match_score: 0.5 }],
+                    needs_evidence: [{ id: MARKUP, name: MARKUP, requires: [QUOTE] }], note: MARKUP };
             }
             return undefined;
         },
@@ -855,9 +856,16 @@ test('threat signatures: frequencies that are not numbers and a match count rend
     for (const text of ['Freq Min: ' + MARKUP + ' Hz', 'Freq Max: ' + QUOTE + ' Hz', 'Center Freq: &amp; Hz']) {
         assert.ok(detail.textContent.includes(text), text);
     }
+    f.document.getElementById('threat-test-freq-sig-1').value = '433920000';
     f.document.getElementById('threat-test-btn-sig-1').click();
     await settle();
     const result = f.document.getElementById('threat-test-result-sig-1');
     assert.deepEqual(injected(result), []);
-    assert.ok(result.textContent.startsWith(MARKUP + ' match(es) found:' + QUOTE + ' — '), result.textContent);
+    assert.deepEqual(result.querySelectorAll('div').map(div => div.textContent), [
+        MARKUP,
+        MARKUP + ' signatures cover this band and class — band hints, not identifications',
+        QUOTE + ' — ' + MARKUP + ' band hint nominal: ' + QUOTE,
+        // An evidence name without a label is shown with its hyphens as spaces.
+        'Needs evidence this test cannot supply: ' + MARKUP + ' (' + QUOTE.replace(/-/g, ' ') + ')',
+    ]);
 });
