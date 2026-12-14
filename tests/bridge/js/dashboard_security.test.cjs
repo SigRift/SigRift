@@ -611,7 +611,7 @@ test('activity, ingest and frequency panels render node and signal strings as te
     assert.ok(active.textContent.includes('edge-<b>1</b>'));
     const suspicious = f.el('suspicious-freqs-list');
     assert.ok(suspicious.textContent.includes('Single-node sighting (edge-<b>1</b>)'), suspicious.textContent);
-    assert.ok(suspicious.textContent.includes('Military band activity'));
+    assert.ok(suspicious.textContent.includes('Unregistered band (9000 MHz)'));
     for (const panel of [activity, ingest, active, suspicious, f.el('unique-freqs-grid')]) assert.deepEqual(injected(panel), []);
 });
 

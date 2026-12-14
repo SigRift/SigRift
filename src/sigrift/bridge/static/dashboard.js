@@ -775,6 +775,22 @@ BridgeDashboard.prototype._pollIngestStatus = function() {
 
 /* -- Active Frequencies Panel ----------------------------------- */
 
+// Centres in the shipped scanner's scan lists (edge/rf_scan.py) that the
+// band ranges below do not cover. The scanner tunes there on purpose, so
+// these are known allocations, not unregistered bands. Labels name the
+// band, not a protocol: a detection there is not proof of that service.
+var _SCAN_LIST_BANDS = [
+    [0.5, "MF 500 kHz"], [1.0, "MF 1 MHz"], [1.8, "160m Amateur"], [3.5, "80m Amateur"], [3.885, "80m Amateur"],
+    [5.3305, "60m Amateur"], [7.074, "40m Amateur"], [7.2, "40m Amateur"], [10.136, "30m Amateur"],
+    [14.074, "20m Amateur"], [14.3, "20m Amateur"], [18.1, "17m Amateur"], [21.074, "15m Amateur"],
+    [24.915, "12m Amateur"], [27.185, "CB 27 MHz"], [28.4, "10m Amateur"], [50.125, "6m Amateur"],
+    [220.0, "220 MHz (1.25m band)"], [406.0, "406 MHz (distress beacon band)"],
+    [880.0, "GSM 900 uplink"], [935.0, "GSM 900 downlink"], [1030.0, "1030 MHz (SSR interrogation band)"],
+    [1090.0, "1090 MHz (ADS-B band)"], [1381.05, "1381 MHz (GPS L3 band)"], [1545.0, "L-band SATCOM"],
+    [1621.35, "1621 MHz (Iridium band)"], [1688.0, "Weather satellite L-band"], [1700.0, "Weather satellite L-band"],
+    [2200.0, "S-band 2.2 GHz"], [2600.0, "2.6 GHz (LTE band 7)"], [3500.0, "3.5 GHz (CBRS / 5G band)"]
+];
+
 BridgeDashboard.prototype._freqBand = function(mhz) {
     if (mhz >= 87.5 && mhz <= 108) return "FM Broadcast";
     if (mhz >= 118 && mhz <= 137) return "Airband";
@@ -782,20 +798,25 @@ BridgeDashboard.prototype._freqBand = function(mhz) {
     // NOAA Weather sits inside the VHF range, so it is tested first.
     if (mhz >= 162.4 && mhz <= 162.6) return "NOAA Weather";
     if (mhz >= 150 && mhz <= 174) return "VHF";
-    if (mhz >= 225 && mhz <= 400) return "UHF Mil";
+    if (mhz >= 225 && mhz <= 400) return "UHF 225–400 MHz";
     if (mhz >= 420 && mhz <= 450) return "70cm / ISM 433";
     if (mhz >= 460 && mhz <= 470) return "FRS/GMRS";
     if (mhz >= 470 && mhz <= 698) return "UHF TV";
     if (mhz >= 698 && mhz <= 960 && mhz < 862) return "LTE";
     if (mhz >= 862 && mhz <= 870) return "ISM 868";
     if (mhz >= 902 && mhz <= 928) return "ISM 915";
-    if (mhz >= 1164 && mhz <= 1189) return "GPS L5";
-    if (mhz >= 1217 && mhz <= 1237) return "GPS L2";
-    if (mhz >= 1559 && mhz <= 1591) return "GPS L1";
+    if (mhz >= 1164 && mhz <= 1189) return "1176 MHz (GPS L5 band)";
+    if (mhz >= 1217 && mhz <= 1237) return "1227 MHz (GPS L2 band)";
+    if (mhz >= 1559 && mhz <= 1591) return "1575 MHz (GPS L1 band)";
     if (mhz >= 1710 && mhz <= 2170) return "LTE/AWS";
     if (mhz >= 2400 && mhz <= 2500) return "ISM 2.4G / WiFi";
     if (mhz >= 5150 && mhz <= 5850) return "WiFi 5G";
     if (mhz >= 5925 && mhz <= 7125) return "WiFi 6E";
+    // Status rows are floored 100 kHz buckets, so a scan centre arrives as
+    // its own bucket or, after float truncation, the one below it.
+    for (var i = 0; i < _SCAN_LIST_BANDS.length; i++) {
+        if (Math.abs(mhz - _SCAN_LIST_BANDS[i][0]) <= 0.1 + 1e-9) return _SCAN_LIST_BANDS[i][1];
+    }
     return "Other";
 };
 
@@ -954,6 +975,16 @@ BridgeDashboard.prototype._renderSuspiciousFreqs = function(freqList) {
         avgCount /= counts.length;
     }
 
+    // Nodes reporting in this window: with only one, every frequency is a
+    // single-node sighting, which says nothing about any one of them.
+    var reporting = Object.create(null), reportingCount = 0;
+    for (var rn = 0; rn < freqList.length; rn++) {
+        var fNodes = (freqList[rn].nodes || "").split(",");
+        for (var fn = 0; fn < fNodes.length; fn++) {
+            if (fNodes[fn] && !reporting[fNodes[fn]]) { reporting[fNodes[fn]] = true; reportingCount++; }
+        }
+    }
+
     var suspicious = [];
     for (var j = 0; j < freqList.length; j++) {
         var f = freqList[j];
@@ -974,20 +1005,14 @@ BridgeDashboard.prototype._renderSuspiciousFreqs = function(freqList) {
             if (severity !== "high") severity = "med";
         }
 
-        // Single-node sighting (not corroborated)
-        if (nodes.length === 1 && freqList.length > 3) {
+        // Single-node sighting (not corroborated by the other nodes reporting)
+        if (nodes.length === 1 && reportingCount > 1 && freqList.length > 3) {
             reasons.push("Single-node sighting (" + nodes[0] + ")");
         }
 
-        // Unexpected band
+        // Neither a known band nor one of the scanner's own scan centres
         if (band === "Other") {
             reasons.push("Unregistered band (" + f.freq_mhz + " MHz)");
-            if (severity !== "high") severity = "med";
-        }
-
-        // Military band activity
-        if (band === "UHF Mil") {
-            reasons.push("Military band activity");
             if (severity !== "high") severity = "med";
         }
 

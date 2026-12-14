@@ -91,8 +91,8 @@ const COUNT = QUOTE + MARKUP;
 test('counts the API reports as strings render as text in the Summary frequency and node panels', async () => {
     const freqs = [
         { freq_mhz: 433.92, count: COUNT, classes: 'fm', nodes: 'edge-1', avg_power_dbm: -10 },
-        // UHF Mil: listed as suspicious, so its count reaches that panel too.
-        { freq_mhz: 300, count: COUNT, classes: 'mil', nodes: 'a,b', avg_power_dbm: -61 }];
+        // An unregistered band: listed as suspicious, so its count reaches that panel too.
+        { freq_mhz: 9000, count: COUNT, classes: 'x', nodes: 'a,b', avg_power_dbm: -61 }];
     const node = { node_id: 'edge-1', host: 'h', status: 'active', capabilities: {},
         detection_summary: { total_detections: 1, period_seconds: 60, class_counts: { fm: COUNT } } };
     const f = bootDashboard({

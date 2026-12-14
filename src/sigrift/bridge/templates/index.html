@@ -361,7 +361,7 @@
             <!-- Suspicious Frequencies Panel -->
             <section class="card" id="panel-suspicious-freqs">
                 <div class="card-header" data-collapse="suspicious-freqs">
-                    <h2 class="card-title" data-help-label="Suspicious Frequencies" data-help="Highlights frequencies associated with anomaly scores. Review the underlying detections before treating a score as a confirmed threat.">Suspicious Frequencies</h2>
+                    <h2 class="card-title" data-help-label="Suspicious Frequencies" data-help="Flags frequencies in the selected window by simple rules, not anomaly scores: power well above the others, very few detections, a frequency outside the known bands and the scanner's scan list, or one node's sighting when several nodes report. Review the underlying detections before treating any of these as a threat.">Suspicious Frequencies</h2>
                     <span class="card-badge" id="suspicious-freqs-badge">0</span>
                     <button class="collapse-btn" aria-label="Toggle panel">&#9660;</button>
                 </div>
@@ -2455,8 +2455,8 @@
     <script src="{{ url_for('static', path='known_signals.js') }}?v=4"></script>
     <script src="{{ url_for('static', path='alert_analysis.js') }}?v=1"></script>
     <script src="{{ url_for('static', path='setup_checklist.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='dashboard.js') }}?v=1018"></script>
-    <script src="{{ url_for('static', path='detections.js') }}?v=43"></script>
+    <script src="{{ url_for('static', path='dashboard.js') }}?v=1019"></script>
+    <script src="{{ url_for('static', path='detections.js') }}?v=44"></script>
     <script src="{{ url_for('static', path='node_compare.js') }}?v=28"></script>
     <script src="{{ url_for('static', path='spectrum.js') }}?v=30"></script>
     <script src="{{ url_for('static', path='signals.js') }}?v=29"></script>

@@ -2000,7 +2000,7 @@ function _rfBandDescription(freqHz) {
     if (mhz >= 150 && mhz <= 174) return "VHF Business";
     if (mhz >= 137 && mhz <= 174) return "VHF High";
     if (mhz >= 315 && mhz <= 315.1) return "ISM 315 MHz";
-    if (mhz >= 225 && mhz <= 400) return "Military UHF";
+    if (mhz >= 225 && mhz <= 400) return "UHF 225–400 MHz";
     if (mhz >= 400 && mhz <= 410) return "UHF SATCOM";
     if (mhz >= 430 && mhz <= 440) return "ISM 433 MHz";
     if (mhz >= 420 && mhz <= 450) return "70cm Amateur";
@@ -2013,7 +2013,7 @@ function _rfBandDescription(freqHz) {
     if (mhz >= 960 && mhz <= 1215) return "L-Band Aero";
     if (mhz >= 1200 && mhz <= 1300) return "23cm Amateur";
     if (mhz >= 1525 && mhz <= 1559) return "L-Band SATCOM";
-    if (mhz >= 1559 && mhz <= 1610) return "GPS/GNSS L1";
+    if (mhz >= 1559 && mhz <= 1610) return "GNSS L1 band (1559–1610 MHz)";
     if (mhz >= 1710 && mhz <= 2170) return "Cellular AWS/PCS";
     if (mhz >= 2400 && mhz <= 2500) return "ISM 2.4 GHz";
     if (mhz >= 2500 && mhz <= 2700) return "BRS/EBS 2.5 GHz";

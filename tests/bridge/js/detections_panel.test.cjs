@@ -250,9 +250,9 @@ test('every grouping the page offers groups anomalies by the stored value, with 
 test('a group label names the radio band of its frequency', async () => {
     const bands = [[0.01, 'VLF'], [0.1, 'LF'], [1, 'MF'], [27.185, 'CB 27 MHz'], [14, 'HF'], [50, 'VHF Low'], [100, 'FM Broadcast'],
         [121.5, 'Aviation VHF'], [146, '2m Amateur'], [160, 'VHF Business'], [140, 'VHF High'], [200, 'VHF'], [315.05, 'ISM 315 MHz'],
-        [300, 'Military UHF'], [405, 'UHF SATCOM'], [433.92, 'ISM 433 MHz'], [445, '70cm Amateur'], [460, 'UHF Business'],
+        [300, 'UHF 225–400 MHz'], [405, 'UHF SATCOM'], [433.92, 'ISM 433 MHz'], [445, '70cm Amateur'], [460, 'UHF Business'],
         [600, 'UHF TV'], [868, 'ISM 868 MHz'], [915, 'ISM 915 MHz'], [800, 'Cellular 700-900'], [1090.05, 'ADS-B 1090'],
-        [1000, 'L-Band Aero'], [1250, '23cm Amateur'], [1540, 'L-Band SATCOM'], [1575.42, 'GPS/GNSS L1'], [1900, 'Cellular AWS/PCS'],
+        [1000, 'L-Band Aero'], [1250, '23cm Amateur'], [1540, 'L-Band SATCOM'], [1575.42, 'GNSS L1 band (1559–1610 MHz)'], [1900, 'Cellular AWS/PCS'],
         [2437, 'ISM 2.4 GHz'], [2600, 'BRS/EBS 2.5 GHz'], [2300, 'UHF'], [3500, '5G C-Band'], [5500, 'ISM 5 GHz'],
         [6500, 'WiFi 6E / 6 GHz'], [10000, 'SHF'], [40000, 'EHF']];
     const anomalies = bands.map(([mhz], i) => ({ id: i + 1, detection_id: 'd' + i, signal_class: 'c' + i, anomaly_score: 0.5, freq_hz: mhz * 1e6 }));

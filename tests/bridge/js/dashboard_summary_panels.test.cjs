@@ -374,9 +374,10 @@ test('summary stats show a trend arrow and sparkline once three polls have been 
 
 /* -- Frequency panels -------------------------------------------------- */
 
-const BANDS = [[100.1, 'FM Broadcast'], [121.5, 'Airband'], [146.5, '2m Amateur'], [155, 'VHF'], [300, 'UHF Mil'],
+const BANDS = [[100.1, 'FM Broadcast'], [121.5, 'Airband'], [146.5, '2m Amateur'], [155, 'VHF'], [300, 'UHF 225–400 MHz'],
     [433.9, '70cm / ISM 433'], [462.6, 'FRS/GMRS'], [600, 'UHF TV'], [750, 'LTE'], [868.3, 'ISM 868'], [915, 'ISM 915'],
-    [1176.5, 'GPS L5'], [1227.6, 'GPS L2'], [1575.4, 'GPS L1'], [1900, 'LTE/AWS'], [2437, 'ISM 2.4G / WiFi'],
+    [1176.5, '1176 MHz (GPS L5 band)'], [1227.6, '1227 MHz (GPS L2 band)'], [1575.4, '1575 MHz (GPS L1 band)'], [1900, 'LTE/AWS'],
+    [2437, 'ISM 2.4G / WiFi'],
     [5800, 'WiFi 5G'], [6500, 'WiFi 6E'], [9000, 'Other']];
 
 test('each active frequency is labelled with its band', async () => {
@@ -467,7 +468,7 @@ test('a power outlier is a frequency more than 1.5 standard deviations above the
 
 test('high-severity suspicious frequencies are listed first', async () => {
     const steady = [100.1, 100.3, 100.5, 100.7, 100.9, 101.1].map(mhz => ({ freq_mhz: mhz, count: 40, nodes: 'a,b', avg_power_dbm: -60 }));
-    const list = [...steady, { freq_mhz: 300, count: 40, nodes: 'a,b', avg_power_dbm: -60 }, { freq_mhz: 433.9, count: 40, nodes: 'a,b', avg_power_dbm: -5 }];
+    const list = [...steady, { freq_mhz: 9000, count: 40, nodes: 'a,b', avg_power_dbm: -60 }, { freq_mhz: 433.9, count: 40, nodes: 'a,b', avg_power_dbm: -5 }];
     const f = bootDashboard({ ids: ['suspicious-freqs-list'], routes: url => url.startsWith('/api/status') ? { active_frequency_list: list } : undefined });
     await settle();
     assert.deepEqual(f.el('suspicious-freqs-list').querySelectorAll('.suspicious-freq-item').map(item => item.className),
@@ -476,15 +477,68 @@ test('high-severity suspicious frequencies are listed first', async () => {
 
 test('suspicious frequencies are ordered high, then medium, then low, whatever order the server sends', async () => {
     const steady = [100.1, 100.3, 100.5, 100.7, 100.9, 101.1].map(mhz => ({ freq_mhz: mhz, count: 40, nodes: 'a,b', avg_power_dbm: -60 }));
-    const list = [{ freq_mhz: 104.1, count: 40, nodes: 'a', avg_power_dbm: -60 }, { freq_mhz: 300, count: 40, nodes: 'a,b', avg_power_dbm: -60 },
+    const list = [{ freq_mhz: 104.1, count: 40, nodes: 'a', avg_power_dbm: -60 }, { freq_mhz: 9000, count: 40, nodes: 'a,b', avg_power_dbm: -60 },
         ...steady, { freq_mhz: 433.9, count: 40, nodes: 'a,b', avg_power_dbm: -5 }];
     const f = bootDashboard({ ids: ['suspicious-freqs-list'], routes: url => url.startsWith('/api/status') ? { active_frequency_list: list } : undefined });
     await settle();
     assert.deepEqual(f.el('suspicious-freqs-list').querySelectorAll('.suspicious-freq-item').map(item => [item.className,
         item.querySelector('.suspicious-freq-title').textContent]), [
         ['suspicious-freq-item severity-high', '433.9 MHz — 70cm / ISM 433'],
-        ['suspicious-freq-item ', '300 MHz — UHF Mil'],
+        ['suspicious-freq-item ', '9000 MHz — Other'],
         ['suspicious-freq-item severity-low', '104.1 MHz — FM Broadcast']]);
+});
+
+/* Every scan-list centre of the shipped scanner, as /api/status reports it:
+ * rf_scan.py tunes to int(MHz * 1e6) Hz and the status query floors that to
+ * a 100 kHz bucket. */
+const RF_SCAN = fs.readFileSync(path.resolve(__dirname, '../../../src/sigrift/edge/rf_scan.py'), 'utf8');
+const SCAN_CENTRES = ['EXTENDED_HF_FREQUENCIES', 'EXTENDED_UPPER_FREQUENCIES', 'FREQUENCIES', 'HACKRF_EXTRA_FREQUENCIES'].flatMap(name => {
+    const block = new RegExp('^' + name + ' = \\{\\n([\\s\\S]*?)\\n\\}', 'm').exec(RF_SCAN);
+    assert.ok(block, name);
+    return [...block[1].matchAll(/^\s+([0-9.]+): "([^"]*)",/gm)].map(([, mhz, label]) => [Number(mhz), label]);
+});
+const statusBucket = mhz => Number((Math.trunc(Math.trunc(mhz * 1e6) / 1e5) * 0.1).toFixed(1));
+
+test('the scanner\'s own scan-list centres all fall in a named band and none is flagged as unregistered or military', async () => {
+    assert.ok(SCAN_CENTRES.length > 60, 'all four scan lists were read: ' + SCAN_CENTRES.length);
+    const list = SCAN_CENTRES.map(([mhz]) => ({ freq_mhz: statusBucket(mhz), count: 40, classes: 'fm', nodes: 'a,b', avg_power_dbm: -60 }));
+    const f = bootDashboard({ ids: ['tbody:active-freqs-tbody', 'suspicious-freqs-list'],
+        routes: url => url.startsWith('/api/status') ? { active_frequency_list: list } : undefined });
+    await settle();
+    const bands = f.el('active-freqs-tbody').querySelectorAll('tr').map(row => row.querySelectorAll('td')[1].textContent);
+    assert.equal(bands.length, list.length);
+    const unnamed = SCAN_CENTRES.filter((_, i) => bands[i] === 'Other').map(([mhz, label]) => mhz + ' ' + label);
+    assert.deepEqual(unnamed, [], 'scan centres labelled Other');
+    assert.equal(f.el('suspicious-freqs-list').querySelectorAll('.suspicious-freq-item').length, 0,
+        f.el('suspicious-freqs-list').textContent);
+    const bandOf = mhz => bands[SCAN_CENTRES.findIndex(([centre]) => centre === mhz)];
+    assert.deepEqual([315.0, 390.0, 1090.0, 1575.42].map(bandOf),
+        ['UHF 225–400 MHz', 'UHF 225–400 MHz', '1090 MHz (ADS-B band)', '1575 MHz (GPS L1 band)']);
+});
+
+test('a frequency in no known band and on no scan list is still flagged as unregistered', async () => {
+    const steady = [100.1, 100.3, 100.5, 100.7].map(mhz => ({ freq_mhz: mhz, count: 40, nodes: 'a,b', avg_power_dbm: -60 }));
+    const f = bootDashboard({ ids: ['suspicious-freqs-list'], routes: url => url.startsWith('/api/status')
+        ? { active_frequency_list: [...steady, { freq_mhz: 1095.5, count: 40, nodes: 'a,b', avg_power_dbm: -60 }] } : undefined });
+    await settle();
+    assert.deepEqual(f.el('suspicious-freqs-list').querySelectorAll('.suspicious-freq-item').map(item => [
+        item.querySelector('.suspicious-freq-title').textContent,
+        item.querySelectorAll('.suspicious-freq-reason').map(reason => reason.textContent)]),
+    [['1095.5 MHz — Other', ['Unregistered band (1095.5 MHz)']]]);
+});
+
+test('single-node sightings are flagged only when more than one node reports', async () => {
+    const steady = [100.1, 100.3, 100.5, 100.7, 100.9].map(mhz => ({ freq_mhz: mhz, count: 40, nodes: 'a', avg_power_dbm: -60 }));
+    let list = steady;
+    const f = bootDashboard({ ids: ['suspicious-freqs-list', 'span:suspicious-freqs-badge'],
+        routes: url => url.startsWith('/api/status') ? { active_frequency_list: list } : undefined });
+    await settle();
+    const reasons = () => f.el('suspicious-freqs-list').querySelectorAll('.suspicious-freq-reason').map(reason => reason.textContent);
+    assert.deepEqual(reasons(), [], 'one node reporting: nothing to corroborate against');
+    assert.equal(text(f, 'suspicious-freqs-badge'), '0');
+    list = [...steady, { freq_mhz: 104.1, count: 40, nodes: 'b', avg_power_dbm: -60 }];
+    await f.tick(15000);
+    assert.deepEqual(reasons().sort(), [...steady.map(() => 'Single-node sighting (a)'), 'Single-node sighting (b)'].sort());
 });
 
 test('active-frequency links drill down to exactly the clicked frequency or signal class', async () => {
