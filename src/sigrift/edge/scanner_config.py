@@ -70,7 +70,9 @@ def write_config(params: dict) -> Path:
     Writes a new temporary file next to it (``mkstemp``: a random name,
     created with ``O_EXCL``, so a name planted in the directory -- a
     symlink, say, by another user the directory belongs to -- is never
-    followed), makes it world-readable for the scanner units, then
+    followed), makes it world-readable for the scanner units through its
+    open descriptor (``os.fchmod``, never by name: the directory's owner
+    could swap the name for a symlink, and the agent may run as root), then
     ``os.replace``s it, so a half-written file is never visible to a
     concurrent poll. Returns the final path.
 
@@ -79,8 +81,13 @@ def write_config(params: dict) -> Path:
     OSError
         When the file cannot be written.  The message names the directory
         and how to provide it: the default ``/var/lib/sigrift-edge`` exists
-        only once a unit with ``StateDirectory=sigrift-edge`` has started, and
-        the agent (a non-root user) cannot create it under ``/var/lib``.
+        only once a unit with ``StateDirectory=sigrift-edge`` has started or
+        ``edge-install.sh`` has created it.  An agent running as ``pi`` (a
+        hand-made ``mlrf-agent`` unit) cannot create it under ``/var/lib``,
+        nor can the root ``sigrift-edge.service`` of ``edge-install.sh``
+        (no ``User=``): ``ProtectSystem=strict`` leaves ``/var/lib`` read-only
+        to it, except an existing ``/var/lib/sigrift-edge``
+        (``ReadWritePaths=... -/var/lib/sigrift-edge``).
     """
     path = _default_path()
     tmp: str | None = None
@@ -90,9 +97,13 @@ def write_config(params: dict) -> Path:
             prefix=path.name + ".", suffix=".tmp", dir=path.parent
         )
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            # mkstemp makes it 0600; the scanners run as another user.  Set
+            # the mode on the descriptor, not by name: the directory belongs
+            # to pi, who could swap the name for a symlink, and a chmod by
+            # name would then change the link's target (as root under
+            # edge-install.sh's sigrift-edge.service).
+            os.fchmod(fh.fileno(), 0o644)
             fh.write(json.dumps(params))
-        # mkstemp makes it 0600; the scanners run as another user.
-        os.chmod(tmp, 0o644)
         os.replace(tmp, path)
         tmp = None
     except OSError as exc:

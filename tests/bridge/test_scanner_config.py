@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import stat
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -90,11 +93,49 @@ def test_write_config_never_follows_a_planted_temp_name(config_path, tmp_path):
     assert names == sorted([config_path.name, planted.name, victim.name])
 
 
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
+def test_write_config_sets_the_mode_on_the_file_not_through_its_name(
+    config_path, tmp_path, monkeypatch
+):
+    # edge-install.sh's agent runs as root, and the directory belongs to the
+    # scanners' user, who can swap the new temporary name for a symlink while
+    # the agent writes: making the file readable must not reach the target.
+    victim = tmp_path / "victim"
+    victim.write_text("untouched")
+    victim.chmod(0o600)
+    real_mkstemp = tempfile.mkstemp
+    swapped: list[str] = []
+
+    def mkstemp_then_swap(*args, **kwargs):
+        fd, name = real_mkstemp(*args, **kwargs)
+        os.unlink(name)
+        os.symlink(victim, name)
+        swapped.append(name)
+        return fd, name
+
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp_then_swap)
+    scanner_config.write_config({"summarize": True})
+    assert swapped, "write_config no longer goes through tempfile.mkstemp"
+    assert stat.S_IMODE(victim.stat().st_mode) == 0o600
+    assert victim.read_text() == "untouched"
+
+
+def test_write_config_mode_ignores_the_umask(config_path):
+    # The scanners run as another user: the file is 0644 whatever the umask.
+    previous = os.umask(0o077)
+    try:
+        scanner_config.write_config({"summarize": True})
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(config_path.stat().st_mode) == 0o644
+
+
 def test_write_config_missing_dir_error_is_actionable(tmp_path, monkeypatch):
-    # The agent unit runs as pi and cannot create /var/lib/sigrift-edge when
-    # no unit with StateDirectory=sigrift-edge has run: the error must name
-    # the directory and the fix rather than a bare errno.  (A regular file in
-    # place of the directory reproduces the failure even when run as root.)
+    # An agent running as pi (a hand-made mlrf-agent unit) cannot create
+    # /var/lib/sigrift-edge when no unit with StateDirectory=sigrift-edge has
+    # run: the error must name the directory and the fix rather than a bare
+    # errno.  (A regular file in place of the directory reproduces the
+    # failure even when run as root.)
     blocker = tmp_path / "sigrift-edge"
     blocker.write_text("not a directory")
     monkeypatch.setenv("MLRF_SCANNER_CONFIG_PATH", str(blocker / "scanner-config.json"))
