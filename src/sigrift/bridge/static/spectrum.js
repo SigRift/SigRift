@@ -125,9 +125,10 @@ function dbToColorIndex(db, minDb, maxDb) {
    ================================================================ */
 
 /* With no frame for this long on an open socket the badge drops from
- * "Streaming" to "Connected": the rtl_tcp stream stopped, or another
- * connection (a node without rtl_tcp included) replaced it, and the server
- * tells open sockets neither. The streamer sends several frames a second. */
+ * "Streaming" to "Connected": the rtl_tcp stream stopped, or a connection to
+ * a node without rtl_tcp replaced it, and the server tells open sockets
+ * neither. (A connection to another rtl_tcp node keeps frames coming: that
+ * node's.) The streamer sends several frames a second. */
 var SPECTRUM_FRAME_TIMEOUT_MS = 5000;
 
 function SpectrumViewer(dashboard) {

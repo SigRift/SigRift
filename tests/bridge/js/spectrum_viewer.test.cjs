@@ -186,8 +186,8 @@ test('"Streaming" drops to "Connected" when frames stop on an open socket, and r
     assert.equal(f.badge(), 'Streaming');
     f.el('spec-pause').click();
 
-    // The frames stop (rtl_tcp dropped, or another connection replaced the
-    // stream); the socket stays open.
+    // The frames stop (rtl_tcp dropped, or a connection to a node without
+    // rtl_tcp replaced the stream); the socket stays open.
     await f.tick(4999);
     assert.equal(f.badge(), 'Streaming');
     await f.tick(1);
