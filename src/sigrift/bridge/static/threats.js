@@ -618,7 +618,7 @@
                 var rec = d.reconciled || {};
                 var kept = Array.isArray(rec.kept) ? rec.kept.length : 0;
                 alert('Added ' + (d.seeded || 0) + ' threat signatures; updated ' + (rec.updated || 0) +
-                    ' to this release' + (kept ? '; ' + kept + ' edited locally left as they are' : ''));
+                    ' to this release' + (kept ? '; ' + kept + ' left as they are (edited locally, or their new name is taken)' : ''));
                 refreshThreats();
                 refreshStats();
             })

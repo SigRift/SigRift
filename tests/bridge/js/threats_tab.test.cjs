@@ -1,6 +1,6 @@
 /* The Threats tab (threats.js): inactive signatures, requirement badges,
- * enabling and disabling, shipped signatures, and Test Match shown as band
- * hints. Booted in the parsed DOM of untrusted_dom.cjs with replies shaped
+ * enabling and disabling, shipped signatures, Test Match shown as band
+ * hints, and the Seed Defaults reply. Booted in the parsed DOM of untrusted_dom.cjs with replies shaped
  * like the bridge's (/api/signatures/threats/list sends active as 1/0). */
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -186,6 +186,22 @@ test('Test Match needs a frequency, offers the shipped classes and shows band hi
         'Needs evidence this test cannot supply: GPS L1 Jammer (power above baseline)',
     ]);
     assert.doesNotMatch(result.innerHTML, /accent-red/);
+});
+
+test('Seed Defaults does not call every shipped signature it left as it is edited locally', async () => {
+    const reply = { seeded: 2, reconciled: { updated: 5, deactivated: 1, current: 70, kept: ['SoundThinking Raven Gunshot Sensor'] } };
+    const f = bootDashboard({
+        ids: ['tab-threats', 'tbody:threats-tbody', 'threats-empty', 'button:threat-seed-btn'],
+        routes: (url, options) => (url === '/api/signatures/threats/seed' && options.method === 'POST' ? reply : undefined),
+    });
+    f.context.MutationObserver = class { observe() {} };
+    f.load('threats.js');
+    await settle();
+    f.el('threat-seed-btn').click();
+    await settle();
+    assert.equal(f.lastWrite().url, '/api/signatures/threats/seed');
+    assert.deepEqual(f.dialogs.at(-1), ['alert', 'Added 2 threat signatures; updated 5 to this release; '
+        + '1 left as they are (edited locally, or their new name is taken)']);
 });
 
 test('New Signature sends the threat fields as form fields, not as tags', async () => {
