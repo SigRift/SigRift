@@ -124,6 +124,12 @@ function dbToColorIndex(db, minDb, maxDb) {
    SpectrumViewer Class
    ================================================================ */
 
+/* With no frame for this long on an open socket the badge drops from
+ * "Streaming" to "Connected": the rtl_tcp stream stopped, or another
+ * connection (a node without rtl_tcp included) replaced it, and the server
+ * tells open sockets neither. The streamer sends several frames a second. */
+var SPECTRUM_FRAME_TIMEOUT_MS = 5000;
+
 function SpectrumViewer(dashboard) {
     this.dashboard = dashboard;
     this.connected = false;
@@ -137,7 +143,8 @@ function SpectrumViewer(dashboard) {
     this.averaging = 1;
     this._avgBuffer = [];
     this.signals = [];
-    this._live = false;  // true once a spectrum frame has arrived on this socket
+    this._live = false;  // true while spectrum frames arrive on this socket
+    this._frameTimer = null;  // runs out SPECTRUM_FRAME_TIMEOUT_MS after the last frame
     this._frameCount = 0;
     this._fpsTime = 0;
     this._fps = 0;
@@ -385,6 +392,8 @@ SpectrumViewer.prototype._connectWS = function() {
                 self._showNoSpectrum(data.message);
                 return;
             }
+            // A frame shows the stream is live, paused or not.
+            if (data.magnitudes_db) self._frameArrived();
             if (self.paused) return;
             // The known bands in view belong to this frame: set them before
             // it is drawn, so its markers are not the previous frame's.
@@ -393,11 +402,6 @@ SpectrumViewer.prototype._connectWS = function() {
                 self._renderSignalList();
             }
             if (data.magnitudes_db) {
-                if (!self._live) {
-                    self._live = true;
-                    self._showStatus("");
-                    self._updateBadge("Streaming");
-                }
                 // FPS counter
                 self._frameCount++;
                 var now = performance.now();
@@ -488,11 +492,39 @@ SpectrumViewer.prototype._disconnectWS = function() {
         this.ws.close();
         this.ws = null;
     }
+    if (this._frameTimer) {
+        clearTimeout(this._frameTimer);
+        this._frameTimer = null;
+    }
     this._live = false;
     this._showStatus("");
     this.peakData = null;
     this._avgBuffer = [];
+    this._clearFps();
+};
+
+/* A spectrum frame arrived: say "Streaming", and drop back to "Connected"
+ * if the next one is SPECTRUM_FRAME_TIMEOUT_MS late. */
+SpectrumViewer.prototype._frameArrived = function() {
+    var self = this;
+    if (!self._live) {
+        self._live = true;
+        self._showStatus("");
+        self._updateBadge("Streaming");
+    }
+    if (self._frameTimer) clearTimeout(self._frameTimer);
+    self._frameTimer = setTimeout(function() {
+        self._frameTimer = null;
+        if (!self._live) return;
+        self._live = false;
+        self._updateBadge("Connected");
+        self._clearFps();
+    }, SPECTRUM_FRAME_TIMEOUT_MS);
+};
+
+SpectrumViewer.prototype._clearFps = function() {
     this._fps = 0;
+    this._frameCount = 0;
     var fpsEl = document.getElementById("spec-fps");
     if (fpsEl) fpsEl.textContent = "";
 };

@@ -152,3 +152,42 @@ test('Disconnect cancels a pending reconnect', async () => {
     await f.tick(60000);
     assert.equal(viewerSockets(f).length, 1, 'no socket opened after Disconnect');
 });
+
+test('"Streaming" drops to "Connected" when frames stop on an open socket, and returns with the next frame', async () => {
+    const f = await connectedViewer('rtl_tcp');
+    f.db.spectrumViewer.wfCtx = null;
+    f.ws.open();
+    const frame = { type: 'spectrum', magnitudes_db: [-80, -40, -80], fc: 433.92, bw: 2.048, signals: [] };
+    const frames = async seconds => { for (let i = 0; i < seconds; i++) { await f.tick(1000); f.ws.message(frame); } };
+    f.ws.message(frame);
+    await frames(6);
+    assert.deepEqual([f.badge(), f.el('spec-fps').textContent], ['Streaming', '1 fps']);
+
+    // Paused, the plot stands still but frames still arrive: still a stream.
+    f.el('spec-pause').click();
+    await frames(6);
+    assert.equal(f.badge(), 'Streaming');
+    f.el('spec-pause').click();
+
+    // The frames stop (rtl_tcp dropped, or another connection replaced the
+    // stream); the socket stays open.
+    await f.tick(4999);
+    assert.equal(f.badge(), 'Streaming');
+    await f.tick(1);
+    assert.deepEqual([f.badge(), f.el('spec-fps').textContent], ['Connected', '']);
+
+    f.ws.message(frame);
+    assert.equal(f.badge(), 'Streaming');
+
+    // Stopped while paused: frames coming back say so before Resume.
+    f.el('spec-pause').click();
+    await f.tick(5000);
+    assert.equal(f.badge(), 'Connected');
+    f.ws.message(frame);
+    assert.equal(f.badge(), 'Streaming');
+
+    f.el('spec-disconnect').click();
+    await settle();
+    await f.tick(10000);
+    assert.equal(f.badge(), 'Disconnected');
+});
