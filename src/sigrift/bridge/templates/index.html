@@ -697,20 +697,25 @@
                             </div>
                             <div class="anomaly-legend-section">
                                 <strong>Baseline Status</strong>
-                                <div class="anomaly-legend-row"><span class="baseline-badge learning">learning</span> &lt; 100 detections at frequency &mdash; scores dampened 50%</div>
+                                <div class="anomaly-legend-row"><span class="baseline-badge learning">learning</span> &lt; 100 detections in this 100 kHz bin &mdash; every dimension except novel_class counts 25% less</div>
                                 <div class="anomaly-legend-row"><span class="baseline-badge stable">stable</span> &ge; 100 detections &mdash; full scoring active</div>
                                 <div class="anomaly-legend-row"><span class="baseline-badge unknown">unknown</span> No baseline data available</div>
                             </div>
                             <div class="anomaly-legend-section">
-                                <strong>Scoring Dimensions</strong>
-                                <div class="anomaly-legend-dims">
-                                    <span class="dim-tag">novel_class: 30%</span>
-                                    <span class="dim-tag">rare_class: 20%</span>
-                                    <span class="dim-tag">low_confidence: 20%</span>
-                                    <span class="dim-tag">power_zscore: 15%</span>
-                                    <span class="dim-tag">timing_anomaly: 10%</span>
-                                    <span class="dim-tag">quiet_frequency: 5%</span>
+                                <strong>Scoring Dimensions</strong> (live scoring at ingest)
+                                <div class="anomaly-legend-dims" id="anomaly-legend-weights">
+                                    <span class="dim-tag">novel_class: 22%</span>
+                                    <span class="dim-tag">rare_class: 14%</span>
+                                    <span class="dim-tag">low_confidence: 14%</span>
+                                    <span class="dim-tag">power_zscore: 10%</span>
+                                    <span class="dim-tag">snr_zscore: 8%</span>
+                                    <span class="dim-tag">timing_anomaly: 7%</span>
+                                    <span class="dim-tag">quiet_frequency: 4%</span>
+                                    <span class="dim-tag">iq_quality: 8%</span>
+                                    <span class="dim-tag">spectral_anomaly: 7%</span>
+                                    <span class="dim-tag">modulation_anomaly: 6%</span>
                                 </div>
+                                <div class="anomaly-legend-row">iq_quality, spectral_anomaly and modulation_anomaly need IQ samples and score 0 at ingest. A class with no known family adds 0.3. Admin &rarr; Scorer Weights sets the bridge&rsquo;s re-scoring weights, not these.</div>
                             </div>
                         </div>
                     </div>
