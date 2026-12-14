@@ -2833,8 +2833,8 @@ BridgeDashboard.prototype._initShortcutOverlay = function() {
             e.preventDefault();
             return;
         }
-        // Number keys 1-0 switch tabs
-        var tabMap = { "1": "summary", "2": "rf", "3": "wifi", "4": "map", "5": "spectrum-analysis", "6": "bluetooth", "7": "zigbee", "8": "alerts", "9": "training", "0": "deployment" };
+        // Number keys 1-0 switch tabs (the overlay lists the same map)
+        var tabMap = { "1": "summary", "2": "rf", "3": "wifi", "4": "map", "5": "spectrum-analysis", "6": "bluetooth", "7": "zigbee", "8": "alerts", "9": "incidents", "0": "deployment" };
         if (tabMap[e.key] && !e.ctrlKey && !e.metaKey && !e.altKey) {
             s.activateTab(tabMap[e.key]);
             e.preventDefault();
