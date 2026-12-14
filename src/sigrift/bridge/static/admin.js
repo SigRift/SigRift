@@ -2128,11 +2128,16 @@ AdminPanel.prototype._renderConditionRules = function(rules) {
                 + (Array.isArray(cv.value) ? cv.value.join(",") : String(cv.value));
         }
         var condStr = condText ? esc(condText) : "<em>no conditions</em>";
+        // A default rule says what it fires on, or which classes it needs.
+        var desc = typeof r.description === "string" ? r.description : "";
+        var descHtml = desc
+            ? "<div class=\"condition-rule-description\" style=\"font-size:11px;color:var(--text-secondary);margin-top:2px;\">" + esc(desc) + "</div>"
+            : "";
         // PR-14: dual-code severity via window.severityIcon() shape glyph.
         var sevIcon = (typeof window.severityIcon === "function") ? window.severityIcon(sv) : "";
         h += "<tr>"
             + "<td data-label=\"Rule ID\"><code>" + esc(r.rule_id) + "</code></td>"
-            + "<td data-label=\"Name\">" + esc(decodeHtmlEscapedText(r.name)) + "</td>"
+            + "<td data-label=\"Name\">" + esc(decodeHtmlEscapedText(r.name)) + descHtml + "</td>"
             + "<td data-label=\"Severity\"><span class=\"severity-badge " + sv + "\">" + sevIcon + sv + "</span></td>"
             + "<td data-label=\"Conditions\" style=\"max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\" title=\"" + esc(condText || "no conditions") + "\">" + condStr + "</td>"
             + "<td data-label=\"Enabled\">" + (r.enabled ? "Yes" : "No") + "</td>"

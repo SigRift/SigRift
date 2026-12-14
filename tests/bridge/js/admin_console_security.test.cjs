@@ -1029,6 +1029,17 @@ test('condition rules: a value with a double quote cannot add attributes to the 
     assert.equal(page.byId('condition-rows').querySelector('.cond-val').value, value, 'the edit field holds the whole value');
 });
 
+test('condition rules: a description with markup or quotes renders as text under the name', async () => {
+    const description = MARKUP + ' ' + 'x" onmouseover="alert(3)';
+    const page = await adminPage({
+        routes: { 'GET /api/admin/alerts': () => reply(200, []), 'GET /api/alerts/rules/conditions': () => reply(200, [rule('fm', { description })]) },
+    });
+    await page.tab('alerts');
+    const tbody = page.byId('condition-rules-tbody');
+    assertInert(tbody, 'condition rules');
+    assert.equal(cell(tbody, 'Name').querySelector('.condition-rule-description').textContent, description);
+});
+
 /* ------------------------------------------------------------------ */
 /* Database maintenance                                                */
 /* ------------------------------------------------------------------ */

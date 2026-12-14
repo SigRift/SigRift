@@ -1951,12 +1951,15 @@ BridgeDashboard.prototype._renderConditionRules = function(rules) {
         var sev = esc(r.severity || "warning");
         var dis = r.enabled === false ? " cr-disabled" : "";
         var condSummary = s._cbConditionSummary(r.conditions || [], r.logic || "AND");
+        // A default rule says what it fires on, or which classes it needs.
+        var desc = typeof r.description === "string" ? r.description : "";
 
         // PR-14: dual-code severity via window.severityIcon() shape glyph.
         var crSevIcon = (typeof window.severityIcon === "function") ? window.severityIcon(sev) : "";
         h += '<div class="cr-item cr-' + sev + dis + '" data-rule-id="' + esc(r.rule_id) + '">'
            + '<div class="cr-info-col">'
            + '<div class="cr-name">' + esc(decodeHtmlEscapedText(r.name)) + '</div>'
+           + (desc ? '<div class="cr-description" style="color:var(--text-secondary);font-size:11px;margin-top:2px;">' + esc(desc) + '</div>' : '')
            + '<div class="cr-meta">'
            + '<span class="severity-badge ' + sev + '">' + crSevIcon + sev + '</span> '
            + (r.enabled === false ? '<span style="color:var(--text-secondary)">[disabled]</span> ' : '')
