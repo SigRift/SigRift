@@ -118,10 +118,15 @@ class TestSignatureIngestIntegration:
         assert result.signature_match is None
         assert not [r for r in result.reasons if "signature" in r.lower()]
 
-    def test_power_rise_in_a_jammer_band_names_the_jammer(
+    def test_power_rise_in_a_jammer_band_names_every_jammer_type_signature(
         self, seeded_sig_store: SignatureLibraryStore
     ) -> None:
-        """An empty 433.92 MHz channel whose floor rises 20 dB: a jammer, at most high."""
+        """An empty 433.92 MHz channel whose floor rises 20 dB.
+
+        A jammer, a car-key fob nearby or an overloaded receiver all look like
+        this, so the reason states the evidence, names every signature whose
+        band it is in, and reports at most medium.
+        """
         scorer = _stable_scorer(seeded_sig_store, 433.92e6, "noise", -60.0)
         quiet = scorer.score(_detection(433.92e6, "noise", -60.0))
         assert quiet.signature_match is None
@@ -130,10 +135,18 @@ class TestSignatureIngestIntegration:
         assert result.dimensions[AnomalyDimension.SIGNATURE_MATCH.value] > 0.0
         assert result.signature_match["name"] == "VHF/UHF Public Safety Jammer"
         assert result.signature_match["threat_level"] == "critical"
-        assert result.signature_match["reported_level"] == "high"
+        assert result.signature_match["reported_level"] == "medium"
+        assert [s["name"] for s in result.signature_match["signatures"]] == [
+            "VHF/UHF Public Safety Jammer",
+            "Wideband Anomaly (UHF)",
+            "Keyless Entry Jammer",
+        ]
         assert [r for r in result.reasons if "signature" in r.lower()] == [
-            "Threat signature VHF/UHF Public Safety Jammer (jammer, high): "
-            "power 20 dB above this frequency's baseline"
+            "Power 20 dB above this frequency's baseline, consistent with threat "
+            "signatures VHF/UHF Public Safety Jammer (jammer, medium), Wideband "
+            "Anomaly (UHF) (unknown_threat, low), Keyless Entry Jammer (jammer, "
+            "medium); a strong nearby transmitter or receiver overload looks "
+            "the same"
         ]
 
     def test_signature_match_weight_active(

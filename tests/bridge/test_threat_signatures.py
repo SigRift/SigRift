@@ -758,7 +758,7 @@ class TestMatchingRules:
         )
         assert m["match_kind"] == "corroborated"
         assert m["threat_level"] == "critical"
-        assert m["reported_level"] == "high"  # a power rise caps at high
+        assert m["reported_level"] == "medium"  # a power rise caps at medium
         assert m["evidence"] == ["frequency", "class", "power-above-baseline"]
         # The class gate still applies to a gated signature.
         assert (
@@ -921,16 +921,67 @@ class TestScorerEvidence:
             "name": "Gated jammer",
             "threat_category": "jammer",
             "threat_level": "critical",
-            "reported_level": "high",
+            "reported_level": "medium",
             "match_kind": "corroborated",
             "evidence": ["frequency", "class", "power-above-baseline"],
             "match_score": loud.dimensions["signature_match"],
+            "signatures": [
+                {
+                    "name": "Gated jammer",
+                    "threat_category": "jammer",
+                    "reported_level": "medium",
+                }
+            ],
         }
         reasons = [r for r in loud.reasons if "signature" in r.lower()]
         assert reasons == [
-            "Threat signature Gated jammer (jammer, high): "
-            "power 20 dB above this frequency's baseline"
+            "Power 20 dB above this frequency's baseline, consistent with threat "
+            "signature Gated jammer (jammer, medium); a strong nearby transmitter "
+            "or receiver overload looks the same"
         ]
+
+    def test_the_reason_names_every_corroborated_signature(self, bare_store):
+        """A power rise cannot tell overlapping signatures apart: all are named."""
+        for i, (lo, hi) in enumerate([(430, 440), (400, 520), (300, 600)]):
+            _threat(
+                bare_store,
+                f"Jammer {i}",
+                lo,
+                hi,
+                cls="noise",
+                level="critical",
+                category="jammer",
+                tags=("requires:power-above-baseline",),
+            )
+        _threat(bare_store, "Hint only", 430, 440, cls="noise", level="critical")
+        scorer = _stable_scorer(bare_store, 435e6)
+        result = scorer.score(_det(435e6, power=-40.0))
+        assert result.signature_match["name"] == "Jammer 0"
+        # Best score first (nearest the range's middle), as the matcher orders.
+        assert [s["name"] for s in result.signature_match["signatures"]] == [
+            "Jammer 0",
+            "Jammer 2",
+            "Jammer 1",
+        ]
+        [reason] = [r for r in result.reasons if "signature" in r.lower()]
+        assert reason.startswith(
+            "Power 20 dB above this frequency's baseline, consistent with threat "
+            "signatures Jammer 0 (jammer, medium), Jammer 2 (jammer, medium), "
+            "Jammer 1 (jammer, medium); "
+        )
+        assert "Hint only" not in reason
+
+    def test_the_reason_lists_at_most_five_signatures(self):
+        from sigrift.bridge.anomaly.scorer import power_rise_reason
+
+        sigs = [
+            {"name": f"J{i}", "threat_category": "jammer", "reported_level": "medium"}
+            for i in range(7)
+        ]
+        reason = power_rise_reason({**sigs[0], "signatures": sigs}, 12.4)
+        assert reason.startswith("Power 12 dB above this frequency's baseline, ")
+        assert "J4 (jammer, medium) and 2 more; " in reason
+        assert "J5" not in reason
 
     def test_power_rise_needs_a_stable_baseline_and_6_db(self, bare_store):
         _threat(
@@ -1023,9 +1074,13 @@ class TestBridgeIngestSignatureMatch:
         self._post(client, -40.0)
         [row] = self._rows(app)
         assert row["dimensions"]["signature_match"] > 0.0
+        # The seeded jammer-type signatures share the band and are named too.
         assert [r for r in row["reasons"] if "signature" in r.lower()] == [
-            "Threat signature Gated jammer (jammer, high): "
-            "power 20 dB above this frequency's baseline"
+            "Power 20 dB above this frequency's baseline, consistent with threat "
+            "signatures Gated jammer (jammer, medium), VHF/UHF Public Safety "
+            "Jammer (jammer, medium), Wideband Anomaly (UHF) (unknown_threat, "
+            "low), Keyless Entry Jammer (jammer, medium); a strong nearby "
+            "transmitter or receiver overload looks the same"
         ]
 
 

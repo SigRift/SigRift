@@ -44,8 +44,9 @@ REQUIRES_TAG_PREFIX = "requires:"
 
 EVIDENCE_LEVEL_CAP: dict[str, str | None] = {
     # A power rise over the frequency's learned baseline: interference, not
-    # an identification, so at most "high".
-    "power-above-baseline": "high",
+    # an identification. A microwave oven, a strong nearby transmitter or
+    # an overloaded receiver gives the same evidence, so at most "medium".
+    "power-above-baseline": "medium",
     # Decoded Wi-Fi / BLE / 802.15.4 / drone-link identifiers. Nothing
     # supplies it yet, so signatures that require it do not match.
     "frame-evidence": None,
@@ -509,7 +510,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 900e6,
         "freq_min_hz": 850e6,
         "freq_max_hz": 960e6,
-        "description": "Cellular 850/900 MHz band jammer — blocks voice and data",
+        "description": "Cellular 850/900 MHz band jammer — blocks voice and data. The range, 850-960 MHz, also spans the 868 MHz SRD and 902-928 MHz ISM bands.",
     },
     {
         "name": "VHF/UHF Public Safety Jammer",
@@ -521,7 +522,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 460e6,
         "freq_min_hz": 400e6,
         "freq_max_hz": 520e6,
-        "description": "VHF/UHF jammer targeting public safety and first responder bands",
+        "description": "Jammer aimed at public safety and first responder radio. The range, 400-520 MHz, is UHF only and also spans the 433 MHz ISM band and FRS/GMRS.",
     },
     {
         "name": "DECT Jammer",
@@ -545,7 +546,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 2442e6,
         "freq_min_hz": 2400e6,
         "freq_max_hz": 5875e6,
-        "description": "Wideband counter-drone jammer — covers 2.4 + 5.8 GHz control bands",
+        "description": "Counter-drone jammer aimed at the 2.4 and 5.8 GHz control bands. The range is one span, 2400-5875 MHz, so it also covers the cellular and 5 GHz Wi-Fi bands between them.",
     },
     # =====================================================================
     # REMOTE CONTROL / EXPLOITATION (5)
@@ -1087,7 +1088,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 433e6,
         "freq_min_hz": 310e6,
         "freq_max_hz": 440e6,
-        "description": "Jamming car key lock/unlock to enable theft via unprotected vehicle",
+        "description": "Jamming car key lock/unlock to enable theft via unprotected vehicle. The range, 310-440 MHz, spans both key-fob bands (315 and 433.92 MHz) and everything between them.",
     },
     # =====================================================================
     # GPS JAMMER VARIANTS (2) — L2/L5 bands
@@ -1102,7 +1103,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 1227.6e6,
         "freq_min_hz": 1217e6,
         "freq_max_hz": 1238e6,
-        "description": "GPS L2 band jammer — disrupts precision military/survey GPS",
+        "description": "GPS L2 band jammer — disrupts precision military/survey GPS. L-band air-surveillance radars share this band.",
     },
     {
         "name": "GPS L5 Jammer",
@@ -1114,7 +1115,7 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "center_freq_hz": 1176.45e6,
         "freq_min_hz": 1166e6,
         "freq_max_hz": 1187e6,
-        "description": "GPS L5 band jammer — disrupts safety-of-life navigation signals",
+        "description": "GPS L5 band jammer — disrupts safety-of-life navigation signals. Aeronautical DME/TACAN shares this band.",
     },
     # =====================================================================
     # IOT / SMART DEVICE SURVEILLANCE (3)

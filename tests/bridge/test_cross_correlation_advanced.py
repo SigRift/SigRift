@@ -371,7 +371,7 @@ class TestSignatureMatching:
             evidence={"power-above-baseline"},
         )
         assert [(m["name"], m["match_kind"], m["reported_level"]) for m in matches] == [
-            ("GPS L1 Jammer", "corroborated", "high")
+            ("GPS L1 Jammer", "corroborated", "medium")
         ]
         assert matches[0]["match_score"] > 0.3
 
@@ -470,8 +470,8 @@ class TestScorerSignatureIntegration:
         result = scorer.score(det)
         assert result.dimensions["signature_match"] > 0.0
         assert result.signature_match["name"] == "GPS L1 Jammer"
-        assert result.signature_match["reported_level"] == "high"
-        assert "threat signature gps l1 jammer (jammer, high)" in (
+        assert result.signature_match["reported_level"] == "medium"
+        assert "consistent with threat signature gps l1 jammer (jammer, medium);" in (
             " ".join(result.reasons).lower()
         )
 

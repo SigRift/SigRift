@@ -135,7 +135,9 @@ class AnomalyResult(BaseModel):
     baseline_status: str = "stable"
     # The corroborated threat-signature match behind the signature_match
     # dimension (name, threat_category, threat_level, reported_level,
-    # match_kind, evidence, match_score), or None.
+    # match_kind, evidence, match_score), or None. ``signatures`` lists
+    # every signature the same evidence corroborates (name, threat_category,
+    # reported_level), best first: the evidence does not tell them apart.
     signature_match: dict[str, Any] | None = None
 
 
@@ -145,6 +147,31 @@ class AnomalyResult(BaseModel):
 POWER_RISE_MIN_Z = 3.0
 POWER_RISE_MIN_DB = 6.0
 POWER_RISE_EVIDENCE = "power-above-baseline"
+
+# A power-rise reason names at most this many signatures.
+_REASON_MAX_SIGNATURES = 5
+
+
+def power_rise_reason(signature_match: dict[str, Any], rise_db: float) -> str:
+    """The anomaly reason for a power rise that corroborates threat signatures.
+
+    It states the evidence and every signature whose band it falls in, and
+    says what else looks the same: a power rise does not identify a device.
+    """
+    sigs = signature_match.get("signatures") or [signature_match]
+    shown = ", ".join(
+        f"{s.get('name', '')} ({s.get('threat_category', '')}, "
+        f"{s.get('reported_level')})"
+        for s in sigs[:_REASON_MAX_SIGNATURES]
+    )
+    if len(sigs) > _REASON_MAX_SIGNATURES:
+        shown += f" and {len(sigs) - _REASON_MAX_SIGNATURES} more"
+    noun = "threat signature" if len(sigs) == 1 else "threat signatures"
+    return (
+        f"Power {rise_db:.0f} dB above this frequency's baseline, consistent "
+        f"with {noun} {shown}; a strong nearby transmitter or receiver "
+        "overload looks the same"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -387,12 +414,8 @@ class AnomalyScorer:
         evidence = {POWER_RISE_EVIDENCE} if power_rise is not None else set()
         sig_score, sig_match = self._signature_match_score(detection, evidence)
         dimensions[AnomalyDimension.SIGNATURE_MATCH.value] = sig_score
-        if sig_match is not None:
-            reasons.append(
-                f"Threat signature {sig_match['name']} "
-                f"({sig_match['threat_category']}, {sig_match['reported_level']}): "
-                f"power {power_rise:.0f} dB above this frequency's baseline"
-            )
+        if sig_match is not None and power_rise is not None:
+            reasons.append(power_rise_reason(sig_match, power_rise))
 
         # Composite score — with weight re-normalization for missing IQ
         # and selective dampening during learning phase.
@@ -950,8 +973,9 @@ class AnomalyScorer:
         """Score *detection* against the threat signatures, given *evidence*.
 
         Only a ``corroborated`` match counts: one whose required evidence
-        is in *evidence*. Returns its ``match_score`` and a summary of it,
-        or ``(0.0, None)``. Without evidence the store is not consulted.
+        is in *evidence*. Returns the best one's ``match_score`` and a
+        summary of it that also lists every corroborated signature, or
+        ``(0.0, None)``. Without evidence the store is not consulted.
         """
         sig_store = getattr(self, "_sig_store", None)
         if sig_store is None or not evidence:
@@ -966,10 +990,9 @@ class AnomalyScorer:
             if getattr(self, "_sig_match_failing", False):
                 self._sig_match_failing = False
                 logger.info("Threat-signature matching works again")
-            best = next(
-                (m for m in matches if m.get("match_kind") == "corroborated"), None
-            )
-            if best is not None:
+            corroborated = [m for m in matches if m.get("match_kind") == "corroborated"]
+            if corroborated:
+                best = corroborated[0]
                 score = max(0.0, min(1.0, float(best.get("match_score") or 0.0)))
                 return score, {
                     "name": best.get("name", ""),
@@ -979,6 +1002,14 @@ class AnomalyScorer:
                     "match_kind": "corroborated",
                     "evidence": list(best.get("evidence") or []),
                     "match_score": score,
+                    "signatures": [
+                        {
+                            "name": m.get("name", ""),
+                            "threat_category": m.get("threat_category", ""),
+                            "reported_level": m.get("reported_level"),
+                        }
+                        for m in corroborated
+                    ],
                 }
         except Exception:
             # Scoring goes on without this dimension, but a lasting failure

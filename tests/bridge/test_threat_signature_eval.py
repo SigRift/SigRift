@@ -4,8 +4,10 @@ A fixed corpus of legitimate emitters and empty channels, as the shipped
 scanner reports them (one of the 16 classifier classes, the tuned frequency),
 run through the seeded library. Without evidence, nothing may be reported
 above ``low``; the signatures that need evidence are only listed. With
-power-rise evidence a jammer is reported, at most ``high``. Every active
-signature still matches its own ideal signal.
+power-rise evidence the jammer-type signatures are reported, at most
+``medium``: ordinary sources raise a frequency's power too, and those cases
+are written down below. Every active signature still matches its own ideal
+signal.
 """
 
 from __future__ import annotations
@@ -169,23 +171,123 @@ def _reported(library, mhz, cls, evidence):
     ]
 
 
-def test_a_power_rise_corroborates_the_jammers_at_high(library):
-    l1 = [("GPS L1 Jammer", "corroborated", "high")]
+def test_a_power_rise_corroborates_the_jammers_at_medium(library):
+    l1 = [("GPS L1 Jammer", "corroborated", "medium")]
     assert _reported(library, 1575.42, "noise", {POWER}) == l1
     # The GPS jammer's class is not checked: no shipped class covers it.
     assert _reported(library, 1575.42, "tone", {POWER}) == l1
     assert _reported(library, 2437.0, "noise", {POWER}) == [
-        ("2.4 GHz Wideband Jammer", "corroborated", "high"),
-        ("Drone Counter-UAS Jammer", "corroborated", "high"),
+        ("2.4 GHz Wideband Jammer", "corroborated", "medium"),
+        ("Drone Counter-UAS Jammer", "corroborated", "medium"),
     ]
     assert _reported(library, 462.5625, "fm", {POWER}) == []
 
 
-def test_no_match_is_critical_without_frame_evidence(library):
+# Ordinary sources whose power rises over a quiet baseline, as the scanner
+# reports them: (label, class, MHz, the signatures the rise corroborates).
+# A power rise cannot tell these from a jammer. They are known false
+# positives: reported at most "medium", and the scorer's reason names every
+# signature listed here and says a strong nearby transmitter or receiver
+# overload looks the same.
+BENIGN_POWER_RISES: list[tuple[str, str, float, list[str]]] = [
+    (
+        "Microwave oven switched on",
+        "noise",
+        2450.0,
+        ["2.4 GHz Wideband Jammer", "Drone Counter-UAS Jammer"],
+    ),
+    (
+        "Receiver overloaded by a nearby transmitter",
+        "noise",
+        433.92,
+        [
+            "VHF/UHF Public Safety Jammer",
+            "Wideband Anomaly (UHF)",
+            "Keyless Entry Jammer",
+        ],
+    ),
+    (
+        "406 MHz distress beacon test",
+        "noise",
+        406.0,
+        [
+            "Keyless Entry Jammer",
+            "VHF/UHF Public Safety Jammer",
+            "Wideband Anomaly (UHF)",
+        ],
+    ),
+    ("Smart-meter burst read as noise", "noise", 915.0, ["Cellular Band Jammer"]),
+    ("868 MHz SRD burst read as noise", "noise", 868.3, ["Cellular Band Jammer"]),
+    ("DME pulses in the GPS L5 band", "psk", 1176.45, ["GPS L5 Jammer"]),
+    ("L-band radar in the GPS L2 band", "noise", 1227.6, ["GPS L2 Jammer"]),
+    ("DECT 6.0 base read as noise", "noise", 1930.0, ["DECT Jammer"]),
+    ("LTE band 7 burst read as noise", "noise", 2600.0, ["Drone Counter-UAS Jammer"]),
+    ("5G NR n78 burst read as noise", "noise", 3500.0, ["Drone Counter-UAS Jammer"]),
+    ("5 GHz Wi-Fi burst read as noise", "noise", 5745.0, ["Drone Counter-UAS Jammer"]),
+    # The class gate holds: a voice radio keying up is not noise.
+    ("FRS walkie-talkie keys up", "fm", 462.5625, []),
+]
+
+
+@pytest.mark.parametrize(
+    "label,cls,mhz,names",
+    BENIGN_POWER_RISES,
+    ids=[f"{b[0]} {b[2]:g} MHz" for b in BENIGN_POWER_RISES],
+)
+def test_benign_power_rises_are_reported_at_most_medium(
+    library, label, cls, mhz, names
+):
+    matches = library.match_by_parameters(mhz * 1e6, cls, evidence={POWER})
+    assert [m["name"] for m in matches] == names
+    assert {m["match_kind"] for m in matches} <= {"corroborated"}
+    assert {m["reported_level"] for m in matches} <= {"low", "medium"}
+
+
+def test_a_benign_power_rise_is_explained_not_identified(library):
+    """The re-score reason for a microwave oven at 2450 MHz, 12 dB over a quiet floor."""
+    import random
+
+    from sigrift.bridge.anomaly.baseline import BaselineManager
+    from sigrift.bridge.anomaly.scorer import AnomalyScorer
+
+    rng = random.Random(7)
+    manager = BaselineManager()
+    for i in range(320):
+        manager.update(
+            2450e6,
+            "noise",
+            0.9,
+            -40.0 + rng.gauss(0, 1.5),
+            i % 24,
+            snr_db=10 + rng.gauss(0, 1.0),
+            timestamp_epoch=1_767_225_600.0 + i * 60,
+        )
+    scorer = AnomalyScorer(manager)
+    scorer._sig_store = library
+    result = scorer.score(
+        {
+            "signal_class": "noise",
+            "confidence": 0.9,
+            "freq_hz": 2450e6,
+            "power_dbm": -28.0,
+            "snr_db": 20.0,
+            "timestamp": "2026-12-01T12:30:00+00:00",
+        }
+    )
+    assert result.signature_match["reported_level"] == "medium"
+    assert [r for r in result.reasons if "signature" in r] == [
+        "Power 12 dB above this frequency's baseline, consistent with threat "
+        "signatures 2.4 GHz Wideband Jammer (jammer, medium), Drone Counter-UAS "
+        "Jammer (jammer, medium); a strong nearby transmitter or receiver "
+        "overload looks the same"
+    ]
+
+
+def test_nothing_is_reported_above_medium_without_frame_evidence(library):
     for evidence in (set(), {POWER}):
         for _label, cls, mhz, _hints, _gated in CORPUS:
             for m in library.match_by_parameters(mhz * 1e6, cls, evidence=evidence):
-                assert m["reported_level"] != "critical", (mhz, cls, m["name"])
+                assert m["reported_level"] in {"low", "medium"}, (mhz, cls, m["name"])
 
 
 # ---------------------------------------------------------------------------
