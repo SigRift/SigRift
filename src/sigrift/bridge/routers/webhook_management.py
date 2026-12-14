@@ -309,10 +309,13 @@ async def update_webhook(
         details={"changes": changes} if changes else None,
     )
 
+    # Like the list, never return the signing secret after creation.
     return {
         "status": "updated",
         "webhook": {
-            key: value for key, value in result.items() if key != "delivery_revision"
+            key: value
+            for key, value in result.items()
+            if key not in {"signing_secret", "delivery_revision"}
         },
     }
 

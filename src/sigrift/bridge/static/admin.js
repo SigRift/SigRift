@@ -2817,8 +2817,8 @@ AdminPanel.prototype._saveWebhook = function() {
             if (form) form.style.display = "none";
             s._loadNotifications();
             notify("Webhook created", "success");
-            // The create response is the only one that carries the signing
-            // secret: the list never returns it.
+            // Of the webhook routes only create returns the signing secret:
+            // the list and updates leave it out.
             if (d && d.signing_secret) {
                 var wh = d.webhook || {};
                 s._showRawKeyReveal({

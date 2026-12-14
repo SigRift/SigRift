@@ -687,3 +687,36 @@ class TestWebhookHMACSigning:
         data = resp.json()
         for wh in data["webhooks"]:
             assert "signing_secret" not in wh
+
+    def test_update_webhook_hides_signing_secret(self, client):
+        """PUT /api/admin/webhooks/{id} never returns signing_secret."""
+        with patch(
+            "sigrift.bridge.routers.webhook_management.socket.getaddrinfo"
+        ) as mock_gai:
+            mock_gai.return_value = [(2, 1, 6, "", ("93.184.216.34", 0))]
+            created = client.post(
+                "/api/admin/webhooks",
+                json={"url": "https://example.com/hook", "name": "Kept Secret"},
+            ).json()
+            secret = created["signing_secret"]
+            ident = created["webhook"]["id"]
+            updates = [
+                {"enabled": False},
+                {"name": "Renamed"},
+                {"url": "https://example.com/other", "severity_filter": ["info"]},
+            ]
+            responses = [
+                client.put(f"/api/admin/webhooks/{ident}", json=update)
+                for update in updates
+            ]
+        for resp in responses:
+            assert resp.status_code == 200
+            assert resp.json()["webhook"]["id"] == ident
+            assert "signing_secret" not in resp.json()["webhook"]
+            assert secret not in resp.text
+        assert responses[-1].json()["webhook"]["url"] == "https://example.com/other"
+        # The secret is kept: deliveries are still signed with it.
+        [stored] = [
+            wh for wh in client.app.state.notifier.webhooks if wh["id"] == ident
+        ]
+        assert stored["signing_secret"] == secret
