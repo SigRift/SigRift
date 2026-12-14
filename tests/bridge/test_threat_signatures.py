@@ -516,6 +516,102 @@ class TestThreatEndpoints:
         )
         assert resp.status_code == 201
         assert resp.json()["imported"] == 1
+        listed = client.get("/api/signatures/threats/list").json()
+        [sig] = [s for s in listed if s["name"] == "Imported Threat"]
+        assert (sig["threat_category"], sig["threat_level"]) == ("gps_tracker", "high")
+        assert (sig["freq_min_hz"], sig["freq_max_hz"]) == (900e6, 930e6)
+        assert (sig["power_min_dbm"], sig["power_max_dbm"]) == (-20, 10)
+        assert sig["active"] == 1
+
+    def test_an_exported_seed_is_imported_as_an_import(self, client, sig_store):
+        """Start-up updates only shipped seeds; an imported copy is not one."""
+        [seed] = [
+            s
+            for s in sig_store.get_threat_signatures(active_only=False)
+            if s["name"] == "GPS L1 Jammer"
+        ]
+        exported = client.post(
+            "/api/signatures/export", json={"sig_ids": [seed["id"]]}
+        ).json()["signatures"]
+        exported[0].update(id="copy-of-gps-l1", active=0)
+        resp = client.post("/api/signatures/import", json={"signatures": exported})
+        assert resp.status_code == 201, resp.text
+        copy = sig_store.get_signature("copy-of-gps-l1")
+        assert copy["source"] == "import"
+        assert copy["active"] == 0
+        for field in ("threat_category", "threat_level", "freq_min_hz", "freq_max_hz", "tags"):
+            assert copy[field] == seed[field], field
+        reconciled = sig_store.reconcile_seed_signatures()
+        assert sig_store.get_signature("copy-of-gps-l1") == copy
+        assert reconciled["kept"] == []
+
+    def test_import_of_an_existing_id_is_a_409_and_imports_nothing(
+        self, client, sig_store
+    ):
+        existing = sig_store.add_signature(name="Here", protocol="x", signal_class="fm")
+        before = len(sig_store.list_signatures(limit=10000))
+        resp = client.post(
+            "/api/signatures/import",
+            json={
+                "signatures": [
+                    {"name": "New", "protocol": "x", "signal_class": "fm"},
+                    {"id": existing, "name": "Again", "protocol": "x", "signal_class": "fm"},
+                ]
+            },
+        )
+        assert resp.status_code == 409
+        assert existing in resp.json()["detail"]
+        assert len(sig_store.list_signatures(limit=10000)) == before
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [
+            ("threat_category", "made_up"),
+            ("threat_level", "severe"),
+            ("freq_min_hz", "900e6"),
+            ("freq_max_hz", True),
+            ("burst_interval_ms", -1),
+            ("active", "no"),
+        ],
+    )
+    def test_import_with_an_invalid_threat_field_is_a_422(
+        self, client, sig_store, field, value
+    ):
+        before = len(sig_store.list_signatures(limit=10000))
+        sig = {
+            "name": "Bad",
+            "protocol": "x",
+            "signal_class": "fm",
+            "threat_category": "jammer",
+            "threat_level": "low",
+            "freq_min_hz": 900e6,
+            "freq_max_hz": 930e6,
+        }
+        sig[field] = value
+        resp = client.post(
+            "/api/signatures/import",
+            json={"signatures": [{"name": "Fine", "protocol": "x", "signal_class": "fm"}, sig]},
+        )
+        assert resp.status_code == 422, resp.text
+        assert field in resp.json()["detail"]
+        assert len(sig_store.list_signatures(limit=10000)) == before
+
+    def test_import_refuses_a_range_whose_minimum_is_above_its_maximum(self, client):
+        resp = client.post(
+            "/api/signatures/import",
+            json={
+                "signatures": [
+                    {
+                        "name": "Upside down",
+                        "protocol": "x",
+                        "signal_class": "fm",
+                        "freq_min_hz": 930e6,
+                        "freq_max_hz": 900e6,
+                    }
+                ]
+            },
+        )
+        assert resp.status_code == 422
 
 
 # ---------------------------------------------------------------------------

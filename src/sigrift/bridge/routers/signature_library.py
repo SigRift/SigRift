@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 
 from sigrift.bridge import iq_store as _iq_store_module
 from sigrift.bridge.dependencies import Role, require_role
+from sigrift.bridge.storage.signature_library import DuplicateSignatureError
 
 logger = logging.getLogger(__name__)
 
@@ -629,9 +630,23 @@ def import_signatures(
     request: Request,
     _key_id: str = Depends(require_role(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Import signatures from JSON."""
+    """Import signatures from JSON, all or none.
+
+    Threat fields are kept and validated (422 naming the field); an exported
+    shipped signature (``source`` ``seed``) is stored with source
+    ``import``; an id already in the library is a 409.
+    """
     store = _get_signature_store(request)
-    count = store.import_signatures(body.signatures)
+    try:
+        count = store.import_signatures(body.signatures)
+    except DuplicateSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     return {"imported": count}
 
 

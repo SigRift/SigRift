@@ -55,6 +55,86 @@ EVIDENCE_LEVEL_CAP: dict[str, str | None] = {
 
 _MATCH_KIND_ORDER = {"corroborated": 0, "band_hint": 1, "needs_evidence": 2}
 
+THREAT_CATEGORIES: tuple[str, ...] = (
+    "covert_mic",
+    "video_tx",
+    "body_worn_tx",
+    "gps_tracker",
+    "jammer",
+    "remote_control",
+    "imsi_catcher",
+    "drone_surveillance",
+    "data_exfil",
+    "surveillance_infra",
+    "counter_surveillance",
+    "unknown_threat",
+)
+"""The threat categories of the shipped signatures, the Threats tab and the API."""
+
+_THREAT_NUMBERS: tuple[str, ...] = (
+    "freq_min_hz",
+    "freq_max_hz",
+    "burst_duration_ms",
+    "burst_interval_ms",
+    "power_min_dbm",
+    "power_max_dbm",
+)
+_NON_NEGATIVE = frozenset(
+    {"freq_min_hz", "freq_max_hz", "burst_duration_ms", "burst_interval_ms"}
+)
+
+
+class DuplicateSignatureError(Exception):
+    """A signature with this id is already in the library."""
+
+
+def threat_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """The validated threat fields of *item*, a signature record.
+
+    ``threat_category`` must be one of :data:`THREAT_CATEGORIES` (or empty),
+    ``threat_level`` one of :data:`LEVEL_ORDER` (or empty), the frequencies,
+    burst timings and powers finite numbers (frequencies and timings not
+    negative, the minimum frequency not above the maximum) and ``active`` a
+    boolean or 0/1. Missing fields get the column defaults.
+
+    Raises
+    ------
+    ValueError
+        Naming the first invalid field.
+    """
+    category = item.get("threat_category") or ""
+    if not isinstance(category, str) or (
+        category and category not in THREAT_CATEGORIES
+    ):
+        raise ValueError(
+            f"threat_category must be one of {', '.join(THREAT_CATEGORIES)}"
+        )
+    level = item.get("threat_level") or ""
+    if not isinstance(level, str) or (level and level not in LEVEL_ORDER):
+        raise ValueError(f"threat_level must be one of {', '.join(LEVEL_ORDER)}")
+    fields: dict[str, Any] = {"threat_category": category, "threat_level": level}
+    for name in _THREAT_NUMBERS:
+        value = item.get(name)
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or (name in _NON_NEGATIVE and value < 0)
+        ):
+            raise ValueError(
+                f"{name} must be a finite number"
+                + (", not negative" if name in _NON_NEGATIVE else "")
+            )
+        fields[name] = None if value is None else float(value)
+    lo, hi = fields["freq_min_hz"], fields["freq_max_hz"]
+    if lo is not None and hi is not None and lo > hi:
+        raise ValueError("freq_min_hz must not be above freq_max_hz")
+    active = item.get("active", True)
+    if not isinstance(active, (bool, int)) or active not in (0, 1):
+        raise ValueError("active must be true or false")
+    fields["active"] = bool(active)
+    return fields
+
 
 def signature_requirements(tags: Any) -> set[str]:
     """Return the evidence names a signature's ``requires:`` tags ask for."""
@@ -2140,7 +2220,13 @@ class SignatureLibraryStore:
         return self.list_signatures(limit=10000)
 
     def import_signatures(self, data: list[dict[str, Any]]) -> int:
-        """Bulk import signatures from JSON data.
+        """Bulk import signatures from JSON data, all or none.
+
+        Records without a name, protocol or signal class are skipped. The
+        threat fields are kept (see :func:`threat_fields`). A record whose
+        ``source`` is ``seed`` is stored as ``import``: only the seeder
+        writes shipped signatures, and the start-up update must not take a
+        copy for one.
 
         Parameters
         ----------
@@ -2151,35 +2237,73 @@ class SignatureLibraryStore:
         -------
         int
             Number of signatures imported.
+
+        Raises
+        ------
+        ValueError
+            A record has an invalid id or threat field; nothing is imported.
+        DuplicateSignatureError
+            A record's id is already in the library, or given twice;
+            nothing is imported.
         """
-        count = 0
-        for item in data:
+        records: list[tuple[str, str, str, str, Any, Any, dict[str, Any]]] = []
+        for index, item in enumerate(data):
             name = item.get("name")
             protocol = item.get("protocol")
             signal_class = item.get("signal_class")
             if not all([name, protocol, signal_class]):
                 continue
-            self.add_signature(
-                name=name,
-                protocol=protocol,
-                signal_class=signal_class,
-                embedding=item.get("embedding"),
-                features=item.get("features_48dim"),
-                sig_id=item.get("id"),
-                description=item.get("description", ""),
-                center_freq_hz=item.get("center_freq_hz"),
-                bandwidth_hz=item.get("bandwidth_hz"),
-                sample_rate_hz=item.get("sample_rate_hz"),
-                iq_file_path=item.get("iq_file_path"),
-                iq_samples=item.get("iq_samples"),
-                sigmf_metadata=item.get("sigmf_metadata"),
-                tags=item.get("tags", []),
-                source=item.get("source", ""),
-                verified=item.get("verified", False),
-                created_by=item.get("created_by", ""),
+            sig_id = item.get("id")
+            if sig_id is None:
+                sig_id = str(uuid.uuid4())
+            elif not isinstance(sig_id, str) or not sig_id:
+                raise ValueError(f"signature {index}: id must be a non-empty string")
+            try:
+                threat = threat_fields(item)
+            except ValueError as exc:
+                raise ValueError(f"signature {index}: {exc}") from None
+            source = item.get("source", "")
+            records.append(
+                (
+                    sig_id,
+                    name,
+                    protocol,
+                    signal_class,
+                    item.get("embedding"),
+                    item.get("features_48dim"),
+                    {
+                        **threat,
+                        "description": item.get("description", ""),
+                        "center_freq_hz": item.get("center_freq_hz"),
+                        "bandwidth_hz": item.get("bandwidth_hz"),
+                        "sample_rate_hz": item.get("sample_rate_hz"),
+                        "iq_file_path": item.get("iq_file_path"),
+                        "iq_samples": item.get("iq_samples"),
+                        "sigmf_metadata": item.get("sigmf_metadata"),
+                        "tags": item.get("tags", []),
+                        "source": "import" if source == "seed" else source,
+                        "verified": item.get("verified", False),
+                        "created_by": item.get("created_by", ""),
+                    },
+                )
             )
-            count += 1
-        return count
+        seen: set[str] = set()
+        with self._ctx.write_transaction() as conn:
+            for sig_id, name, protocol, signal_class, emb, feats, kwargs in records:
+                if (
+                    sig_id in seen
+                    or conn.execute(
+                        "SELECT 1 FROM reference_signatures WHERE id = ?", (sig_id,)
+                    ).fetchone()
+                ):
+                    raise DuplicateSignatureError(
+                        f"A signature with id {sig_id[:64]!r} already exists"
+                    )
+                seen.add(sig_id)
+                self._insert_signature(
+                    conn, sig_id, name, protocol, signal_class, emb, feats, kwargs
+                )
+        return len(records)
 
     # -- Threat signature operations ----------------------------------------
 

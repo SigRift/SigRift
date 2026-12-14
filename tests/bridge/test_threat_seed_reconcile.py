@@ -380,8 +380,8 @@ def test_user_rows_and_imported_copies_are_untouched(store):
         freq_max_hz=180e6,
         source="manual_threat",
     )
-    # What import_signatures makes of an exported seed: source kept, no
-    # threat fields.
+    # What import_signatures made of an exported seed before this release:
+    # source kept, no threat fields.
     store.add_signature(
         name=name,
         protocol=R1[name]["protocol"],
