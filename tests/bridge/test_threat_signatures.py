@@ -445,6 +445,43 @@ class TestThreatEndpoints:
         assert isinstance(stats["verified_count"], int)
         assert stats["verified_count"] >= 15  # seeds are verified
 
+    def test_stats_count_the_threat_signatures_the_threats_tab_lists(
+        self, client, sig_store
+    ):
+        """The Threats tab's stat row reads these three aggregates."""
+
+        def listed() -> list[dict[str, Any]]:
+            return client.get("/api/signatures/threats/list").json()
+
+        def expected(sigs: list[dict[str, Any]]) -> dict[str, Any]:
+            cats: dict[str, int] = {}
+            levels: dict[str, int] = {}
+            for s in sigs:
+                cats[s["threat_category"]] = cats.get(s["threat_category"], 0) + 1
+                levels[s["threat_level"]] = levels.get(s["threat_level"], 0) + 1
+            return {
+                "threat_count": len(sigs),
+                "by_threat_category": cats,
+                "by_threat_level": levels,
+            }
+
+        def threat_stats() -> dict[str, Any]:
+            stats = client.get("/api/signatures/stats").json()
+            return {k: stats[k] for k in ("threat_count", "by_threat_category", "by_threat_level")}
+
+        before = listed()
+        assert len(before) >= 15
+        assert threat_stats() == expected(before)
+        assert set(threat_stats()["by_threat_level"]) <= {"critical", "high", "medium", "low"}
+
+        # An inactive signature is not listed, so it is not counted either.
+        total = client.get("/api/signatures/stats").json()["total"]
+        assert sig_store.update_signature(before[0]["id"], active=0)
+        after = listed()
+        assert len(after) == len(before) - 1
+        assert threat_stats() == expected(after)
+        assert client.get("/api/signatures/stats").json()["total"] == total
+
     def test_export_includes_threat_fields(self, client):
         """Export should include threat-specific fields."""
         resp = client.post(

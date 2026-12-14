@@ -1755,7 +1755,10 @@ class SignatureLibraryStore:
         Returns
         -------
         dict
-            Keys: total, by_protocol, by_signal_class, verified_count.
+            Keys: total, by_protocol, by_signal_class, verified_count, and
+            for the threat signatures ``get_threat_signatures`` lists (a
+            threat category, active): threat_count, by_threat_category and
+            by_threat_level.
         """
         conn = self._ctx.get_conn()
 
@@ -1781,11 +1784,26 @@ class SignatureLibraryStore:
         ).fetchone()
         verified_count = ver_row["cnt"] if ver_row else 0
 
+        threat_where = "threat_category != '' AND active = 1"
+        cat_rows = conn.execute(
+            "SELECT threat_category, COUNT(*) as cnt FROM reference_signatures "
+            f"WHERE {threat_where} GROUP BY threat_category"
+        ).fetchall()
+        by_threat_category = {r["threat_category"]: r["cnt"] for r in cat_rows}
+        level_rows = conn.execute(
+            "SELECT threat_level, COUNT(*) as cnt FROM reference_signatures "
+            f"WHERE {threat_where} GROUP BY threat_level"
+        ).fetchall()
+        by_threat_level = {r["threat_level"]: r["cnt"] for r in level_rows}
+
         return {
             "total": total,
             "by_protocol": by_protocol,
             "by_signal_class": by_signal_class,
             "verified_count": verified_count,
+            "threat_count": sum(by_threat_category.values()),
+            "by_threat_category": by_threat_category,
+            "by_threat_level": by_threat_level,
         }
 
     # -- Export / Import ----------------------------------------------------

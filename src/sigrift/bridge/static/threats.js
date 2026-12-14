@@ -98,16 +98,14 @@
                 el = document.getElementById('threat-stat-threats');
                 if (el) el.textContent = data.threat_count != null ? data.threat_count : '--';
 
-                // Category breakdown
+                // Category breakdown (plain text: textContent needs no escaping)
                 var catEl = document.getElementById('threat-stat-categories');
                 if (catEl && data.by_threat_category) {
                     var cats = data.by_threat_category;
                     var parts = [];
-                    for (var c in cats) {
-                        if (cats.hasOwnProperty(c) && cats[c] > 0) {
-                            parts.push(esc(c.replace(/_/g, ' ')) + ': ' + cats[c]);
-                        }
-                    }
+                    Object.keys(cats).sort().forEach(function (c) {
+                        if (cats[c] > 0) parts.push(c.replace(/_/g, ' ') + ': ' + cats[c]);
+                    });
                     catEl.textContent = parts.length > 0 ? parts.join(', ') : 'none';
                 }
 
