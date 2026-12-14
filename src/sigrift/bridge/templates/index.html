@@ -911,6 +911,8 @@
                         <canvas id="spectrum-canvas" width="900" height="220"></canvas>
                         <canvas id="waterfall-canvas" width="900" height="200"></canvas>
                     </div>
+                    <p class="empty-state" id="spec-status" role="status" hidden></p>
+                    <h3 class="sub-heading" id="spec-known-bands-heading" data-help-label="Known bands in view" data-help="Entries from a fixed band table whose range overlaps the tuned range. They are not detections and do not show that a signal is present." hidden>Known bands in view</h3>
                     <div id="signal-list" class="signal-overlay-list"></div>
                 </div>
             </section>
@@ -2458,7 +2460,7 @@
     <script src="{{ url_for('static', path='dashboard.js') }}?v=1021"></script>
     <script src="{{ url_for('static', path='detections.js') }}?v=46"></script>
     <script src="{{ url_for('static', path='node_compare.js') }}?v=28"></script>
-    <script src="{{ url_for('static', path='spectrum.js') }}?v=30"></script>
+    <script src="{{ url_for('static', path='spectrum.js') }}?v=31"></script>
     <script src="{{ url_for('static', path='signals.js') }}?v=29"></script>
     <script src="{{ url_for('static', path='wifi.js') }}?v=41"></script>
     <script src="{{ url_for('static', path='geo_map.js') }}?v=36"></script>

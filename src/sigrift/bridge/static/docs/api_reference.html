@@ -1244,7 +1244,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/spectrum/connect</span>
   <span class="role-badge analyst">ANALYST</span>
 </div>
-<p>Connect to rtl_tcp on a registered node and start FFT streaming. The server acts as a proxy &mdash; the browser does not connect directly to the device.</p>
+<p>Connect to rtl_tcp on a registered node and start FFT streaming. The server acts as a proxy &mdash; the browser does not connect directly to the device. If rtl_tcp does not answer but the node's HTTP status service (port 8080) does, the connection is recorded with <code>"source": "node_poll"</code>; that service reports no samples, so such a connection has no live spectrum.</p>
 <p><strong>Request body:</strong> <code>{ "node_id": string, "center_freq_hz": float, "gain_db": float, "sample_rate_hz": float }</code></p>
 <p><strong>Response:</strong> <code>{ "connected": true, "node_id": "...", "host": "...", "port": 1234 }</code></p>
 <pre><code>curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
@@ -1278,7 +1278,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/spectrum/ws/spectrum</span>
   <span class="role-badge viewer">VIEWER</span>
 </div>
-<p>WebSocket endpoint for live FFT spectrum data. Authenticated via <code>Sec-WebSocket-Protocol</code> header. Each frame contains <code>magnitudes_db</code> (array of float dB values), <code>signals</code> (identified known signals in range), and frequency metadata (f0, f1, fc, bw).</p>
+<p>WebSocket endpoint for live FFT spectrum data. Authenticated via <code>Sec-WebSocket-Protocol</code> header. Frames come only from an rtl_tcp connection. Each frame contains <code>magnitudes_db</code> (array of float dB values), <code>signals</code> (the entries of a fixed table of known bands that overlap the tuned range; not detections), and frequency metadata (f0, f1, fc, bw). For a <code>node_poll</code> connection the socket sends no frames, only one message: <code>{ "type": "status", "live": false, "source": "node_poll", "node_id": "...", "message": "This node does not expose rtl_tcp; no live spectrum" }</code>.</p>
 </div>
 
 <div class="endpoint" id="spectrum-occupancy">

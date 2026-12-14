@@ -1,17 +1,20 @@
 """Tests for spectrum viewer endpoints: nodes, connect, disconnect, config.
 
 Validates the rtl_tcp proxy endpoints added to routers/spectrum.py
-including RBAC, node lookup, and streamer config reporting.
+including RBAC, node lookup, the HTTP-status fallback, and streamer
+config reporting.
 """
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from sigrift.bridge.persistence import PersistenceManager
+from sigrift.bridge.routers.spectrum import _NodeSpectrumPoller
 from sigrift.lib.security.credentials import generate_api_key, hash_credential
 
 
@@ -117,6 +120,36 @@ class TestSpectrumConnect:
             "center_freq_hz": 433920000,
         })
         assert resp.status_code == 502
+
+    def test_a_node_without_rtl_tcp_connects_through_its_status_service(
+        self, client: TestClient, bridge_app: FastAPI
+    ) -> None:
+        """The status fallback, /config and the poller's shutdown hook still work.
+
+        Such a connection carries no spectrum (its viewers are told so); the
+        HTTP status check is what admits the node.
+        """
+        _register_node(client, "spec-http-01", "10.0.0.6")
+        with (
+            patch(
+                "sigrift.lib.shiny.spectrum_streamer.SpectrumStreamer.connect",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch.object(
+                _NodeSpectrumPoller,
+                "_fetch_node_status",
+                return_value={"service": "rf-edge-monitor"},
+            ) as fetch,
+        ):
+            resp = client.post("/api/spectrum/connect", json={"node_id": "spec-http-01"})
+        assert resp.status_code == 200, resp.text
+        assert (resp.json()["source"], resp.json()["port"]) == ("node_poll", 8080)
+        fetch.assert_called_once_with("http://10.0.0.6:8080/")
+        assert client.get("/api/spectrum/config").status_code == 200
+        poller = bridge_app.state.spectrum_poller
+        asyncio.run(poller.disconnect())
+        assert poller.connected is False
 
     def test_disconnect_returns_false(self, client: TestClient) -> None:
         resp = client.get("/api/spectrum/disconnect")

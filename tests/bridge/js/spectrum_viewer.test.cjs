@@ -1,0 +1,80 @@
+/* The shipped spectrum.js Spectrum Viewer: what its badge, status line and
+ * band list say for each kind of connection. Booted in the parsed DOM of
+ * untrusted_dom.cjs with the real fetch and WebSocket handlers. */
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { bootDashboard, settle } = require('./untrusted_dom.cjs');
+
+const NO_LIVE = 'This node does not expose rtl_tcp; no live spectrum';
+
+async function connectedViewer(source) {
+    const f = bootDashboard({
+        ids: ['panel-spectrum'], subtrees: ['panel-spectrum'], scripts: ['spectrum.js'],
+        routes: url => {
+            if (url.startsWith('/api/spectrum/nodes?')) return [{ node_id: 'edge-1', host: 'h' }];
+            if (url === '/api/spectrum/connect') return { connected: true, node_id: 'edge-1', source };
+            if (url.startsWith('/api/spectrum/config?')) return { connected: source === 'rtl_tcp', source: 'rtl_tcp' };
+            return undefined;
+        },
+    });
+    await settle();
+    f.db.spectrumViewer._loadNodes();
+    await settle();
+    f.el('spec-node').value = 'edge-1';
+    f.el('spec-connect').click();
+    await settle();
+    const ws = f.sockets.find(socket => socket.url.endsWith('/api/spectrum/ws/spectrum'));
+    assert.ok(ws, 'the viewer opened its socket');
+    f.ws = ws;
+    f.badge = () => f.el('spectrum-badge').textContent;
+    f.status = () => [f.el('spec-status').hidden, f.el('spec-status').textContent];
+    return f;
+}
+
+test('a node without rtl_tcp shows the server\'s "no live spectrum" status, never "Streaming"', async () => {
+    const f = await connectedViewer('node_poll');
+    f.ws.open();
+    assert.equal(f.badge(), 'Connected', 'an open socket alone is not a stream');
+    assert.deepEqual(f.status(), [true, '']);
+
+    f.ws.message({ type: 'status', live: false, source: 'node_poll', node_id: 'edge-1', message: NO_LIVE });
+    assert.equal(f.badge(), 'No live spectrum');
+    assert.deepEqual(f.status(), [false, NO_LIVE]);
+    assert.equal(f.el('spec-known-bands-heading').hidden, true);
+    assert.equal(f.el('signal-list').innerHTML, '');
+
+    // Paused or not, the status is shown.
+    f.el('spec-pause').click();
+    f.ws.message({ type: 'status', live: false, message: NO_LIVE });
+    assert.equal(f.badge(), 'No live spectrum');
+
+    f.el('spec-disconnect').click();
+    await settle();
+    assert.equal(f.badge(), 'Disconnected');
+    assert.deepEqual(f.status(), [true, '']);
+});
+
+test('rtl_tcp frames show "Streaming" once one arrives and list the bands in range under "Known bands in view"', async () => {
+    const f = await connectedViewer('rtl_tcp');
+    const heading = f.el('spec-known-bands-heading');
+    // The fixture's canvas has no pixel buffer for the waterfall rows.
+    f.db.spectrumViewer.wfCtx = null;
+    f.ws.open();
+    assert.equal(f.badge(), 'Connected');
+    assert.equal(heading.hidden, true);
+
+    const band = { name: 'ISM 433 MHz', center_hz: 433.92e6, bw_hz: 1.74e6, expected_classes: ['ook'] };
+    f.ws.message({ type: 'spectrum', magnitudes_db: [-80, -40, -80], fc: 433.92, bw: 2.048, signals: [band] });
+    assert.equal(f.badge(), 'Streaming');
+    assert.deepEqual(f.status(), [true, '']);
+    assert.deepEqual([heading.hidden, heading.textContent], [false, 'Known bands in view']);
+    assert.deepEqual(f.el('signal-list').querySelectorAll('.class-card').map(card => card.querySelector('strong').textContent), ['ISM 433 MHz']);
+
+    f.ws.message({ type: 'spectrum', magnitudes_db: [-80, -80], fc: 100, bw: 2.048, signals: [] });
+    assert.equal(heading.hidden, true, 'no heading over an empty list');
+
+    // A dropped socket stops claiming a stream until frames come again.
+    f.ws.close();
+    assert.equal(f.badge(), 'Connected');
+    assert.deepEqual(f.warnings.filter(line => line.startsWith('spectrum: onmessage')), []);
+});

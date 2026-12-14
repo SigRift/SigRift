@@ -2,7 +2,8 @@
  * MLRF Gen4 Dashboard - Spectrum Viewer
  *
  * Canvas-based FFT and waterfall display with rtl_tcp connection
- * management and live signal identification overlay.
+ * management and an overlay of the known bands in view (a fixed band
+ * table, not detections).
  */
 
 "use strict";
@@ -136,6 +137,7 @@ function SpectrumViewer(dashboard) {
     this.averaging = 1;
     this._avgBuffer = [];
     this.signals = [];
+    this._live = false;  // true once a spectrum frame has arrived on this socket
     this._frameCount = 0;
     this._fpsTime = 0;
     this._fps = 0;
@@ -374,10 +376,21 @@ SpectrumViewer.prototype._connectWS = function() {
     }
 
     self.ws.onmessage = function(ev) {
-        if (self.paused) return;
         try {
             var data = JSON.parse(ev.data);
+            if (data.type === "status") {
+                // No spectrum for this connection (a node without rtl_tcp):
+                // say so and clear the plots rather than show anything.
+                self._showNoSpectrum(data.message);
+                return;
+            }
+            if (self.paused) return;
             if (data.magnitudes_db) {
+                if (!self._live) {
+                    self._live = true;
+                    self._showStatus("");
+                    self._updateBadge("Streaming");
+                }
                 // FPS counter
                 self._frameCount++;
                 var now = performance.now();
@@ -427,14 +440,18 @@ SpectrumViewer.prototype._connectWS = function() {
         }
     };
 
+    // "Streaming" waits for the first frame: an open socket alone shows nothing.
     self.ws.onopen = function() {
         self.wsRetries = 0;
         console.log("spectrum: WS connected");
-        self._updateBadge("Streaming");
     };
     self.ws.onclose = function(ev) {
         console.log("spectrum: WS closed, code=" + ev.code);
         self.ws = null;
+        if (self._live) {
+            self._live = false;
+            self._updateBadge("Connected");
+        }
         if (self.connected && self.wsRetries < self.wsMaxRetries) {
             self.wsRetries++;
             var delay = Math.min(3000 * Math.pow(2, self.wsRetries - 1), 30000);
@@ -455,11 +472,35 @@ SpectrumViewer.prototype._disconnectWS = function() {
         this.ws.close();
         this.ws = null;
     }
+    this._live = false;
+    this._showStatus("");
     this.peakData = null;
     this._avgBuffer = [];
     this._fps = 0;
     var fpsEl = document.getElementById("spec-fps");
     if (fpsEl) fpsEl.textContent = "";
+};
+
+SpectrumViewer.prototype._showStatus = function(message) {
+    var el = document.getElementById("spec-status");
+    if (!el) return;
+    el.textContent = message || "";
+    el.hidden = !message;
+};
+
+SpectrumViewer.prototype._showNoSpectrum = function(message) {
+    this._live = false;
+    this.peakData = null;
+    this._avgBuffer = [];
+    this.signals = [];
+    this._renderSignalList();
+    if (this.fftCtx) {
+        this.fftCtx.fillStyle = "#0d1117";
+        this.fftCtx.fillRect(0, 0, this.fftCanvas.width, this.fftCanvas.height);
+    }
+    this._drawEmptyWaterfall();
+    this._updateBadge("No live spectrum");
+    this._showStatus(message || "No live spectrum");
 };
 
 SpectrumViewer.prototype._computeAverage = function(buffers) {
@@ -789,8 +830,12 @@ SpectrumViewer.prototype._drawColormapLegend = function(ctx, w, h) {
    Signal List
    ---------------------------------------------------------------- */
 
+/* The signal list is the fixed band table's entries that overlap the tuned
+ * range, under a "Known bands in view" heading: not detections. */
 SpectrumViewer.prototype._renderSignalList = function() {
     var container = document.getElementById("signal-list");
+    var heading = document.getElementById("spec-known-bands-heading");
+    if (heading) heading.hidden = !(this.signals && this.signals.length);
     if (!container) return;
 
     if (!this.signals || this.signals.length === 0) {
