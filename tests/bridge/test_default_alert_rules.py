@@ -319,3 +319,101 @@ def test_rules_api_ignores_a_description_that_is_not_text(
     listed = client.get("/api/alerts/rules/conditions")
     assert listed.status_code == 200
     assert listed.json()[0]["description"] == ""
+
+
+def _admin_save(rule: dict, **overrides) -> dict:
+    """The body Admin → Alerts sends when Save Rule is chosen on *rule*."""
+    body = {
+        "name": rule["name"],
+        "severity": rule["severity"],
+        "conditions": rule["conditions"],
+        "enabled": rule["enabled"],
+        "cooldown_seconds": rule["cooldown_seconds"],
+        "notify_webhook": rule["notify_webhook"],
+    }
+    body.update(overrides)
+    return body
+
+
+def test_saving_a_default_rule_without_changing_what_it_fires_on_keeps_its_description(
+    client: TestClient, persistence
+):
+    seed_default_rules(persistence)
+    rules = _by_name(persistence.get_alert_rules())
+
+    drone = rules["Drone Signal Detected"]
+    resp = client.put(
+        f"/api/alerts/rules/conditions/{drone['rule_id']}",
+        json=_admin_save(drone, enabled=True, name="Drone video", severity="info"),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["enabled"] is True
+    assert resp.json()["description"] == drone["description"]
+
+    # The dashboard's rule builder also sends the logic it was given.
+    trunked = rules["Trunked Radio Activity"]
+    resp = client.put(
+        f"/api/alerts/rules/conditions/{trunked['rule_id']}",
+        json=_admin_save(trunked, enabled=True, logic="OR", cooldown_seconds=60),
+    )
+    assert resp.json()["description"] == trunked["description"]
+
+    loud = rules["High Power Anomaly"]
+    resp = client.put(
+        f"/api/alerts/rules/conditions/{loud['rule_id']}", json={"enabled": False}
+    )
+    assert resp.json()["description"] == loud["description"]
+
+    stored = _by_name(_reloaded(persistence).get_alert_rules())
+    assert stored["Drone video"]["description"] == drone["description"]
+
+
+@pytest.mark.parametrize(
+    ("name", "change"),
+    [
+        ("LoRa Activity", {
+            "name": "FSK bursts",
+            "conditions": [{"field": "signal_class", "operator": "eq", "value": "fsk"}],
+        }),
+        ("High Power Anomaly", {
+            "conditions": [{"field": "power_dbm", "operator": "gt", "value": -30}],
+        }),
+        ("Unrecognised Class Label", {"logic": "OR"}),
+    ],
+    ids=["new-name-and-condition", "new-threshold", "new-logic"],
+)
+def test_changing_what_a_default_rule_fires_on_drops_its_description(
+    client: TestClient, persistence, name, change
+):
+    seed_default_rules(persistence)
+    rule = _by_name(persistence.get_alert_rules())[name]
+    assert rule["description"]
+
+    resp = client.put(
+        f"/api/alerts/rules/conditions/{rule['rule_id']}",
+        json=_admin_save(rule, **change),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["description"] == ""
+
+    stored = {r["rule_id"]: r for r in _reloaded(persistence).get_alert_rules()}
+    assert stored[rule["rule_id"]]["description"] == ""
+    # Saving the old conditions again does not bring a description back.
+    resp = client.put(
+        f"/api/alerts/rules/conditions/{rule['rule_id']}",
+        json=_admin_save(rule),
+    )
+    assert resp.json()["description"] == ""
+
+
+def test_editing_a_rule_without_a_description_adds_none(client: TestClient, persistence):
+    persistence.set_alert_rules(_v021_defaults())
+
+    resp = client.put(
+        "/api/alerts/rules/conditions/rule_000000000002",
+        json={"conditions": [{"field": "power_dbm", "operator": "gt", "value": -30}]},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["description"] == ""
+    stored = {r["rule_id"]: r for r in persistence.get_alert_rules()}
+    assert "description" not in stored["rule_000000000002"]

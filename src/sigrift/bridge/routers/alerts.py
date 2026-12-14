@@ -520,6 +520,22 @@ async def update_condition_rule(
     changes = body.model_dump(exclude_none=True)
     if "name" in changes:
         changes["name"] = html.escape(changes["name"])
+    stored = next(
+        (r for r in persistence.get_alert_rules() if r.get("rule_id") == safe_id),
+        None,
+    )
+    if stored is not None and stored.get("description"):
+        # A default rule's description says what the rule fires on, which
+        # its conditions and logic decide. Once either changes, drop the
+        # description rather than leave a wrong one; a save that changes
+        # only the name, severity, cooldown or Enabled keeps it.
+        old_conditions = stored.get("conditions")
+        old_logic = stored.get("logic", "AND")
+        if (
+            changes.get("conditions", old_conditions) != old_conditions
+            or changes.get("logic", old_logic) != old_logic
+        ):
+            changes["description"] = ""
     rule = persistence.update_alert_rule(safe_id, changes)
     if rule is not None:
         app_state: AppState = request.app.state.app_state
