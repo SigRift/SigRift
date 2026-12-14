@@ -523,6 +523,66 @@ class TestThreatEndpoints:
         assert (sig["power_min_dbm"], sig["power_max_dbm"]) == (-20, 10)
         assert sig["active"] == 1
 
+    def test_create_stores_the_threat_fields_it_is_sent(self, client):
+        """What the Threats tab's New Signature form sends."""
+        resp = client.post(
+            "/api/signatures/",
+            data={
+                "name": "Lab bug",
+                "protocol": "analog",
+                "signal_class": "fm",
+                "threat_category": "covert_mic",
+                "threat_level": "high",
+                "freq_min_hz": "40000000",
+                "freq_max_hz": "60000000",
+                "burst_duration_ms": "50",
+                "tags": '["threat", "covert_mic"]',
+                "source": "manual_threat",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        created = resp.json()
+        assert (created["threat_category"], created["threat_level"]) == (
+            "covert_mic",
+            "high",
+        )
+        assert (created["freq_min_hz"], created["freq_max_hz"]) == (40e6, 60e6)
+        assert created["burst_duration_ms"] == 50
+        assert created["active"] == 1
+        listed = client.get("/api/signatures/threats/list").json()
+        assert created["id"] in [s["id"] for s in listed]
+        match = client.post(
+            "/api/signatures/threats/match",
+            json={"freq_hz": 50e6, "signal_class": "fm"},
+        ).json()
+        assert "Lab bug" in [m["name"] for m in match["matches"]]
+
+    @pytest.mark.parametrize(
+        "field,value",
+        [
+            ("threat_category", "made_up"),
+            ("threat_level", "severe"),
+            ("freq_min_hz", "-1"),
+            ("burst_interval_ms", "nan"),
+        ],
+    )
+    def test_create_refuses_an_invalid_threat_field(
+        self, client, sig_store, field, value
+    ):
+        before = len(sig_store.list_signatures(limit=10000))
+        data = {
+            "name": "Bad",
+            "protocol": "analog",
+            "signal_class": "fm",
+            "threat_category": "covert_mic",
+            "threat_level": "high",
+            field: value,
+        }
+        resp = client.post("/api/signatures/", data=data)
+        assert resp.status_code == 422, resp.text
+        assert field in resp.json()["detail"]
+        assert len(sig_store.list_signatures(limit=10000)) == before
+
     def test_an_exported_seed_is_imported_as_an_import(self, client, sig_store):
         """Start-up updates only shipped seeds; an imported copy is not one."""
         [seed] = [

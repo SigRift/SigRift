@@ -29,7 +29,10 @@ from pydantic import BaseModel, Field
 
 from sigrift.bridge import iq_store as _iq_store_module
 from sigrift.bridge.dependencies import Role, require_role
-from sigrift.bridge.storage.signature_library import DuplicateSignatureError
+from sigrift.bridge.storage.signature_library import (
+    DuplicateSignatureError,
+    threat_fields,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -363,12 +366,42 @@ async def create_signature(
     sample_rate_hz: float | None = Form(None),
     tags: str = Form("[]"),
     source: str = Form(""),
+    threat_category: str = Form(""),
+    threat_level: str = Form(""),
+    freq_min_hz: float | None = Form(None),
+    freq_max_hz: float | None = Form(None),
+    burst_duration_ms: float | None = Form(None),
+    burst_interval_ms: float | None = Form(None),
+    power_min_dbm: float | None = Form(None),
+    power_max_dbm: float | None = Form(None),
     iq_file: UploadFile | None = File(None),
     _key_id: str = Depends(require_role(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Upload a new reference signature with optional IQ file."""
+    """Upload a new reference signature with optional IQ file.
+
+    The threat fields make it a threat signature (listed in the Threats
+    tab and matched); they are validated as an import's are (422 naming
+    the field).
+    """
     store = _get_signature_store(request)
     iq_store = _get_iq_store(request)
+    try:
+        threat = threat_fields(
+            {
+                "threat_category": threat_category,
+                "threat_level": threat_level,
+                "freq_min_hz": freq_min_hz,
+                "freq_max_hz": freq_max_hz,
+                "burst_duration_ms": burst_duration_ms,
+                "burst_interval_ms": burst_interval_ms,
+                "power_min_dbm": power_min_dbm,
+                "power_max_dbm": power_max_dbm,
+            }
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
 
     sig_id = str(uuid.uuid4())
     embedding = None
@@ -440,6 +473,7 @@ async def create_signature(
         sigmf_metadata=sigmf_metadata,
         tags=tag_list,
         source=source,
+        **threat,
     )
 
     return store.get_signature(sig_id)

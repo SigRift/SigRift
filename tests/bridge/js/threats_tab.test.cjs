@@ -187,3 +187,51 @@ test('Test Match needs a frequency, offers the shipped classes and shows band hi
     ]);
     assert.doesNotMatch(result.innerHTML, /accent-red/);
 });
+
+test('New Signature sends the threat fields as form fields, not as tags', async () => {
+    const f = bootDashboard({
+        ids: ['tab-threats', 'tbody:threats-tbody', 'threats-empty', 'threat-create-form'],
+        subtrees: ['threat-create-form'],
+    });
+    f.context.MutationObserver = class { observe() {} };
+    f.context.FormData = FormData;
+    f.load('threats.js');
+    await settle();
+    const values = {
+        'threat-create-name': ' Lab bug ', 'threat-create-protocol': 'analog', 'threat-create-signal-class': 'fm',
+        'threat-create-category': 'covert_mic', 'threat-create-level': 'high', 'threat-create-center-freq': '',
+        'threat-create-freq-min': '40000000', 'threat-create-freq-max': '60000000', 'threat-create-power-min': '-80',
+        'threat-create-power-max': '', 'threat-create-burst-duration': '50', 'threat-create-burst-interval': '',
+        'threat-create-description': 'Ours',
+    };
+    for (const [id, value] of Object.entries(values)) f.document.getElementById(id).value = value;
+    f.document.getElementById('threat-create-submit').click();
+    await settle();
+    const call = f.lastWrite();
+    assert.equal(call.url, '/api/signatures/');
+    assert.equal(call.method, 'POST');
+    assert.deepEqual(Object.fromEntries(call.options.body.entries()), {
+        name: 'Lab bug', protocol: 'analog', signal_class: 'fm', description: 'Ours',
+        threat_category: 'covert_mic', threat_level: 'high', freq_min_hz: '40000000', freq_max_hz: '60000000',
+        power_min_dbm: '-80', burst_duration_ms: '50', tags: '["threat","covert_mic"]', source: 'manual_threat',
+    });
+});
+
+test('New Signature shows why the bridge refused it', async () => {
+    const f = bootDashboard({
+        ids: ['tab-threats', 'tbody:threats-tbody', 'threats-empty', 'threat-create-form'],
+        subtrees: ['threat-create-form'],
+        routes: (url, options) => (url === '/api/signatures/' && options.method === 'POST'
+            ? { status: 422, ok: false, statusText: 'Unprocessable Entity', headers: new Headers(),
+                json: async () => ({ detail: 'freq_min_hz must not be above freq_max_hz' }) }
+            : undefined),
+    });
+    f.context.MutationObserver = class { observe() {} };
+    f.context.FormData = FormData;
+    f.load('threats.js');
+    await settle();
+    f.document.getElementById('threat-create-name').value = 'Upside down';
+    f.document.getElementById('threat-create-submit').click();
+    await settle();
+    assert.deepEqual(f.dialogs.at(-1), ['alert', 'Failed to create signature: freq_min_hz must not be above freq_max_hz']);
+});

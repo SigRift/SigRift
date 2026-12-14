@@ -531,17 +531,18 @@
 
         if (centerFreq) formData.append('center_freq_hz', centerFreq);
 
-        // Encode threat-specific fields as tags JSON for storage
-        var tags = [];
-        if (threatCategory) tags.push('threat_category:' + threatCategory);
-        if (threatLevel) tags.push('threat_level:' + threatLevel);
-        if (freqMin) tags.push('freq_min_hz:' + freqMin);
-        if (freqMax) tags.push('freq_max_hz:' + freqMax);
-        if (powerMin) tags.push('power_min_dbm:' + powerMin);
-        if (powerMax) tags.push('power_max_dbm:' + powerMax);
-        if (burstDuration) tags.push('burst_duration_ms:' + burstDuration);
-        if (burstInterval) tags.push('burst_interval_ms:' + burstInterval);
-        formData.append('tags', JSON.stringify(tags));
+        // The threat fields go as fields the API stores and validates: as
+        // tags they left the signature without a category, so it was never
+        // listed here or matched.
+        if (threatCategory) formData.append('threat_category', threatCategory);
+        if (threatLevel) formData.append('threat_level', threatLevel);
+        if (freqMin) formData.append('freq_min_hz', freqMin);
+        if (freqMax) formData.append('freq_max_hz', freqMax);
+        if (powerMin) formData.append('power_min_dbm', powerMin);
+        if (powerMax) formData.append('power_max_dbm', powerMax);
+        if (burstDuration) formData.append('burst_duration_ms', burstDuration);
+        if (burstInterval) formData.append('burst_interval_ms', burstInterval);
+        formData.append('tags', JSON.stringify(threatCategory ? ['threat', threatCategory] : []));
         formData.append('source', 'manual_threat');
 
         // Use auth headers without Content-Type (FormData sets it)
@@ -557,7 +558,12 @@
             body: formData
         })
             .then(function (r) {
-                if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+                if (!r.ok) {
+                    // Say which field the bridge refused, when it says.
+                    return r.json().catch(function () { return {}; }).then(function (d) {
+                        throw new Error(d && typeof d.detail === 'string' ? d.detail : r.status + ' ' + r.statusText);
+                    });
+                }
                 return r.json();
             })
             .then(function () {
