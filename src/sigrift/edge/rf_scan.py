@@ -336,7 +336,7 @@ EXTENDED_HF_FREQUENCIES = {
 # Extended upper range for wideband RTL-SDR dongles (e.g. Nooelec SMArt v5)
 # that tune above 1766 MHz up to ~2300 MHz. Enabled via MLRF_EXTENDED_UPPER=1.
 EXTENDED_UPPER_FREQUENCIES = {
-    1800.0: "GSM 1800",
+    1800.0: "GSM 1800 duplex gap",
     1930.0: "PCS 1900",
     2110.0: "UMTS 2100",
     2200.0: "S-band 2.2 GHz",
@@ -373,7 +373,7 @@ FREQUENCIES = {
     446.0: "PMR446 / 70cm",
     450.0: "70cm Ham high",
     462.5625: "FRS Ch1",
-    467.5625: "GMRS Rpt",
+    467.5625: "FRS/GMRS Ch8",
     # P25 / LMR
     769.0: "700 MHz public safety",
     # ISM & IoT
@@ -400,7 +400,7 @@ FREQUENCIES = {
 # HackRF can tune 1 MHz–6 GHz — extra frequencies beyond RTL-SDR range
 HACKRF_EXTRA_FREQUENCIES = {
     # GSM/UMTS upper bands
-    1800.0: "GSM 1800",
+    1800.0: "GSM 1800 duplex gap",
     1930.0: "PCS 1900",
     2110.0: "UMTS 2100",
     # 2.4 GHz ISM / WiFi / Bluetooth / Zigbee
