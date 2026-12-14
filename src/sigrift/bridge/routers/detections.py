@@ -1385,7 +1385,9 @@ async def _insert_rf_anomalies(
     """Score *anomalous_dets* and upsert them as ``rf_anomalies`` rows.
 
     A threat signature counts only when the scorer found its required
-    evidence; the scorer then also gives its reason.
+    evidence; the scorer then also gives its reason. The detection's
+    bandwidth (sent by the node or estimated at ingest) widens a
+    signature's range to half of it; rf_anomalies does not store it.
     """
     rf_scorer = getattr(state, "rf_scorer", None)
     rf_anomaly_dicts = []
@@ -1402,6 +1404,7 @@ async def _insert_rf_anomalies(
             "power_dbm": det.power_dbm,
             "anomaly_score": det.anomaly_score,
             "baseline_status": det.baseline_status,
+            "bandwidth_hz": det.bandwidth_hz,
         }
         if rf_scorer:
             try:

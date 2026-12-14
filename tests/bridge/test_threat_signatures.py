@@ -1083,6 +1083,48 @@ class TestBridgeIngestSignatureMatch:
             "transmitter or receiver overload looks the same"
         ]
 
+    def test_the_detection_bandwidth_widens_the_range(self, app, client):
+        """A 5 MHz-wide signal 2 MHz below a signature's range overlaps it."""
+        from datetime import timedelta
+
+        store = app.state.signature_library_store
+        _threat(
+            store,
+            "Wide gated jammer",
+            436,
+            440,
+            cls="noise",
+            category="jammer",
+            tags=("requires:power-above-baseline",),
+        )
+        app.state.rf_scorer = _stable_scorer(store, 433.92e6)
+        node = "node-sig-bw"
+        client.post("/api/nodes/register", json={"node_id": node})
+        now = datetime.now(timezone.utc)
+        resp = client.post(
+            "/api/detections/batch",
+            json={
+                "node_id": node,
+                "period_start": (now - timedelta(minutes=5)).isoformat(),
+                "period_end": now.isoformat(),
+                "detections": [
+                    {
+                        "node_id": node,
+                        "signal_class": "noise",
+                        "confidence": 0.9,
+                        "freq_hz": 433.92e6,
+                        "power_dbm": -40.0,
+                        "anomaly_score": 0.5,
+                        "bandwidth_hz": 5e6,
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        [row] = self._rows(app)
+        [reason] = [r for r in row["reasons"] if "signature" in r.lower()]
+        assert "Wide gated jammer (jammer, medium)" in reason
+
 
 class TestThreatMatchEndpoint:
     def test_needs_evidence_is_listed_apart(self, client, sig_store):

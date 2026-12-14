@@ -47,7 +47,7 @@ In this release, signatures are not part of the live anomaly score: the gateway 
 
 How a signature matches:
 
-- **Frequency.** The detection's frequency must lie in the signature's range, widened by half the capture width (about 1 MHz) or half the detection's bandwidth, whichever is larger. A signature with only a centre frequency matches within that distance of it.
+- **Frequency.** The detection's frequency must lie in the signature's range, widened by half the capture width (about 1 MHz), or by half the detection's bandwidth if that is known and larger. It is known when the bridge stores an RF anomaly (the node's value, or the bridge's estimate for the class) and when a match request gives `bandwidth_hz`; re-scoring and the Threats tab's Test Match have none. A signature with only a centre frequency matches within that distance of it.
 - **Signal class, by modulation family.** Classes are compared as the shipped classifier reports them: GMSK and GSM count as MSK, DECT as GFSK, DMR and P25 as FSK, TETRA, Iridium and Sigfox as PSK, PMR446 as FM, and higher-order QAM and APSK as QAM. A GPS jammer's class is not checked, because no shipped class covers it. A check without a class matches any class.
 - **Power is not used.** Detection power is not calibrated, so a signature's power range does not affect a match.
 - **A match on frequency and class alone is a band hint.** It is reported as `low`, whatever the signature's nominal level, and adds nothing to a re-scored anomaly.
