@@ -788,6 +788,10 @@ class AlertRuleResponse(BaseModel):
 
     rule_id: str
     name: str = ""
+    description: str = Field(
+        default="",
+        description="What a default rule fires on; empty for other rules",
+    )
     severity: str = "warning"
     conditions: list[AlertCondition] = Field(default_factory=list)
     logic: str = "AND"

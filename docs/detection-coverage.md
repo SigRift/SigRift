@@ -56,17 +56,21 @@ So a match labelled "IMSI catcher" or "drone" means "activity in a band such dev
 
 ## Alert rules
 
-Seven default rules ship with SigRift. You can add your own. Rule conditions can use signal class, frequency, SNR, power, anomaly score, node, family, bandwidth and confidence, combined with AND or OR. Each rule has its own cooldown. Watch bands let you alert on activity in a frequency range.
+A new install starts with seven default rules, four of them on. You can edit, disable or delete them, and add your own. Rule conditions can use signal class, frequency, SNR, power, anomaly score, node, family, bandwidth and confidence, combined with AND or OR. Each rule has its own cooldown. Watch bands let you alert on activity in a frequency range.
 
-| Default rule | Fires on | With the shipped classifier |
+| Default rule | Fires on | On a new install |
 |---|---|---|
-| High Power Anomaly | power above −20 dBm | can fire |
-| Rare Frequency Activity | anomaly score 0.5 or more | can fire |
-| Drone Signal Detected | analog FPV video (also `dji-ofdm` and `elrs`, which the classifier does not output) | fires on analog FPV only |
-| Mesh Network Detected | LoRa (also `oqpsk-dsss` and `sidewalk`) | fires on LoRa only |
-| Novel Signal Detected | family `UNKNOWN` with score 0.3 or more | does not fire: every shipped class maps to a known family |
-| GPS Jammer Detected | class `gps-jammer` | does not fire |
-| Trunked Radio Activity | DMR, P25 or TETRA | does not fire |
+| High Power Anomaly | power above −20 dBm | on |
+| Rare Frequency Activity | anomaly score 0.5 or more | on |
+| LoRa Activity | class `lora-css`: LoRa links, Meshtastic, MeshCore, LoRaWAN and ExpressLRS among them | on |
+| Unrecognised Class Label | family `UNKNOWN` with score 0.3 or more, that is a class name SigRift has no family for | on. Every class the shipped classifier outputs has a family, so only a model with other class names triggers it |
+| Drone Signal Detected | class `fpv-analog` (analog FPV video) | off. Analog FPV video is common hobby traffic, so a match does not mean a threat |
+| GPS Jammer Detected | class `gps-jammer` | off. It needs a model that outputs this class; the shipped classifier does not |
+| Trunked Radio Activity | class `p25`, `dmr` or `tetra` | off. It needs a model that outputs these classes; the shipped classifier does not |
+
+The rules API (`GET /api/alerts/rules/conditions`) gives each of these rules a `description` that says what it fires on; it is empty for rules from before v0.2.2 and for your own. Ingest stores a class under its merged name, `dji-ofdm` as `ofdm` and `elrs` as `lora-css` for example, so a rule on the original name never matches.
+
+SigRift adds the default rules only when no default rule is stored, so an existing install keeps its rules as they are. An install set up before v0.2.2 has all seven on, "Novel Signal Detected" in place of "Unrecognised Class Label", and "Mesh Network Detected" (`lora-css`, `oqpsk-dsss` or `sidewalk`) in place of "LoRa Activity"; its "Drone Signal Detected" also lists `dji-ofdm` and `elrs`. To make the same changes by hand, open Admin → Alerts and, under Condition-Based Alert Rules, choose Edit on the rule, change its name, conditions or Enabled box, and choose Save Rule. An install that has deleted every default rule gets the current set at its next start.
 
 Cooldowns are kept in memory, so a restart resets them.
 

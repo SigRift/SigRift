@@ -89,9 +89,11 @@ def _to_response(a: dict[str, Any]) -> AlertResponse:
 
 def _to_rule_response(r: dict[str, Any]) -> AlertRuleResponse:
     """Convert a raw rule dict to an AlertRuleResponse model."""
+    description = r.get("description")
     return AlertRuleResponse(
         rule_id=r.get("rule_id", ""),
         name=r.get("name", ""),
+        description=description if isinstance(description, str) else "",
         severity=r.get("severity", "warning"),
         conditions=r.get("conditions", []),
         logic=r.get("logic", "AND"),
