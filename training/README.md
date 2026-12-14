@@ -41,6 +41,11 @@ forward/backward and all-reduce gradients.
 Multi-process training uses NCCL on CUDA and gloo on the CPU. MPS has
 no multi-process backend, so `--device mps` under `torchrun` is refused.
 
+Early stopping is decided by each process on its own validation
+split, so under `torchrun` one process can stop while the others keep
+training and wait for it. Until that is shared across processes, set
+`--patience` to at least `--epochs` for multi-process runs.
+
 ## Devices
 
 `--device auto` (the default) trains on CUDA when torch can see a GPU,

@@ -487,7 +487,7 @@ Requirements and caveats:
   is used.
 - **CUDA / cuDNN versions:** the edge image pins `onnxruntime-gpu==1.26.0`,
   which requires **CUDA 12.\*** and **cuDNN 9.\*** on the host/runtime.
-  The CUDA `torch==2.12.0` wheel bundles its own CUDA libs, so it only
+  The CUDA `torch==2.13.0` wheel bundles its own CUDA libs, so it only
   needs a compatible NVIDIA driver. If you run a `cuda`-built edge image
   on a host without those libs, it logs a CUDA-load error and falls back
   to CPU (harmless, but build the default CPU image for CPU hosts).
