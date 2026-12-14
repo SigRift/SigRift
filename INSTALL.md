@@ -320,8 +320,10 @@ bridge container (chmod 0600, auto-deleted after 60 s; read it with
 **flag the admin account so your first
 login is restricted to the change-password endpoint**. You'll be
 prompted to set a real password before anything else in the
-dashboard works. The quickstart script avoids this dance by taking
-your password up front.
+dashboard works. If the bridge cannot write that file, it creates no
+account and refuses to start (`Could not write the generated admin
+password ...`); set `BRIDGE_ADMIN_PASSWORD` and start it again. The
+quickstart script avoids this dance by taking your password up front.
 
 ---
 
@@ -646,6 +648,7 @@ sigrift-bridge sigrift-gateway sigrift-node@local-01`.
   does it auto-generate one, write it to a 0600 file that
   auto-deletes in 60 s, and force you to rotate it before using the
   dashboard (see [Forced password change](#forced-password-change)).
+  If it cannot write that file, it refuses to start instead.
 - **Dashboard is behind auth.** Single-host or not, login with
   username + password is required. Turn on MFA for production use.
 - **Single-host ≠ single-tenant.** Multiple accounts are supported;

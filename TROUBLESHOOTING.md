@@ -1105,6 +1105,10 @@ auto-generate one and write it to `/tmp/sigrift-admin-pw`
 docker compose exec bridge cat /tmp/sigrift-admin-pw
 ```
 
+If the bridge cannot write that file, it creates no account and
+refuses to start (`Could not write the generated admin password ...`);
+set `BRIDGE_ADMIN_PASSWORD` and start it again.
+
 If you're running from source instead of Docker, run the Option A
 snippet directly on the host (inside the project venv, with
 `PYTHONPATH=src` and `NEW_ADMIN_PW` exported) — it writes to the same

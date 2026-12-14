@@ -1252,8 +1252,9 @@ def _write_owner_only_file(path: Path, text: str) -> None:
     try:
         fd = os.open(path, flags, 0o600)
     except FileExistsError:
-        # unlink() removes a symlink itself, never its target.
-        path.unlink()
+        # unlink() removes a symlink itself, never its target.  Gone already
+        # (removed by another process in the meantime) is just as good.
+        path.unlink(missing_ok=True)
         fd = os.open(path, flags, 0o600)
     try:
         if hasattr(os, "fchmod"):
@@ -2276,8 +2277,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         f"username: {admin_user}\npassword: {admin_pass}\n",
                     )
                 except OSError as _pw_err:
-                    logger.warning("Could not write admin password file: %s", _pw_err)
-                    _admin_pw_file = None
+                    # The file is the only place the generated password is
+                    # shown.  Creating the account anyway would leave an
+                    # admin nobody can sign in as, and no later start would
+                    # seed another: the users table would no longer be empty.
+                    raise _RefuseToStart(
+                        "Could not write the generated admin password to "
+                        f"{_admin_pw_file} ({_pw_err.strerror or _pw_err}), so "
+                        "no admin account was created. Set BRIDGE_ADMIN_PASSWORD "
+                        "(in .env for docker compose) and start the bridge again."
+                    ) from _pw_err
                 logger.warning(
                     "No users found. Created default admin user '%s'. "
                     "Password written to %s inside the bridge container "
