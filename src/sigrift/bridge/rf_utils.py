@@ -99,3 +99,17 @@ def estimate_bandwidth(signal_class: str, freq_hz: float = 0.0) -> float | None:
             bw = 200_000
 
     return bw
+
+
+def bandwidth_or_estimate(
+    bandwidth_hz: float | None, signal_class: str | None, freq_hz: float | None
+) -> float | None:
+    """A detection's bandwidth for alert rules: its own, else the estimate.
+
+    The shipped scanner sends no bandwidth and the gateway stores none, so
+    rules on ``bandwidth_hz`` use the estimate for the class and frequency,
+    the value the bridge's own ingest stores.
+    """
+    if bandwidth_hz is not None:
+        return bandwidth_hz
+    return estimate_bandwidth(signal_class or "", freq_hz or 0.0)

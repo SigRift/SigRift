@@ -58,6 +58,7 @@ from sigrift.bridge.models import (
     AlertSeverity,
 )
 from sigrift.bridge.persistence import PersistenceManager
+from sigrift.bridge.rf_utils import bandwidth_or_estimate
 from sigrift.bridge.state import AppState
 from sigrift.bridge.utils import utcnow
 
@@ -623,7 +624,17 @@ async def test_condition_rule(
 
     for det in recent:
         det_dict = det if isinstance(det, dict) else det.__dict__
-        if evaluate_rule(det_dict, test_rule):
+        # Ingest checks a detection stored without a bandwidth (the
+        # gateway's) against the estimate for its class: so does the test.
+        probe = {
+            **det_dict,
+            "bandwidth_hz": bandwidth_or_estimate(
+                det_dict.get("bandwidth_hz"),
+                det_dict.get("signal_class"),
+                det_dict.get("freq_hz"),
+            ),
+        }
+        if evaluate_rule(probe, test_rule):
             matches.append(det_dict)
 
     return {

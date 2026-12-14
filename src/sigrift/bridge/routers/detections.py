@@ -50,7 +50,7 @@ from sigrift.bridge.anomaly.correlator import NodeCorrelator
 from sigrift.bridge.anomaly.fhss import FHSSDetector
 from sigrift.bridge.class_map import normalize_class, normalize_family
 from sigrift.bridge.classification_refiner import refine_classification
-from sigrift.bridge.rf_utils import estimate_bandwidth
+from sigrift.bridge.rf_utils import bandwidth_or_estimate, estimate_bandwidth
 from sigrift.bridge.routers.metrics import record_detection
 from sigrift.bridge.state import AppState
 from sigrift.bridge.storage.aircraft import rejection_summary
@@ -676,7 +676,9 @@ async def _evaluate_condition_rules(
             "anomaly_score": det.anomaly_score,
             "node_id": det.node_id,
             "family": det.family,
-            "bandwidth_hz": det.bandwidth_hz,
+            "bandwidth_hz": bandwidth_or_estimate(
+                det.bandwidth_hz, det.signal_class, det.freq_hz
+            ),
             "confidence": det.confidence,
         }
 
