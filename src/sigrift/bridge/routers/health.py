@@ -205,14 +205,20 @@ def health_check(
         warnings.extend(vault.health_warnings(key_store))
         crypto_key_persistence = vault.state.value
 
-    # Collect nodes still using raw (non-aggregated) ingest endpoints
+    # Collect nodes still using raw (non-aggregated) ingest endpoints.  An
+    # in-memory list that should never fail to read; if it does, /api/health
+    # still answers (with the security warnings above), without the list.
     raw_ingest_node_ids: list[str] = []
     try:
         from sigrift.bridge.routers.detections import get_raw_ingest_nodes
 
         raw_ingest_node_ids = sorted(get_raw_ingest_nodes().keys())
     except Exception:
-        pass
+        logger.warning(
+            "/api/health is answering without the raw-ingest node list: "
+            "listing it failed",
+            exc_info=True,
+        )
 
     resp = BridgeHealthResponse(
         status="ok",
