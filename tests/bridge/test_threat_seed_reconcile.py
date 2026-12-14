@@ -154,8 +154,10 @@ def test_upgrade_updates_every_unmodified_row_once(store, caplog):
     assert {r["name"]: _form(r) for r in after} == TARGETS
     for row in after:
         old = before[row["id"]]
+        # The installer's restore point counts a newer updated_at as data
+        # an automatic rollback would lose.
         assert row["created_at"] == old["created_at"]
-        assert row["updated_at"] != old["updated_at"]
+        assert row["updated_at"] == old["updated_at"]
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO] == [
         f"Threat signatures: {len(R1)} seed rows updated to seed revision 2 "
         f"({expected_off} deactivated), 0 already current, 0 left unchanged "

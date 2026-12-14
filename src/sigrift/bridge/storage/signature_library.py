@@ -2237,7 +2237,8 @@ class SignatureLibraryStore:
         ``sigrift.bridge.threat_seed_history``): it was never edited. Rows at
         this revision, edited rows, renamed rows, user-created rows and
         imported copies are left alone, and nothing is ever deleted or
-        added. Idempotent; runs at every start.
+        added. An updated row keeps its ``created_at`` and ``updated_at``.
+        Idempotent; runs at every start.
 
         An unedited row under a former shipped name
         (:data:`SEED_FORMER_NAMES`) also takes the current name, unless a
@@ -2261,12 +2262,14 @@ class SignatureLibraryStore:
         updated = deactivated = current = 0
         kept: list[str] = []
         changed_definition: list[str] = []
-        now = datetime.now(timezone.utc).isoformat()
         renamed: list[tuple[str, str]] = []
         set_sql = ", ".join(f"{c} = ?" for c in ("name", *SEED_FORM_COLUMNS))
         cas_sql = " AND ".join(f"{c} IS ?" for c in ("name", *SEED_FORM_COLUMNS))
+        # updated_at is left as it is: the new form follows from the release
+        # alone, and the installer's restore point counts a newer updated_at
+        # as data an automatic rollback would lose.
         update_sql = (
-            f"UPDATE reference_signatures SET {set_sql}, updated_at = ? "
+            f"UPDATE reference_signatures SET {set_sql} "
             f"WHERE id = ? AND {cas_sql} "
             "AND embedding IS NULL AND features_48dim IS NULL"
         )
@@ -2318,9 +2321,7 @@ class SignatureLibraryStore:
                     for c in SEED_FORM_COLUMNS
                 ]
                 old_values = [row["name"]] + [row[c] for c in SEED_FORM_COLUMNS]
-                cur = conn.execute(
-                    update_sql, (*new_values, now, row["id"], *old_values)
-                )
+                cur = conn.execute(update_sql, (*new_values, row["id"], *old_values))
                 if cur.rowcount == 1:
                     updated += 1
                     if old["active"] and not target["active"]:
