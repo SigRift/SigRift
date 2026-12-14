@@ -151,6 +151,31 @@ class TestSpectrumConnect:
         asyncio.run(poller.disconnect())
         assert poller.connected is False
 
+    def test_the_status_fallback_asks_the_port_the_node_registered(
+        self, client: TestClient
+    ) -> None:
+        """8080 is only the default: the API reference says so too."""
+        resp = client.post("/api/nodes/register", json={
+            "node_id": "spec-http-02", "host": "10.0.0.8", "port": 9090,
+        })
+        assert resp.status_code == 200
+        with (
+            patch(
+                "sigrift.lib.shiny.spectrum_streamer.SpectrumStreamer.connect",
+                new_callable=AsyncMock,
+                return_value=False,
+            ),
+            patch.object(
+                _NodeSpectrumPoller,
+                "_fetch_node_status",
+                return_value={"service": "rf-scan"},
+            ) as fetch,
+        ):
+            resp = client.post("/api/spectrum/connect", json={"node_id": "spec-http-02"})
+        assert resp.status_code == 200, resp.text
+        assert (resp.json()["source"], resp.json()["port"]) == ("node_poll", 9090)
+        fetch.assert_called_once_with("http://10.0.0.8:9090/")
+
     def test_disconnect_returns_false(self, client: TestClient) -> None:
         resp = client.get("/api/spectrum/disconnect")
         assert resp.status_code == 200

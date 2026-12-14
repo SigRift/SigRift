@@ -3,7 +3,7 @@
 Covers:
   - Session token WebSocket auth (create user session, connect WS with it)
   - Session token auth across ALL WebSocket endpoints
-  - Spectrum viewer lifecycle: connect -> WS stream -> disconnect
+  - Spectrum viewer lifecycle: connect -> open the WS -> disconnect
   - Viewer frames: only the rtl_tcp streamer's, none made up; a node
     without rtl_tcp gets a "no live spectrum" status instead
   - Spectrum config endpoint state after connect/disconnect
@@ -224,7 +224,11 @@ class TestSessionTokenAllWsEndpoints:
 
 
 class TestSpectrumViewerLifecycle:
-    """Full lifecycle: connect to node, verify WS receives frames, disconnect."""
+    """Full lifecycle: connect to a node, open the viewer WS, disconnect.
+
+    The streamer is not started, so the socket is tracked while open and
+    sends no frames (only the reply to a ping), then is cleaned up.
+    """
 
     @patch("sigrift.lib.shiny.spectrum_streamer.SpectrumStreamer.connect", new_callable=AsyncMock, return_value=True)
     @patch("sigrift.lib.shiny.spectrum_streamer.SpectrumStreamer.set_params", new_callable=AsyncMock)
@@ -233,7 +237,7 @@ class TestSpectrumViewerLifecycle:
         self, mock_start, mock_params, mock_conn,
         bridge_app: FastAPI, master_key: str,
     ) -> None:
-        """Connect to node -> open WS -> verify tracked -> disconnect."""
+        """Connect to node -> open WS -> tracked, no frames -> disconnect."""
         app_state: AppState = bridge_app.state.app_state
 
         with TestClient(bridge_app, headers={"X-API-Key": master_key}) as tc:

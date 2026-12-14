@@ -239,8 +239,9 @@ async def spectrum_connect(
 ) -> dict[str, Any]:
     """Connect to a registered node for spectrum streaming.
 
-    Tries rtl_tcp first (port 1234); if unreachable, checks that the
-    node's HTTP service (port 8080) answers and records a ``node_poll``
+    Tries rtl_tcp first (the node's ``rtl_tcp_port``, default 1234); if
+    unreachable, checks that the node's HTTP service (the ``port`` it
+    registered, default 8080) answers and records a ``node_poll``
     connection, whose viewers are told there is no live spectrum.  A stored
     port that is not a whole number from 1 to 65535 reads as that default;
     a node without a valid host is a 409, not a connection attempt.
