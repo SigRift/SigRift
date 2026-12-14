@@ -6,8 +6,9 @@ run through the seeded library. Without evidence, nothing may be reported
 above ``low``; the signatures that need evidence are only listed. With
 power-rise evidence the jammer-type signatures are reported, at most
 ``medium``: ordinary sources raise a frequency's power too, and those cases
-are written down below. Every active signature still matches its own ideal
-signal.
+are written down below. With the evidence this release supplies, 51 of the
+75 active signatures match their own ideal signal; the other 24 wait for
+frame evidence, which nothing collects yet.
 """
 
 from __future__ import annotations
@@ -291,29 +292,68 @@ def test_nothing_is_reported_above_medium_without_frame_evidence(library):
 
 
 # ---------------------------------------------------------------------------
-# Recall: every active signature matches its own ideal signal
+# Recall: what each active signature does with its own ideal signal
 # ---------------------------------------------------------------------------
+
+# Evidence some part of this release supplies: the re-scorer's power rise.
+# Nothing supplies frame evidence yet.
+SUPPLIED = {POWER}
+
+
+def _ideal(seed):
+    family = match_family(seed["signal_class"])
+    cls = "noise" if family == MATCH_ANY else family
+    return (seed["freq_min_hz"] + seed["freq_max_hz"]) / 2, cls
+
+
+def _names(library, seed, evidence, include_gated=False):
+    mid, cls = _ideal(seed)
+    return [
+        m["name"]
+        for m in library.match_by_parameters(
+            mid, cls, evidence=evidence, include_gated=include_gated
+        )
+    ]
 
 
 @pytest.mark.parametrize("seed", _THREAT_SEED_DATA, ids=lambda s: s["name"])
-def test_each_signature_matches_its_own_signal(library, seed):
-    family = match_family(seed["signal_class"])
-    cls = "noise" if family == MATCH_ANY else family
-    mid = (seed["freq_min_hz"] + seed["freq_max_hz"]) / 2
-    evidence = signature_requirements(seed.get("tags", []))
-    names = [
-        m["name"] for m in library.match_by_parameters(mid, cls, evidence=evidence)
-    ]
-    if seed.get("active", True):
+def test_each_signature_with_the_evidence_this_release_supplies(library, seed):
+    """Matches if its evidence is supplied; otherwise is only listed as gated."""
+    reqs = signature_requirements(seed.get("tags", []))
+    names = _names(library, seed, reqs & SUPPLIED)
+    if not seed.get("active", True):
+        assert seed["name"] not in names
+        assert seed["name"] not in _names(library, seed, {POWER, FRAME}, True)
+    elif reqs <= SUPPLIED:
         assert seed["name"] in names
     else:
         assert seed["name"] not in names
-        assert seed["name"] not in [
-            m["name"]
-            for m in library.match_by_parameters(
-                mid, cls, evidence={POWER, FRAME}, include_gated=True
-            )
-        ]
+        assert seed["name"] in _names(library, seed, reqs & SUPPLIED, True)
+
+
+def test_recall_in_this_release():
+    """51 of the 75 active signatures can match; 24 wait for frame evidence.
+
+    41 match on frequency and class alone, as band hints (Test Match and
+    re-scoring); 10 need a power rise, which only re-scoring supplies.
+    """
+    active = [s for s in _THREAT_SEED_DATA if s.get("active", True)]
+    reqs = [signature_requirements(s.get("tags", [])) for s in active]
+    band_hints = sum(1 for r in reqs if not r)
+    power_gated = sum(1 for r in reqs if r and r <= SUPPLIED)
+    waiting = sum(1 for r in reqs if not r <= SUPPLIED)
+    assert (len(active), band_hints, power_gated, waiting) == (75, 41, 10, 24)
+
+
+@pytest.mark.parametrize(
+    "seed",
+    [s for s in _THREAT_SEED_DATA if FRAME in signature_requirements(s.get("tags"))],
+    ids=lambda s: s["name"],
+)
+def test_a_frame_gated_signature_needs_only_its_frame_evidence(library, seed):
+    """The gate, not the band or class, is what keeps these from matching."""
+    names = _names(library, seed, {FRAME})
+    assert (seed["name"] in names) == seed.get("active", True)
 
 
 def test_every_seed_class_compares_as_a_shipped_class():
