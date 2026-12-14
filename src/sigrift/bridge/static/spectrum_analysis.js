@@ -381,8 +381,8 @@ SpectrumAnalysis.prototype._renderActivity = function(activity, hours) {
         ctx.beginPath(); ctx.moveTo(gx, margin.top); ctx.lineTo(gx, h - margin.bottom); ctx.stroke();
     }
 
-    // Class color map
-    var classColors = {};
+    // Class color map (no prototype: any class name gets its own colour)
+    var classColors = Object.create(null);
     var colorPalette = [
         "#58a6ff", "#3fb950", "#f0883e", "#a371f7", "#f85149",
         "#79c0ff", "#56d364", "#d29922", "#bc8cff", "#ff7b72",

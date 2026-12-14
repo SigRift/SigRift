@@ -762,7 +762,7 @@ WifiPanel.prototype._initAnomalyControls = function() {
 };
 
 WifiPanel.prototype._getUniqueFilterValues = function(key) {
-    var vals = {};
+    var vals = Object.create(null);
     for (var i = 0; i < this.wifiAnomalies.length; i++) {
         var a = this.wifiAnomalies[i];
         if (key === "attack") {

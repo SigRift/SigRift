@@ -764,6 +764,31 @@ test('wideband peaks whose class or node is named after an inherited object prop
     }
 });
 
+test('the signal activity plot gives every class its own colour and legend entry, whatever the class is named', async () => {
+    const f = bootDashboard({});
+    await settle();
+    f.load('chart_utils.js', 'spectrum_analysis.js');
+    // A canvas that records the legend text and the colour each dot is filled with.
+    const legend = [], dots = [];
+    const ctx = new Proxy({}, {
+        get: (target, key) => (key in target ? target[key] : (...args) => {
+            if (key === 'fillText') legend.push([args[0], target.fillStyle]);
+            if (key === 'fill') dots.push(target.fillStyle);
+        }),
+        set: (target, key, value) => { target[key] = value; return true; },
+    });
+    const classes = ['constructor', '__proto__', 'toString', 'fm'];
+    const now = Date.now();
+    const activity = classes.map((signal_class, i) => ({ timestamp: new Date(now - 60000 * (i + 1)).toISOString(),
+        freq_hz: 433e6 + i * 1e6, power_dbm: -50 - i, signal_class }));
+    f.context.SpectrumAnalysis.prototype._renderActivity.call({ _activityCanvas: { width: 600, height: 200 }, _activityCtx: ctx }, activity, 4);
+    assert.equal(dots.length, classes.length);
+    assert.ok(dots.every(colour => typeof colour === 'string' && colour.startsWith('#')), JSON.stringify(dots));
+    assert.equal(new Set(dots).size, classes.length, 'each class has its own colour');
+    const entries = legend.filter(([label]) => classes.includes(label));
+    assert.deepEqual(entries.map(([label]) => label), classes, 'every class has a legend entry');
+});
+
 /* ------------------------------------------------------------------ */
 /* Deployment status (deployment.js)                                   */
 /* ------------------------------------------------------------------ */

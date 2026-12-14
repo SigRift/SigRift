@@ -576,7 +576,7 @@ BridgeDashboard.prototype._updateUnackedCritical = function() {
             // Count distinct nodes touched by the open criticals so
             // the operator gets blast-radius at a glance, not just
             // a raw alert count.
-            var nodeSet = {};
+            var nodeSet = Object.create(null);
             for (var i = 0; i < alerts.length; i++) {
                 var nid = alerts[i].node_id;
                 if (nid) nodeSet[nid] = 1;

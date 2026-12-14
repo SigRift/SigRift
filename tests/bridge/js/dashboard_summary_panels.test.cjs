@@ -181,6 +181,8 @@ test('the Unacked Critical card counts open criticals and the nodes they touch, 
     assert.deepEqual(await next([{}, {}]), ['2', '2 open', 'nonzero'], 'criticals without a node name no node count');
     assert.deepEqual(await next(response(503, {})), ['2', '2 open', 'nonzero'], 'a failed lookup does not flap to zero');
     assert.deepEqual(await next({ detail: 'not a list' }), ['0', 'no open criticals', 'zero']);
+    assert.deepEqual(await next([{ node_id: '__proto__' }, { node_id: 'constructor' }, { node_id: 'edge-1' }]),
+        ['3', '3 open — 3 nodes', 'nonzero'], 'node names every object inherits are counted like any other');
 });
 
 test('missing status counters show placeholders, and tab badges appear with a capped count only while non-zero', async () => {

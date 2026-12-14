@@ -247,6 +247,31 @@ test('every grouping the page offers groups anomalies by the stored value, with 
     assert.deepEqual(labels(f), expected.signal_class);
 });
 
+test('node names every object inherits are listed like any other in the feed, the anomaly groups and the filter values', async () => {
+    const feed = [{ signal_class: 'fm', freq_band: '433.92 MHz', node_id: '__proto__', baseline_status: 'constructor' },
+        { signal_class: 'fm', freq_band: '433.92 MHz', node_id: 'edge-1', baseline_status: 'constructor' }];
+    const anomalies = [{ id: 1, detection_id: 'a1', signal_class: 'dmr', node_id: '__proto__', anomaly_score: 0.5 },
+        { id: 2, detection_id: 'a2', signal_class: 'dmr', node_id: 'constructor', anomaly_score: 0.6 },
+        { id: 3, detection_id: 'a3', signal_class: 'fm', node_id: 'toString', anomaly_score: 0.7 }];
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=50')) return { detections: feed };
+        if (url.startsWith('/api/detections/anomalies?limit=50')) return { anomalies, total: 3 };
+        return undefined;
+    } });
+    await f.tick(2000);
+    const row = f.el('det-feed-tbody').querySelector('.det-feed-row');
+    assert.equal(row.querySelectorAll('td')[2].textContent, '__proto__, edge-1');
+    assert.equal(row.querySelector('.baseline-badge').textContent, 'constructor');
+    change(f, f.el('rf-anomaly-group-select'), 'signal_class');
+    const dmr = cards(f).find(card => card.querySelector('strong').textContent === 'dmr');
+    assert.ok(dmr.textContent.includes('Nodes: __proto__, constructor'), dmr.textContent);
+    change(f, f.el('rf-anomaly-group-select'), '');
+    change(f, f.el('rf-anomaly-filter-key'), 'node_id');
+    assert.deepEqual(f.el('rf-anomaly-filter-val').options.map(o => o.value), ['', '__proto__', 'constructor', 'toString']);
+    change(f, f.el('rf-anomaly-filter-val'), 'constructor');
+    assert.equal(f.el('anomaly-count-badge').textContent, '1 / 3');
+});
+
 test('a group label names the radio band of its frequency', async () => {
     const bands = [[0.01, 'VLF'], [0.1, 'LF'], [1, 'MF'], [27.185, 'CB 27 MHz'], [14, 'HF'], [50, 'VHF Low'], [100, 'FM Broadcast'],
         [121.5, 'Aviation VHF'], [146, '2m Amateur'], [160, 'VHF Business'], [140, 'VHF High'], [200, 'VHF'], [315.05, 'ISM 315 MHz'],
@@ -977,6 +1002,36 @@ test('the IQ inventory formats sizes, sample counts, tiers and queue status, and
     f.el('iq-refresh').click();
     await settle();
     assert.equal(stat('size'), '0 B');
+});
+
+test('IQ captures from nodes and classes named after inherited properties become filter values', async () => {
+    const f = panel({ routes: url => (url.startsWith('/api/iq/index')
+        ? [{ detection_id: 'd1', node_id: '__proto__', signal_class: 'constructor' }, { detection_id: 'd2', node_id: 'constructor', signal_class: 'toString' }]
+        : undefined) });
+    await f.tick(4000);
+    assert.deepEqual(f.el('iq-filter-node').options.map(o => o.value), ['', '__proto__', 'constructor']);
+    assert.deepEqual(f.el('iq-filter-class').options.map(o => o.value), ['', 'constructor', 'toString']);
+    f.el('iq-refresh').click();
+    await settle();
+    assert.deepEqual(f.el('iq-filter-node').options.map(o => o.value), ['', '__proto__', 'constructor'], 'a refresh adds no duplicates');
+});
+
+test('the deep dive counts a node named "__proto__" when it lists and corroborates nodes', async () => {
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=50')) return { detections: [{ detection_id: 'd-1', signal_class: 'fm', node_id: 'edge-1' }] };
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=100')) return { detections: [{ node_id: '__proto__' }, { node_id: 'edge-1' }] };
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=200')) return { detections: [{ signal_class: 'fm', node_id: '__proto__' }] };
+        return undefined;
+    } });
+    await settle();
+    const compared = [];
+    f.db.nodeComparison = { show: list => compared.push([...list]) };
+    await openFromFeed(f, 'fm');
+    const multi = f.el('inv-multi-node');
+    assert.equal(multi.querySelector('.inv-step-detail').textContent, 'Corroborated — also seen on 1 other node (__proto__)');
+    f.el('dd-view-nodes').click();
+    await settle();
+    assert.deepEqual(compared, [['__proto__', 'edge-1']]);
 });
 
 test('View on an IQ capture opens the deep dive of that capture', async () => {

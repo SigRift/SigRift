@@ -204,7 +204,7 @@ DetectionDashboard.prototype._getRfAnomalyField = function(a, key) {
 };
 
 DetectionDashboard.prototype._getRfUniqueFilterValues = function(key) {
-    var seen = {};
+    var seen = Object.create(null);
     var vals = [];
     for (var i = 0; i < this.anomalies.length; i++) {
         var v = this._getRfAnomalyField(this.anomalies[i], key);
@@ -703,7 +703,7 @@ DetectionDashboard.prototype._renderFeed = function() {
                 representative: det,
                 signal_class: det.signal_class || "unknown",
                 freq_band: det.freq_band || "--",
-                nodes: {},
+                nodes: Object.create(null),
                 count: 0,
                 totalConf: 0,
                 totalSNR: 0,
@@ -711,7 +711,7 @@ DetectionDashboard.prototype._renderFeed = function() {
                 anomaly: false,
                 totalAnomalyScore: 0,
                 anomalyScoreCount: 0,
-                baselineStatuses: {}
+                baselineStatuses: Object.create(null)
             };
         }
         var g = groups[key];
@@ -1167,7 +1167,7 @@ DetectionDashboard.prototype._renderAnomalyQueueGrouped = function(c, filtered) 
                 max_score: 0,
                 max_score_idx: -1,
                 total_seen: 0,
-                nodes: {},
+                nodes: Object.create(null),
                 first_ts: a.timestamp || a.detected_at,
                 last_ts: a.timestamp || a.detected_at,
                 has_iq: false
@@ -1624,7 +1624,7 @@ DetectionDashboard.prototype._showDeepDive = function(detection) {
         s.db.apiFetch("/api/detections/recent?minutes=60&limit=100")
             .then(function(d) {
                 var dets = (d && d.detections) ? d.detections : (Array.isArray(d) ? d : []);
-                var nodeSet = {};
+                var nodeSet = Object.create(null);
                 for (var i = 0; i < dets.length; i++) { if (dets[i].node_id) nodeSet[dets[i].node_id] = true; }
                 var nodes = Object.keys(nodeSet);
                 if (window.dashboard && window.dashboard.nodeComparison && nodes.length >= 2) {
@@ -2197,7 +2197,7 @@ DetectionDashboard.prototype._renderInvestigationChecklist = function(det) {
         .then(function(d) {
             var dets = (d && d.detections) ? d.detections : (Array.isArray(d) ? d : []);
             var cls = det.signal_class || "";
-            var otherNodes = {};
+            var otherNodes = Object.create(null);
             for (var i = 0; i < dets.length; i++) {
                 if (dets[i].signal_class === cls && dets[i].node_id && dets[i].node_id !== nodeId) {
                     otherNodes[dets[i].node_id] = true;
@@ -2497,7 +2497,7 @@ DetectionDashboard.prototype._fetchIQCaptures = function() {
         }
         if (empty) empty.style.display = "none";
 
-        var nodes = {}, classes = {};
+        var nodes = Object.create(null), classes = Object.create(null);
         var html = "";
         s._iqRowsById = {};
         for (var i = 0; i < rows.length; i++) {
@@ -2628,7 +2628,7 @@ function _populateSelect(id, valMap) {
     var sel = document.getElementById(id);
     if (!sel) return;
     var current = sel.value;
-    var existing = {};
+    var existing = Object.create(null);
     for (var i = 0; i < sel.options.length; i++) existing[sel.options[i].value] = true;
     var keys = Object.keys(valMap).sort();
     for (var j = 0; j < keys.length; j++) {
