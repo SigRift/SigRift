@@ -961,8 +961,9 @@
                         <div class="card-content">
                             <p style="color:var(--text-secondary);font-size:0.85em;margin-bottom:16px;">
                                 Each weight controls how much that dimension contributes to the final anomaly score.
-                                Signature match is used when stored RF anomalies are re-scored; it adds only when a
-                                signature's required evidence is present. The live gateway score does not use signatures.
+                                Signature match is used when the bridge scores an RF anomaly (summary uploads' high-anomaly
+                                detections, and re-scoring); it adds only when a signature's required evidence is present.
+                                The live gateway score does not use signatures.
                                 Total: <span id="scorer-total" style="font-weight:bold;">--</span>
                             </p>
                             <div id="scorer-weights-container" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"></div>

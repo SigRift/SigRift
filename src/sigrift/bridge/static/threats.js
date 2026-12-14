@@ -139,7 +139,7 @@
                 el = document.getElementById('threat-stat-split');
                 if (el) {
                     // Active signatures that need frame evidence cannot match:
-                    // nothing collects that evidence in this release.
+                    // nothing passes that evidence to matching in this release.
                     var waiting = data.threat_needs_frame_evidence_count || 0;
                     el.textContent = data.threat_count != null
                         ? data.threat_count + ' active' +
@@ -147,7 +147,7 @@
                             ' \u00b7 ' + (data.threat_inactive_count || 0) + ' inactive'
                         : '--';
                     el.title = waiting
-                        ? 'Signatures that need decoded Wi-Fi, Bluetooth, 802.15.4 or drone-link frames do not match yet: no part of this release collects that evidence.'
+                        ? 'Signatures that need decoded Wi-Fi, Bluetooth, 802.15.4 or drone-link frames do not match yet: nothing in this release supplies frame evidence to signature matching.'
                         : '';
                 }
 

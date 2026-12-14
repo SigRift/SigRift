@@ -1064,14 +1064,16 @@ async def post_ingest(
     Stages: edge-decoded message storage, ``protocol_decode`` job queueing,
     RF baseline updates, the activity log, FHSS and cross-node correlation
     (every ``_ANALYSIS_EVERY_N``-th batch per node), cross-sensor
-    correlation, whitelist / calibration / drift, signature matching, the
-    ``rf_anomalies`` rows, anomaly alerts, condition alert rules (their
-    ``trigger_count`` is persisted) and watch-band alerts — with webhooks,
-    syslog and the alert WebSocket feed for every alert created.
+    correlation, whitelist / calibration / drift, the ``rf_anomalies``
+    rows (scored by the bridge's scorer, whose threat-signature term needs
+    a signature's required evidence), anomaly alerts, condition alert
+    rules (their ``trigger_count`` is persisted) and watch-band alerts —
+    with webhooks, syslog and the alert WebSocket feed for every alert
+    created.
 
     *native_analysis*: the gateway already ran FHSS detection, cross-node
     correlation and the ``rf_anomalies`` upsert for this batch, so those
-    stages (and the signature matching that only feeds ``rf_anomalies``)
+    stages, and with them the bridge's scoring and signature evidence,
     are skipped instead of storing everything twice.
 
     Each stage is isolated (:class:`_Stage`).  Returns ``alerts_created``,

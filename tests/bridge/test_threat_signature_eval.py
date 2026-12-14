@@ -334,8 +334,9 @@ def test_each_signature_with_the_evidence_this_release_supplies(library, seed):
 def test_recall_in_this_release():
     """51 of the 75 active signatures can match; 24 wait for frame evidence.
 
-    41 match on frequency and class alone, as band hints (Test Match and
-    re-scoring); 10 need a power rise, which only re-scoring supplies.
+    41 match on frequency and class alone, as band hints (Test Match only;
+    they add nothing to a score); 10 need a power rise, which only the
+    bridge's scorer supplies (RF anomalies it stores or re-scores).
     """
     active = [s for s in _THREAT_SEED_DATA if s.get("active", True)]
     reqs = [signature_requirements(s.get("tags", [])) for s in active]
