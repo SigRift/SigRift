@@ -385,6 +385,12 @@ SpectrumViewer.prototype._connectWS = function() {
                 return;
             }
             if (self.paused) return;
+            // The known bands in view belong to this frame: set them before
+            // it is drawn, so its markers are not the previous frame's.
+            if (data.signals) {
+                self.signals = data.signals;
+                self._renderSignalList();
+            }
             if (data.magnitudes_db) {
                 if (!self._live) {
                     self._live = true;
@@ -430,10 +436,6 @@ SpectrumViewer.prototype._connectWS = function() {
 
                 self._renderFFT(mags);
                 self._addWaterfallRow(mags);
-            }
-            if (data.signals) {
-                self.signals = data.signals;
-                self._renderSignalList();
             }
         } catch(e) {
             console.error("spectrum: onmessage error:", e);
@@ -644,7 +646,7 @@ SpectrumViewer.prototype._drawSignalMarkers = function(ctx, w, h, fftLen) {
     for (var i = 0; i < this.signals.length; i++) {
         var sig = this.signals[i];
         var sigCenter = sig.center_hz || 0;
-        var sigBw = sig.bandwidth_hz || 0;
+        var sigBw = sig.bw_hz || 0;  // the streamer names a band's width bw_hz
 
         if (sigCenter < fMin || sigCenter > fMax) continue;
 

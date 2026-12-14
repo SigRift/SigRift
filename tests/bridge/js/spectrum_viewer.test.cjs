@@ -78,3 +78,32 @@ test('rtl_tcp frames show "Streaming" once one arrives and list the bands in ran
     assert.equal(f.badge(), 'Connected');
     assert.deepEqual(f.warnings.filter(line => line.startsWith('spectrum: onmessage')), []);
 });
+
+/* A 2D context that records each drawing call with the fill style it used. */
+function recordingContext() {
+    const calls = [], state = {};
+    const ctx = new Proxy(state, {
+        get: (target, key) => (key in target ? target[key]
+            : (...args) => { calls.push({ name: key, args, fillStyle: target.fillStyle }); return { addColorStop() {} }; }),
+        set: (target, key, value) => { target[key] = value; return true; },
+    });
+    return { ctx, calls };
+}
+
+test('a known band is shaded across its width in the plot', async () => {
+    const f = await connectedViewer('rtl_tcp');
+    const viewer = f.db.spectrumViewer;
+    viewer.wfCtx = null;
+    viewer.fftCanvas.width = 1000;
+    viewer.fftCanvas.height = 220;
+    const { ctx, calls } = recordingContext();
+    viewer.fftCtx = ctx;
+    f.ws.open();
+
+    // The streamer sends each band's width as bw_hz.
+    const band = { name: 'ISM 433 MHz', center_hz: 433.92e6, bw_hz: 1.024e6, expected_classes: ['ook'] };
+    f.ws.message({ type: 'spectrum', magnitudes_db: [-80, -40, -80], fc: 433.92, bw: 2.048, signals: [band] });
+    const shading = calls.filter(call => call.name === 'fillRect' && call.fillStyle === 'rgba(163, 113, 247, 0.15)');
+    // Half the 2.048 MHz view, centred: 250 px to 750 px of 1000.
+    assert.deepEqual(shading.map(call => call.args), [[250, 0, 500, 200]]);
+});
