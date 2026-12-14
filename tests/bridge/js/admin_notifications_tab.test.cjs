@@ -141,6 +141,7 @@ test('the webhook list shows each URL\'s scheme, host and port only: a path, que
         ['https://[2001:db8::1]:9000/hook/tok3n', 'https://[2001:db8::1]:9000/***'],
         [' HTTPS://Receiver.Example/tok3n ', 'https://receiver.example/***'],
         ['ftp://files.example/tok3n', '[redacted]'],
+        ['https:tok3n', '[redacted]'],
         ['not a url tok3n', '[redacted]'],
         [undefined, '[redacted]'],
     ];
@@ -152,6 +153,37 @@ test('the webhook list shows each URL\'s scheme, host and port only: a path, que
     // Edit still fills in the full URL: the form needs it to save the webhook unchanged.
     await page.click(tbody.querySelector('[data-wh-edit="wh0"]'));
     assert.equal(page.byId('webhook-url-input').value, shown[0][0]);
+});
+
+test('a webhook named after its full URL, as unnamed webhooks were before 0.2.0, shows that name masked in the list and the delivery log', async () => {
+    const TOKEN_URL = 'https://hooks.example/services/T000/B000/tok3n';
+    const names = [
+        [TOKEN_URL, 'https://hooks.example/***'],
+        [' HTTP://Receiver.Example:8080/in?a=1&amp;key=tok3n', 'http://receiver.example:8080/***'],
+        ['https:tok3n', '[redacted]'],
+        ['Ops room', 'Ops room'],
+        ['httpd tok3n relay', 'httpd tok3n relay'],
+        ['hooks.example/tok3n', 'hooks.example/tok3n'],
+    ];
+    const page = await notificationsTab({
+        webhooks: names.map(([name], i) => ({ id: 'wh' + i, name, url: TOKEN_URL, enabled: true })),
+        log: [
+            { timestamp: '2026-11-10T11:00:00Z', webhook_id: 'wh0', webhook_name: TOKEN_URL, alert_id: 'alert_1', severity: 'critical', success: false, error: 'HTTP 400' },
+            { timestamp: '2026-11-10T11:05:00Z', webhook_id: 'wh3', webhook_name: 'Ops room', alert_id: 'alert_2', severity: 'warning', success: true },
+        ],
+    });
+    const tbody = page.byId('admin-webhooks-tbody');
+    assert.deepEqual(tbody.querySelectorAll('tr').map(row => cell(row, 'Name').textContent), names.map(([, shown]) => shown));
+    assert.equal(tbody.querySelectorAll('tr').filter(row => row.innerHTML.includes('tok3n')).length, 2,
+        'only names that are not URLs are shown as stored');
+    assert.ok(!cell(tbody.querySelectorAll('tr')[0], 'Name').innerHTML.includes('tok3n'));
+    const log = page.byId('admin-delivery-log-tbody');
+    assert.deepEqual(log.querySelectorAll('tr').map(row => cell(row, 'Webhook').textContent), ['Ops room', 'https://hooks.example/***']);
+    assert.ok(!log.innerHTML.includes('tok3n'), 'no part of a token reaches the delivery log');
+
+    // Edit still fills in the stored name, so saving keeps it.
+    await page.click(tbody.querySelector('[data-wh-edit="wh0"]'));
+    assert.equal(page.byId('webhook-name-input').value, TOKEN_URL);
 });
 
 test('creating a webhook shows its signing secret once, in the copy dialog, and the page keeps none of it', async () => {
@@ -201,6 +233,17 @@ test('creating a webhook shows its signing secret once, in the copy dialog, and 
     await page.click(page.byId('webhook-save-btn'));
     assert.match(page.modal().textContent.replace(/\s+/g, ' '), /Webhook: https:\/\/receiver\.example\/\*\*\*/);
     assert.equal(page.modal().querySelector('#admin-rawkey-code').textContent, 'second');
+    await page.acknowledge(true);
+    await page.click(page.button('Done'));
+
+    // A name typed as the full URL is masked in the dialog, as in the list.
+    answer = () => reply(201, { webhook: { id: 'wh_2b', name: 'https://receiver.example/tok3n' }, signing_secret: 'third' });
+    await page.click(page.byId('admin-add-webhook-btn'));
+    page.byId('webhook-url-input').value = 'https://receiver.example/tok3n';
+    page.byId('webhook-name-input').value = 'https://receiver.example/tok3n';
+    await page.click(page.byId('webhook-save-btn'));
+    assert.match(page.modal().textContent.replace(/\s+/g, ' '), /Webhook: https:\/\/receiver\.example\/\*\*\*/);
+    assert.ok(!page.modal().innerHTML.includes('tok3n'));
     await page.acknowledge(true);
     await page.click(page.button('Done'));
 

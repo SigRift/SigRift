@@ -2827,7 +2827,7 @@ AdminPanel.prototype._saveWebhook = function() {
                     idLabel: "Webhook",
                     // The name as typed (the server stores it HTML-escaped),
                     // else the server's default: the masked URL.
-                    keyId: name || wh.name || wh.id,
+                    keyId: webhookDisplayName(name || wh.name || wh.id),
                     rawKey: d.signing_secret,
                     extraHtml: "<div style=\"margin-top:8px;color:var(--text-secondary);\">"
                         + "Each delivery carries <code>X-Bridge-Signature: sha256=&lt;hex&gt;</code>, the HMAC-SHA256 "
@@ -2847,11 +2847,23 @@ AdminPanel.prototype._saveWebhook = function() {
    their token in the path. Anything that is not an http(s) URL with a host
    shows as "[redacted]". */
 function maskWebhookUrl(url) {
-    var u;
-    try { u = new URL(String(url == null ? "" : url).trim()); } catch (_) { return "[redacted]"; }
+    var u, text = String(url == null ? "" : url).trim();
+    // As for the server's urlsplit, only "scheme://" starts a host: the
+    // browser would read "https:tok3n" as host "tok3n".
+    if (!/^https?:\/\//i.test(text)) return "[redacted]";
+    try { u = new URL(text); } catch (_) { return "[redacted]"; }
     if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return "[redacted]";
     var rest = (u.pathname && u.pathname !== "/") || u.search || u.hash;
     return u.protocol + "//" + u.host + (rest ? "/***" : "");
+}
+
+/* A webhook's name as the console shows it. Before 0.2.0 a webhook created
+   without a name was named after its full URL, and such names are still
+   stored; a name that is an http(s) URL is masked like the URL itself, as
+   the server's webhook_log_name does in its logs. */
+function webhookDisplayName(name) {
+    var text = String(name == null ? "" : name);
+    return /^\s*https?:/i.test(text) ? maskWebhookUrl(text) : text;
 }
 
 AdminPanel.prototype._renderWebhooks = function(webhooks) {
@@ -2884,7 +2896,7 @@ AdminPanel.prototype._renderWebhooks = function(webhooks) {
         var toggleLabel = w.enabled ? "Disable" : "Enable";
 
         h += "<tr>"
-            + "<td data-label=\"Name\">" + esc(w.name) + "</td>"
+            + "<td data-label=\"Name\">" + esc(webhookDisplayName(w.name)) + "</td>"
             + "<td data-label=\"URL\"><code style=\"font-size:11px;\">" + esc(maskWebhookUrl(w.url)) + "</code></td>"
             + "<td data-label=\"Severity\">" + sevBadges + "</td>"
             + "<td data-label=\"Enabled\">" + enabledLabel + "</td>"
@@ -3005,7 +3017,7 @@ AdminPanel.prototype._renderDeliveryLog = function(entries) {
         var sevIcon = (typeof window.severityIcon === "function") ? window.severityIcon(e.severity) : "";
         h += "<tr>"
             + "<td data-label=\"Time\">" + fmtTime(e.timestamp) + "</td>"
-            + "<td data-label=\"Webhook\">" + esc(e.webhook_name || e.webhook_id) + "</td>"
+            + "<td data-label=\"Webhook\">" + esc(webhookDisplayName(e.webhook_name || e.webhook_id)) + "</td>"
             + "<td data-label=\"Alert\"><code>" + esc(e.alert_id || "--") + "</code></td>"
             + "<td data-label=\"Severity\"><span class=\"severity-badge " + esc(e.severity || "") + "\">" + sevIcon + esc(e.severity || "--") + "</span></td>"
             + "<td data-label=\"Status\" style=\"" + statusCls + "\">" + esc(statusTxt) + "</td>"
