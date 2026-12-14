@@ -322,6 +322,33 @@ test('node IDs named like Object.prototype members compare as any other while ti
     assert.deepEqual(page.writes().map(r => r.method + ' ' + r.url), ['POST /api/admin/config-snapshots', 'DELETE /api/admin/config-snapshots/9']);
 });
 
+test('webhooks are compared as the server shows them: masked, yet a changed URL path or a rotated secret still shows', async () => {
+    // GET /api/admin/config-snapshots/<id> masks each webhook's URL past the
+    // host and its signing secret, each with a fingerprint of the real value.
+    const hook = (url, secret) => ({ id: 'wh1', name: 'SOC', url, signing_secret: secret, enabled: true });
+    const a = { id: 2, files: { 'webhooks.json': { webhooks: [hook('https://hooks.example/*** (#1a2b3c4d)', '[redacted] (#0f0f0f0f)')] } } };
+    const b = { id: 3, files: { 'webhooks.json': { webhooks: [hook('https://hooks.example/*** (#5e6f7a8b)', '[redacted] (#a0a0a0a0)')] } } };
+    const page = await compareStored(a, b);
+    const { summary, files: [file] } = diffOf(page);
+    assert.equal(summary, '4 changes across 1 file');
+    assert.deepEqual(file.lines.filter(line => /^[-+]/.test(line)), [
+        '-       "url": "https://hooks.example/*** (#1a2b3c4d)",',
+        '-       "signing_secret": "[redacted] (#0f0f0f0f)",',
+        '+       "url": "https://hooks.example/*** (#5e6f7a8b)",',
+        '+       "signing_secret": "[redacted] (#a0a0a0a0)",',
+    ]);
+    // The same masked values compare as unchanged.
+    const same = await compareStored(a, { ...a, id: 3 });
+    assert.equal(diffOf(same).summary, '0 changes across 1 file');
+});
+
+test('the snapshot detail says webhook secrets and URL paths are masked there, and that a restore puts back the stored values', async () => {
+    const page = await versionTab();
+    const help = page.byId('tab-version').querySelector('[data-help-label="Snapshot Detail"]').getAttribute('data-help');
+    assert.match(help, /Webhook signing secrets, and webhook URLs past the host and port, are masked here; a restore puts back the stored values\./);
+    assert.match(help, /use Rotate secret under Notifications/);
+});
+
 test('two snapshots without files compare as nothing to show', async () => {
     const page = await versionTab({ stored: { 2: { id: 2 }, 3: { id: 3, files: {} } } });
     await tick(page, 2, true);

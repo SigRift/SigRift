@@ -147,6 +147,46 @@ def _audit_value(key: str, value: Any) -> Any:
     return value
 
 
+def redact_webhooks_file(content: Any) -> Any:
+    """``webhooks.json`` as a configuration view shows it.
+
+    Each webhook's URL, and a name that is an http(s) URL, is written as the
+    audit log writes it (``_audit_url``: scheme, host and port, the rest
+    masked, plus a keyed fingerprint of the full value), and its signing
+    secret as ``[redacted]`` plus a keyed fingerprint.  The fingerprints
+    keep a comparison of two views truthful: a changed address or a rotated
+    secret still shows as a change, without either value.  A file that is
+    not an object, a webhook list that is not a list and a webhook that is
+    not an object (none of which SigRift writes) are not shown at all.
+    Only the view is redacted: what is stored, and restored, is unchanged.
+    """
+    if not isinstance(content, dict):
+        return "[redacted]"
+    if "webhooks" not in content:
+        return content
+    webhooks = content["webhooks"]
+    if not isinstance(webhooks, list):
+        return {**content, "webhooks": "[redacted]"}
+    shown = []
+    for webhook in webhooks:
+        if not isinstance(webhook, dict):
+            shown.append("[redacted]")
+            continue
+        webhook = dict(webhook)
+        for key in ("url", "name"):
+            if key in webhook:
+                webhook[key] = _audit_value(key, webhook[key])
+        secret = webhook.get("signing_secret")
+        if secret is not None:
+            webhook["signing_secret"] = (
+                f"[redacted] (#{audit_fingerprint(secret)})"
+                if isinstance(secret, str) and secret
+                else "[redacted]"
+            )
+        shown.append(webhook)
+    return {**content, "webhooks": shown}
+
+
 # ---------------------------------------------------------------------------
 # Request models
 # ---------------------------------------------------------------------------

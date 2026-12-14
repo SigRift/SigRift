@@ -833,14 +833,28 @@ async def get_config_snapshot(
     request: Request,
     _key_id: str = Depends(_admin_rate_limit),
 ) -> dict[str, Any]:
-    """Get snapshot detail with file contents."""
+    """Get snapshot detail with file contents.
+
+    ``webhooks.json`` is shown redacted (``redact_webhooks_file``): webhook
+    signing secrets, and the path, query and fragment of webhook URLs,
+    which chat services use as a token, never leave the server here.  A
+    restore reads the stored snapshot, not this view, so it puts back the
+    real values.
+    """
     from sigrift.bridge.persistence import PersistenceManager
+    from sigrift.bridge.routers.webhook_management import redact_webhooks_file
 
     store = _get_detection_store(request)
     conn = store.get_connection()
     snap = PersistenceManager.get_config_snapshot(conn, snapshot_id)
     if snap is None:
         raise HTTPException(status_code=404, detail=f"Snapshot {snapshot_id} not found")
+    files = snap.get("files")
+    if isinstance(files, dict) and "webhooks.json" in files:
+        snap["files"] = {
+            **files,
+            "webhooks.json": redact_webhooks_file(files["webhooks.json"]),
+        }
     return {"snapshot": snap}
 
 
