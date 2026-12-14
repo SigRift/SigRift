@@ -3036,6 +3036,9 @@ BridgeDashboard.prototype.activateTab = function(tabName) {
     if (s.zigbeePanel) {
         if (tabName === "zigbee") s.zigbeePanel.activate(); else s.zigbeePanel.deactivate();
     }
+    if (s.correlationView) {
+        if (tabName === "rf") s.correlationView.start(); else s.correlationView.stop();
+    }
     if (s.tdoaView) {
         if (tabName === "rf") s.tdoaView.start(); else s.tdoaView.stop();
     }
@@ -4275,6 +4278,9 @@ document.addEventListener("DOMContentLoaded", function() {
     }
     if (typeof SignalBrowser === "function") {
         window.dashboard.signalBrowser = new SignalBrowser(window.dashboard);
+    }
+    if (typeof CorrelationView === "function") {
+        window.dashboard.correlationView = new CorrelationView(window.dashboard);
     }
     if (typeof WifiPanel === "function") {
         window.dashboard.wifiPanel = new WifiPanel(window.dashboard);

@@ -958,8 +958,9 @@
                 </div>
             </section>
 
-            <!-- Cross-Node Correlation Panel -->
-            <section class="card" id="panel-correlation">
+            <!-- Cross-Node Correlation Panel: hidden until two or more nodes
+                 report detections (correlation.js shows it) -->
+            <section class="card" id="panel-correlation" hidden>
                 <div class="card-header" data-collapse="correlation">
                     <h2 class="card-title" data-help-label="Cross-Node Correlation" data-help="Looks for observations that may describe the same activity across nodes. Similar timing and frequency are clues, not proof of a common transmitter.">Cross-Node Correlation</h2>
                     <span class="card-badge" id="corr-cluster-badge">0</span>
@@ -989,8 +990,8 @@
                     <!-- Time range controls -->
                     <div class="detection-feed-controls">
                         <div class="det-time-range">
-                            <button class="corr-range-btn active" data-corr-range="1">1h</button>
-                            <button class="corr-range-btn" data-corr-range="4">4h</button>
+                            <button class="corr-range-btn" data-corr-range="1">1h</button>
+                            <button class="corr-range-btn active" data-corr-range="4">4h</button>
                             <button class="corr-range-btn" data-corr-range="24">24h</button>
                             <button class="corr-range-btn" data-corr-range="168">7d</button>
                         </div>
@@ -1016,8 +1017,9 @@
                 </div>
             </section>
 
-            <!-- TDOA Geolocation Panel -->
-            <section class="card" id="panel-tdoa">
+            <!-- TDOA Geolocation Panel: hidden, nothing in this edition
+                 serves or renders TDOA estimates -->
+            <section class="card" id="panel-tdoa" hidden>
                 <div class="card-header" data-collapse="tdoa">
                     <h2 class="card-title" data-help-label="TDOA Geolocation" data-help="Estimates locations from arrival-time differences when suitable observations exist. Accurate timing and known node positions are required; estimates can be uncertain.">TDOA Geolocation</h2>
                     <span class="card-badge" id="tdoa-count-badge">0</span>
@@ -1253,10 +1255,13 @@
                     </div>
 
                     
-                    <!-- Device Fingerprint Clusters -->
+                    <!-- Device Fingerprint Clusters: hidden, nothing in this
+                         edition fills them -->
+                    <div id="wifi-fp-section" hidden>
                     <h3 class="sub-heading" data-help-label="Device Clusters" data-help="Groups observations using available fingerprints and timing. A group is an inference, not a verified persistent physical identity.">Device Clusters <span class="card-badge" id="wifi-fp-count-badge">0</span></h3>
                     <div id="wifi-fp-cluster-list"></div>
                     <div id="wifi-fp-detail" style="display:none;margin-top:12px;padding:12px;background:var(--card-bg);border:1px solid var(--border);border-radius:6px;"></div>
+                    </div>
                     
                 </div>
             </section>
@@ -1387,8 +1392,9 @@
                 </div>
             </section>
 
-            <!-- Wideband Monitor -->
-            <section class="card" id="panel-wideband-monitor">
+            <!-- Wideband Monitor and Detected Peaks: hidden until a node has
+                 posted a wideband snapshot (spectrum_analysis.js shows them) -->
+            <section class="card" id="panel-wideband-monitor" hidden>
                 <div class="card-header" data-collapse="wideband-monitor">
                     <h2 class="card-title" data-help-label="Wideband Monitor" data-help="Displays available wideband spectrum data. Hardware coverage and scan settings determine which frequencies can be observed.">Wideband Monitor</h2>
                     <div style="display:flex;gap:8px;align-items:center;">
@@ -1412,7 +1418,7 @@
             </section>
 
             <!-- Unclassified Peaks -->
-            <section class="card" id="panel-wideband-peaks">
+            <section class="card" id="panel-wideband-peaks" hidden>
                 <div class="card-header" data-collapse="wideband-peaks">
                     <h2 class="card-title" data-help-label="Detected Peaks" data-help="Lists peaks found in the available spectrum. A peak indicates signal energy, not a confirmed device or threat.">Detected Peaks</h2>
                     <span class="card-badge" id="wb-peaks-badge">0</span>
@@ -2457,18 +2463,18 @@
     <script src="{{ url_for('static', path='known_signals.js') }}?v=4"></script>
     <script src="{{ url_for('static', path='alert_analysis.js') }}?v=1"></script>
     <script src="{{ url_for('static', path='setup_checklist.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='dashboard.js') }}?v=1021"></script>
+    <script src="{{ url_for('static', path='dashboard.js') }}?v=1022"></script>
     <script src="{{ url_for('static', path='detections.js') }}?v=46"></script>
     <script src="{{ url_for('static', path='node_compare.js') }}?v=28"></script>
     <script src="{{ url_for('static', path='spectrum.js') }}?v=31"></script>
     <script src="{{ url_for('static', path='signals.js') }}?v=29"></script>
     <script src="{{ url_for('static', path='wifi.js') }}?v=41"></script>
     <script src="{{ url_for('static', path='geo_map.js') }}?v=36"></script>
-    <script src="{{ url_for('static', path='spectrum_analysis.js') }}?v=38"></script>
+    <script src="{{ url_for('static', path='spectrum_analysis.js') }}?v=39"></script>
     <script src="{{ url_for('static', path='spectrogram_viewer.js') }}?v=29"></script>
     <script src="{{ url_for('static', path='bluetooth.js') }}?v=38"></script>
     <script src="{{ url_for('static', path='zigbee.js') }}?v=38"></script>
-    <script src="{{ url_for('static', path='correlation.js') }}?v=28"></script>
+    <script src="{{ url_for('static', path='correlation.js') }}?v=29"></script>
     <script src="{{ url_for('static', path='maps.js') }}?v=30"></script>
     <script src="{{ url_for('static', path='adsb.js') }}?v=4"></script>
     <script src="{{ url_for('static', path='drone.js') }}?v=3"></script>

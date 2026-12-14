@@ -2,6 +2,8 @@
  * The Bridge — Cross-Node Correlation Dashboard
  * Matrix heatmap, multi-node timeline, and cluster cards
  * for visualizing correlated detections across nodes.
+ * The panel stays hidden until two or more nodes have reported detections
+ * in the selected range; until then only the clusters endpoint is asked.
  * Security: All dynamic content HTML-escaped via esc().
  */
 "use strict";
@@ -14,6 +16,7 @@ function CorrelationView(dashboard) {
     this.db = dashboard;
     this.rangeHours = 4;
     this._pollTimer = null;
+    this._shown = false;
     this._initControls();
 }
 
@@ -51,6 +54,7 @@ CorrelationView.prototype._initControls = function() {
 /* -- Start / Stop polling --------------------------------------- */
 
 CorrelationView.prototype.start = function() {
+    if (this._pollTimer) return;
     this.refresh();
     var self = this;
     this._pollTimer = setInterval(function() { self.refresh(); }, 30000);
@@ -66,17 +70,38 @@ CorrelationView.prototype.refresh = function() {
     var self = this;
     var h = self.rangeHours;
 
-    // Fetch all three endpoints in parallel
+    if (self._shown) self._refreshDetails(h);
+
+    // The clusters reply says how many nodes reported: with fewer than two
+    // there is nothing to correlate, and the panel stays hidden.  Once shown
+    // it stays, so the range buttons do not vanish under the operator.
+    self.db.apiFetch("/api/detections/correlations/clusters?hours=" + h + "&limit=20")
+        .then(function(d) {
+            if (!self._shown) {
+                if (!d || !(d.total_active_nodes >= 2)) return;
+                self._show();
+                self._refreshDetails(h);
+            }
+            self._renderClusters(d);
+            self._updateKPIs(d);
+        })
+        .catch(function() {});
+};
+
+CorrelationView.prototype._show = function() {
+    this._shown = true;
+    var panel = document.getElementById("panel-correlation");
+    if (panel) panel.hidden = false;
+};
+
+CorrelationView.prototype._refreshDetails = function(h) {
+    var self = this;
     self.db.apiFetch("/api/detections/correlations/matrix?hours=" + h)
         .then(function(d) { self._renderMatrix(d); })
         .catch(function() {});
 
     self.db.apiFetch("/api/detections/correlations/timeline?hours=" + h + "&buckets=60")
         .then(function(d) { self._renderTimeline(d); })
-        .catch(function() {});
-
-    self.db.apiFetch("/api/detections/correlations/clusters?hours=" + h + "&limit=20")
-        .then(function(d) { self._renderClusters(d); self._updateKPIs(d); })
         .catch(function() {});
 
     self.db.apiFetch("/api/detections/correlations/summary")

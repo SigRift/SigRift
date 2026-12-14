@@ -502,6 +502,11 @@ function _saGetColormap() {
 
 /* ================================================================
    WidebandMonitor — real-time PSD plot with peak overlay
+   ----------------------------------------------------------------
+   Wideband snapshots come only from edge nodes that run the optional
+   spectrum sweeper (POST /api/spectrum/snapshots).  The Wideband Monitor
+   and Detected Peaks panels stay hidden while no node has posted one;
+   until then only /api/spectrum/monitor is asked.
    ================================================================ */
 
 function WidebandMonitor(dashboard) {
@@ -515,6 +520,7 @@ function WidebandMonitor(dashboard) {
     this._showComparison = false;
     this._peaksGroupBy = "frequency";
     this._expandedGroups = Object.create(null);  // tracks which groups the user has expanded
+    this._hasData = false;  // a node has posted a snapshot: the panels are shown
 
     this._initControls();
 }
@@ -569,11 +575,15 @@ WidebandMonitor.prototype.deactivate = function() {
 
 WidebandMonitor.prototype.refresh = function() {
     this._loadMonitor();
-    this._loadPeaks();
-    this._loadNodes();
-    if (this._showComparison) {
-        this._loadComparison();
-    }
+};
+
+/* Show or hide both wideband panels. */
+WidebandMonitor.prototype._setHasData = function(hasData) {
+    this._hasData = hasData;
+    ["panel-wideband-monitor", "panel-wideband-peaks"].forEach(function(id) {
+        var panel = document.getElementById(id);
+        if (panel) panel.hidden = !hasData;
+    });
 };
 
 WidebandMonitor.prototype._loadNodes = function() {
@@ -582,7 +592,8 @@ WidebandMonitor.prototype._loadNodes = function() {
 
     this.dashboard.apiFetch("/api/nodes/")
         .then(function(data) {
-            var nodes = data.nodes || [];
+            // GET /api/nodes/ answers with the list itself.
+            var nodes = Array.isArray(data) ? data : (data.nodes || []);
             for (var i = 0; i < nodes.length; i++) {
                 var opt = document.createElement("option");
                 opt.value = nodes[i].node_id;
@@ -603,6 +614,13 @@ WidebandMonitor.prototype._loadMonitor = function() {
     self.dashboard.apiFetch(url)
         .then(function(data) {
             var snaps = data.snapshots || [];
+            // Only the all-nodes view decides whether there is any data;
+            // a chosen node without a snapshot leaves the panels shown.
+            if (!nodeId) self._setHasData(snaps.length > 0);
+            if (!self._hasData) return;
+            self._loadPeaks();
+            self._loadNodes();
+            if (self._showComparison) self._loadComparison();
             var badge = document.getElementById("wb-status-badge");
             if (badge) {
                 badge.textContent = snaps.length > 0
@@ -649,7 +667,7 @@ WidebandMonitor.prototype._renderEmpty = function() {
     ctx.fillStyle = "#8b949e";
     ctx.font = "14px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("No wideband data available. Edge nodes must POST to /api/spectrum/snapshots.", w / 2, h / 2);
+    ctx.fillText("No wideband snapshot from this node.", w / 2, h / 2);
 };
 
 WidebandMonitor.prototype._renderPSD = function(snapshot) {
