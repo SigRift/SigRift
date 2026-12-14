@@ -5554,9 +5554,11 @@ AdminPanel.prototype._compareVsCurrent = function() {
 AdminPanel.prototype._stripTimestamps = function(obj) {
     if (Array.isArray(obj)) return obj.map(this._stripTimestamps.bind(this));
     if (obj && typeof obj === "object") {
-        var out = {};
+        // Keyed by names from the configuration (nodes.json by node ID), with
+        // no prototype: a node may be named "hasOwnProperty" or "__proto__".
+        var out = Object.create(null);
         for (var k in obj) {
-            if (!obj.hasOwnProperty(k)) continue;
+            if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
             if (/^(saved_at|created_at|updated_at|modified_at|timestamp|last_updated|exported_at)$/i.test(k)) continue;
             out[k] = this._stripTimestamps(obj[k]);
         }
@@ -5568,9 +5570,9 @@ AdminPanel.prototype._stripTimestamps = function(obj) {
 AdminPanel.prototype._stripMetrics = function(obj) {
     if (Array.isArray(obj)) return obj.map(this._stripMetrics.bind(this));
     if (obj && typeof obj === "object") {
-        var out = {};
+        var out = Object.create(null);  // as in _stripTimestamps
         for (var k in obj) {
-            if (!obj.hasOwnProperty(k)) continue;
+            if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
             if (/^(load_1m|load_5m|load_15m|uptime_seconds|cpu_percent|memory_mb|disk_percent|last_seen)$/i.test(k)) continue;
             out[k] = this._stripMetrics(obj[k]);
         }

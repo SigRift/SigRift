@@ -293,6 +293,35 @@ test('comparing ignores timestamps and live metrics unless asked not to', async 
     assert.equal((await compare()).summary, '6 changes across 2 files');
 });
 
+test('node IDs named like Object.prototype members compare as any other while timestamps and metrics are ignored', async () => {
+    // nodes.json is keyed by node ID, and "hasOwnProperty", "__proto__" and
+    // "constructor" are valid IDs (parsed from JSON, each is an own key).
+    const nodes = (mode, cpu, seen) => JSON.parse(JSON.stringify({ hasOwnProperty: { mode: 'scan', last_seen: seen }, constructor: { mode: 'scan' } })
+        .replace(/^\{/, '{"__proto__":' + JSON.stringify({ mode, cpu_percent: cpu, updated_at: seen }) + ','));
+    const page = await versionTab({
+        stored: { 2: { id: 2, files: { 'nodes.json': nodes('scan', 10, 't1') } }, 3: { id: 3, files: { 'nodes.json': nodes('idle', 90, 't2') } },
+            9: { id: 9, files: { 'nodes.json': nodes('idle', 50, 't3') } } },
+        routes: { 'POST /api/admin/config-snapshots': () => reply(201, { snapshot_id: 9 }), 'DELETE /api/admin/config-snapshots/9': () => reply(204) },
+    });
+    const expected = {
+        summary: '2 changes across 1 file',
+        files: [{ file: 'nodes.json', status: '2 changes', open: true, lines: [
+            '  {', '    "__proto__": {', '-     "mode": "scan"', '+     "mode": "idle"', '    },',
+            '    "hasOwnProperty": {', '      "mode": "scan"', '    },', '    "constructor": {', '      "mode": "scan"', '    }', '  }',
+        ] }],
+    };
+    await tick(page, 2, true);
+    await tick(page, 3, true);
+    await page.click(page.byId('config-cmp-btn'));
+    assert.deepEqual(diffOf(page), expected);
+
+    // Against the live configuration too, and the temporary snapshot is still deleted.
+    await tick(page, 3, false);
+    await page.click(page.byId('config-cmp-current-btn'));
+    assert.deepEqual(diffOf(page), expected);
+    assert.deepEqual(page.writes().map(r => r.method + ' ' + r.url), ['POST /api/admin/config-snapshots', 'DELETE /api/admin/config-snapshots/9']);
+});
+
 test('two snapshots without files compare as nothing to show', async () => {
     const page = await versionTab({ stored: { 2: { id: 2 }, 3: { id: 3, files: {} } } });
     await tick(page, 2, true);
