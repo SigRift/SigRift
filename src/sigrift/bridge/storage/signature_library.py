@@ -2206,6 +2206,10 @@ class SignatureLibraryStore:
         imported copies are left alone, and nothing is ever deleted or
         added. Idempotent; runs at every start.
 
+        Edited rows whose shipped definition changed are named in the log
+        at every start: as a warning on a start that updated rows (the
+        upgrade), otherwise as information, since nothing clears them.
+
         Returns
         -------
         dict
@@ -2290,7 +2294,8 @@ class SignatureLibraryStore:
                 len(kept),
             )
         if changed_definition:
-            logger.warning(
+            logger.log(
+                logging.WARNING if updated else logging.INFO,
                 "Seed signatures edited locally were not updated to the v0.2.2 "
                 "definition: %s. Review them in the Threats tab.",
                 _format_names(sorted(set(changed_definition))),

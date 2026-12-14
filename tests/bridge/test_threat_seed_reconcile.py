@@ -232,12 +232,20 @@ def test_an_edited_row_is_kept_as_it_is(store, column, value, caplog):
     assert counts["updated"] == len(R1) - 1
     assert [r for r in _rows(store) if r["name"] == name] == [edited]
     assert edited["active"] == 1
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+    message = (
         f"Seed signatures edited locally were not updated to the v0.2.2 "
         f"definition: {name}. Review them in the Threats tab."
+    )
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        message
     ]
-    # And on every later start.
-    assert store.reconcile_seed_signatures()["kept"] == [name]
+    # Every later start keeps the row and names it again, as information:
+    # nothing the user can do in the tab clears it.
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        assert store.reconcile_seed_signatures()["kept"] == [name]
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert message in [r.getMessage() for r in caplog.records]
 
 
 def test_an_edited_row_whose_seed_did_not_change_is_kept_quietly(store, caplog):
