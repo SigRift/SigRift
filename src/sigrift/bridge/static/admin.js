@@ -3468,18 +3468,24 @@ AdminPanel.prototype._loadSystem = function() {
     s.apiFetch("/api/admin/sessions").then(function(d) {
         var el = document.getElementById("system-sessions");
         if (!el) return;
-        var sessions = d.sessions || [];
+        // The gateway answers with a bare array of sessions (username, role,
+        // created_at, expires_at, token_prefix); the bridge's own route,
+        // reached only without the gateway, wraps them in {sessions} with
+        // user_id, created and expires. Addresses and user agents are not
+        // shown.
+        var sessions = Array.isArray(d) ? d : ((d && d.sessions) || []);
         if (!sessions.length) {
             el.innerHTML = "<p class=\"empty-state\">No active sessions</p>";
             return;
         }
-        var h = "<table class=\"data-table admin-table\"><thead><tr><th>Token</th><th>Key ID</th><th>Created</th><th>Expires</th></tr></thead><tbody>";
+        var h = "<table class=\"data-table admin-table\"><thead><tr><th>User</th><th>Role</th><th>Token</th><th>Created</th><th>Expires</th></tr></thead><tbody>";
         for (var i = 0; i < sessions.length; i++) {
-            var ss = sessions[i];
-            h += "<tr><td data-label=\"Token\"><code>" + esc(ss.token_prefix) + "</code></td>"
-                + "<td data-label=\"Key ID\">" + esc(ss.key_id) + "</td>"
-                + "<td data-label=\"Created\">" + fmtTime(ss.created) + "</td>"
-                + "<td data-label=\"Expires\">" + fmtTime(ss.expires) + "</td></tr>";
+            var ss = sessions[i] || {};
+            h += "<tr><td data-label=\"User\">" + esc(ss.username || ss.user_id || "--") + "</td>"
+                + "<td data-label=\"Role\">" + esc(ss.role || "--") + "</td>"
+                + "<td data-label=\"Token\"><code>" + esc(ss.token_prefix) + "</code></td>"
+                + "<td data-label=\"Created\">" + fmtTime(ss.created_at || ss.created) + "</td>"
+                + "<td data-label=\"Expires\">" + fmtTime(ss.expires_at || ss.expires) + "</td></tr>";
         }
         h += "</tbody></table>";
         el.innerHTML = h;

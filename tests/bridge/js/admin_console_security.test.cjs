@@ -1122,7 +1122,9 @@ function systemRoutes(extra = {}) {
     return {
         'GET /api/metrics': () => reply(200, {}),
         'GET /api/admin/config': () => reply(200, { banner: MARKUP }),
-        'GET /api/admin/sessions': () => reply(200, { sessions: [{ token_prefix: MARKUP, key_id: MARKUP, created: null, expires: null }] }),
+        // The gateway's answer: a bare array of sessions.
+        'GET /api/admin/sessions': () => reply(200, [{ username: MARKUP, role: MARKUP, token_prefix: MARKUP, created_at: null, expires_at: null,
+            last_active: null, ip_address: '198.51.100.7', user_agent: 'Probe/1.0' }]),
         'GET /api/admin/session-binding': () => reply(200, { saved: 'none', gateway_active: MARKUP, restart_required: true }),
         ...extra,
     };
@@ -1133,8 +1135,8 @@ test('system tab: active sessions and configuration render as text', async () =>
     await page.tab('system');
     const sessions = page.byId('system-sessions');
     assertInert(sessions, 'active sessions');
-    assert.equal(cell(sessions, 'Token').textContent, MARKUP);
-    assert.equal(cell(sessions, 'Key ID').textContent, MARKUP);
+    for (const label of ['User', 'Role', 'Token']) assert.equal(cell(sessions, label).textContent, MARKUP, label);
+    for (const hidden of ['198.51.100.7', 'Probe/1.0']) assert.ok(!sessions.textContent.includes(hidden), hidden + ' is not shown');
     assertInert(page.byId('system-config'), 'system config');
     assert.equal(page.byId('system-config').textContent, JSON.stringify({ banner: MARKUP }, null, 2));
 });
