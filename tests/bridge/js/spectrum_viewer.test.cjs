@@ -107,3 +107,48 @@ test('a known band is shaded across its width in the plot', async () => {
     // Half the 2.048 MHz view, centred: 250 px to 750 px of 1000.
     assert.deepEqual(shading.map(call => call.args), [[250, 0, 500, 200]]);
 });
+
+const viewerSockets = f => f.sockets.filter(socket => socket.url.endsWith('/api/spectrum/ws/spectrum'));
+
+/* Let the pending reconnect fire and return the socket it opened. */
+async function nextSocket(f) {
+    const before = viewerSockets(f).length;
+    await f.tick(30000);
+    assert.equal(viewerSockets(f).length, before + 1, 'the viewer opened another socket');
+    return viewerSockets(f).at(-1);
+}
+
+test('once its reconnects are used up the viewer clears the status line and can retry again', async () => {
+    const f = await connectedViewer('node_poll');
+    f.ws.open();
+    f.ws.message({ type: 'status', live: false, source: 'node_poll', node_id: 'edge-1', message: NO_LIVE });
+    assert.deepEqual(f.status(), [false, NO_LIVE]);
+
+    // The socket drops and none of the ten reconnects opens.
+    f.ws.close();
+    for (let retry = 1; retry <= 10; retry++) (await nextSocket(f)).close();
+    assert.equal(f.badge(), 'Disconnected');
+    assert.deepEqual(f.status(), [true, ''], 'no status line under "Disconnected"');
+    assert.equal(f.el('spec-connect').disabled, false);
+    await f.tick(60000);
+    assert.equal(viewerSockets(f).length, 11, 'no further reconnect');
+
+    // Connecting again gets its own ten reconnects.
+    f.el('spec-connect').click();
+    await settle();
+    viewerSockets(f).at(-1).close();
+    assert.equal(f.badge(), 'Connected');
+    (await nextSocket(f)).open();
+    assert.equal(f.badge(), 'Connected');
+});
+
+test('Disconnect cancels a pending reconnect', async () => {
+    const f = await connectedViewer('rtl_tcp');
+    f.ws.open();
+    f.ws.close();
+    f.el('spec-disconnect').click();
+    await settle();
+    assert.equal(f.badge(), 'Disconnected');
+    await f.tick(60000);
+    assert.equal(viewerSockets(f).length, 1, 'no socket opened after Disconnect');
+});

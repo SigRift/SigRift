@@ -149,6 +149,7 @@ function SpectrumViewer(dashboard) {
 
     this.wsRetries = 0;
     this.wsMaxRetries = 10;
+    this._retryTimer = null;  // the pending reconnect, if any
 
     this._initControls();
     this._resizeCanvases();
@@ -457,9 +458,14 @@ SpectrumViewer.prototype._connectWS = function() {
         if (self.connected && self.wsRetries < self.wsMaxRetries) {
             self.wsRetries++;
             var delay = Math.min(3000 * Math.pow(2, self.wsRetries - 1), 30000);
-            setTimeout(function() { self._connectWS(); }, delay);
+            self._retryTimer = setTimeout(function() {
+                self._retryTimer = null;
+                self._connectWS();
+            }, delay);
         } else if (self.wsRetries >= self.wsMaxRetries) {
+            // Out of reconnects: disconnected, as after the Disconnect button.
             self.connected = false;
+            self._disconnectWS();
             self._updateUI();
         }
     };
@@ -469,7 +475,15 @@ SpectrumViewer.prototype._connectWS = function() {
     };
 };
 
+/* Close the socket, cancel a pending reconnect and clear what the viewer
+ * says about the connection (status line, fps). A later Connect starts
+ * with its own reconnects. */
 SpectrumViewer.prototype._disconnectWS = function() {
+    if (this._retryTimer) {
+        clearTimeout(this._retryTimer);
+        this._retryTimer = null;
+    }
+    this.wsRetries = 0;
     if (this.ws) {
         this.ws.close();
         this.ws = null;
