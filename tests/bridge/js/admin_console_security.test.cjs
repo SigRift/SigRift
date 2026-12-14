@@ -1363,6 +1363,24 @@ test('scorer weights: a weight the server names keeps its key, and a failed load
     assert.equal(container.textContent, 'Failed to load: ' + MARKUP);
 });
 
+test('scorer weights: the signature row is ordered by weight like the others, without a warning colour', async () => {
+    const page = await adminPage({
+        scripts: PAGE_SCRIPTS,
+        routes: {
+            'GET /api/training/runs': () => reply(200, []),
+            'GET /api/admin/detection-config': () => reply(200, { config: { rf_dimension_weights: { novel_class: 0.22, signature_match: 0.15 } } }),
+        },
+    });
+    const container = page.byId('scorer-weights-container');
+    await page.tab('scorer');
+    await page.advance(100);
+    assert.deepEqual(container.querySelectorAll('label').map(label => label.textContent),
+        ['Novel Class', 'Signature match (with required evidence)']);
+    for (const el of [...container.querySelectorAll('label'), ...container.querySelectorAll('div')]) {
+        assert.doesNotMatch(el.getAttribute('style') || '', /ef4444|239,68,68/);
+    }
+});
+
 /* ------------------------------------------------------------------ */
 /* Crypto keys (crypto_admin.js)                                       */
 /* ------------------------------------------------------------------ */
