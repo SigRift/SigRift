@@ -2043,7 +2043,7 @@ BridgeDashboard.prototype._browserNotify = function(severity, message) {
     this._updateNotificationButton();
     if (!this._browserNotificationsOn || !("Notification" in window) || Notification.permission !== "granted") return;
     try {
-        new Notification("Bridge Alert — " + severity.toUpperCase(), {
+        new Notification("SigRift alert — " + severity.toUpperCase(), {
             body: message, icon: "/static/favicon.ico", tag: "bridge-alert",
             requireInteraction: severity === "critical",
             silent: !this._alertSoundEnabled()

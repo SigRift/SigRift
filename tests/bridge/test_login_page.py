@@ -12,6 +12,8 @@ Tests that:
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -36,7 +38,9 @@ class TestLoginPage:
 
     def test_login_has_branding(self, page_client: TestClient):
         html = page_client.get("/login").text
-        assert "The Bridge" in html
+        assert "<title>Login — SigRift</title>" in html
+        assert '<span class="login-title">SigRift</span>' in html
+        assert "The Bridge" not in html
         assert "login-logo" in html
 
     def test_login_has_username_password_form(self, page_client: TestClient):
@@ -113,6 +117,27 @@ class TestDashboardAuthGuard:
     def test_dashboard_keeps_logout_button(self, page_client: TestClient):
         html = page_client.get("/dashboard").text
         assert "logout-btn" in html
+
+    def test_dashboard_is_named_sigrift(self, page_client: TestClient):
+        html = page_client.get("/dashboard").text
+        assert "<title>Dashboard — SigRift</title>" in html
+        assert '<span class="header-logo">RF</span> SigRift' in html
+        assert "The Bridge" not in html
+
+    def test_startup_page_is_named_sigrift(self, page_client: TestClient):
+        html = page_client.get("/static/startup.html").text
+        assert "<title>SigRift — Starting Up</title>" in html
+        assert "<h1>SigRift</h1>" in html
+        assert "The Bridge" not in html
+
+    @pytest.mark.parametrize(
+        "page", ["api_reference.html", "deployment_guide.html", "operations_guide.html"]
+    )
+    def test_help_docs_carry_no_stale_version(self, page_client: TestClient, page: str):
+        """The header's help links name SigRift, not a "The Bridge v4.0.0" label."""
+        html = page_client.get(f"/static/docs/{page}").text
+        assert "v4.0.0" not in html
+        assert re.search(r"The Bridge v\d", html) is None
 
 
 class TestAdminAuthGuard:
