@@ -97,9 +97,14 @@ class TestMetricsWiring:
         assert "sigrift_active_websockets" in resp.text
 
     def test_metrics_includes_detection_counter(self, client):
-        """Metrics includes detection counter."""
+        """Metrics includes the detection counter, saying what it counts."""
         resp = client.get("/metrics")
         assert "sigrift_detections_total" in resp.text
+        assert "# TYPE sigrift_detections_total counter" in resp.text
+        assert (
+            "# HELP sigrift_detections_total New detections stored since this "
+            "bridge process started"
+        ) in resp.text
 
 
 # ---------------------------------------------------------------------------

@@ -52,6 +52,7 @@ from sigrift.bridge.anomaly.scorer import AnomalyDimension
 from sigrift.bridge.class_map import normalize_class, normalize_family
 from sigrift.bridge.classification_refiner import refine_classification
 from sigrift.bridge.rf_utils import estimate_bandwidth
+from sigrift.bridge.routers.metrics import record_detection
 from sigrift.bridge.state import AppState
 from sigrift.bridge.storage.aircraft import rejection_summary
 from sigrift.bridge.utils import get_detection_store, utcnow
@@ -1082,6 +1083,9 @@ async def post_ingest(
     total = len(detections)
     if inserted is None:
         inserted = total
+    # sigrift_detections_total on /metrics: each newly stored detection
+    # reaches this function once, whichever route stored it.
+    record_detection(inserted)
     result: dict[str, Any] = {
         "alerts_created": 0,
         "correlation_count": 0,
