@@ -2241,12 +2241,14 @@ class SignatureLibraryStore:
         Idempotent; runs at every start.
 
         An unedited row under a former shipped name
-        (:data:`SEED_FORMER_NAMES`) also takes the current name, unless a
-        row already has that name.
+        (:data:`SEED_FORMER_NAMES`) also takes the current name. If a row
+        already has that name, it is left as it is.
 
-        Edited rows whose shipped definition changed are named in the log
-        at every start: as a warning on a start that updated rows (the
-        upgrade), otherwise as information, since nothing clears them.
+        Rows left as they are, other than those already current, are named
+        in the log at every start, since nothing clears them: edited rows
+        whose shipped definition changed (as a warning on a start that
+        updated rows, the upgrade, otherwise as information), rows renamed
+        locally, and rows under a former name that another row has taken.
 
         Returns
         -------
@@ -2263,6 +2265,8 @@ class SignatureLibraryStore:
         kept: list[str] = []
         changed_definition: list[str] = []
         renamed: list[tuple[str, str]] = []
+        renamed_locally: list[str] = []
+        name_taken: list[tuple[str, str]] = []
         set_sql = ", ".join(f"{c} = ?" for c in ("name", *SEED_FORM_COLUMNS))
         cas_sql = " AND ".join(f"{c} IS ?" for c in ("name", *SEED_FORM_COLUMNS))
         # updated_at is left as it is: the new form follows from the release
@@ -2284,13 +2288,14 @@ class SignatureLibraryStore:
                 name = row["name"]
                 new_name = SEED_FORMER_NAMES.get(name, name)
                 target = targets.get(new_name)
-                if target is None or not row["threat_category"]:
-                    continue  # renamed, not a shipped seed, or an imported copy
+                if not row["threat_category"]:
+                    continue  # not a threat signature: an imported copy
+                if target is None:
+                    renamed_locally.append(name)
+                    continue
                 if row["created_by"] == SEED_CREATED_BY:
                     current += 1
                     continue
-                if new_name != name and new_name in names_before:
-                    continue  # renaming would duplicate a row already there
                 old = next(
                     (
                         forms[name]
@@ -2316,6 +2321,9 @@ class SignatureLibraryStore:
                     ):
                         changed_definition.append(name)
                     continue
+                if new_name != name and new_name in names_before:
+                    name_taken.append((name, new_name))
+                    continue  # renaming would duplicate a row already there
                 new_values = [new_name] + [
                     json.dumps(target[c]) if c == "tags" else target[c]
                     for c in SEED_FORM_COLUMNS
@@ -2345,9 +2353,26 @@ class SignatureLibraryStore:
         if changed_definition:
             logger.log(
                 logging.WARNING if updated else logging.INFO,
-                "Seed signatures edited locally were not updated to the v0.2.2 "
-                "definition: %s. Review them in the Threats tab.",
+                "Seed signatures edited locally were not updated to this "
+                "release's definition (seed revision %d): %s. Review them in "
+                "the Threats tab.",
+                SEED_REVISION,
                 _format_names(sorted(set(changed_definition))),
+            )
+        if renamed_locally:
+            logger.info(
+                "Seed signatures renamed locally were not updated to this "
+                "release's definition: %s. Review them in the Threats tab.",
+                _format_names(sorted(set(renamed_locally))),
+            )
+        for old_name, new_name in sorted(set(name_taken)):
+            logger.info(
+                "Threat signature %r was not updated to this release's "
+                "definition: renaming it to %r would duplicate a signature "
+                "already named so. Disable the one you do not need in the "
+                "Threats tab.",
+                old_name,
+                new_name,
             )
         return {
             "updated": updated,

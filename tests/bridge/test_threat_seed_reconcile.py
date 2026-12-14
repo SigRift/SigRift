@@ -244,8 +244,8 @@ def test_an_edited_row_is_kept_as_it_is(store, column, value, caplog):
     assert [r for r in _rows(store) if r["name"] == name] == [edited]
     assert edited["active"] == 1
     message = (
-        f"Seed signatures edited locally were not updated to the v0.2.2 "
-        f"definition: {name}. Review them in the Threats tab."
+        "Seed signatures edited locally were not updated to this release's "
+        f"definition (seed revision 2): {name}. Review them in the Threats tab."
     )
     assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
         message
@@ -303,6 +303,41 @@ def test_a_row_renamed_or_moved_to_another_source_is_not_considered(
     assert counts["kept"] == []
     assert counts["updated"] == len(R1) - 1
     assert [r for r in _rows(store) if r["id"] == edited["id"]] == [edited]
+
+
+def test_a_renamed_seed_is_named_in_the_log_at_every_start(store, caplog):
+    """It keeps its earlier definition, and stays active even where the
+    shipped signature is now inactive."""
+    name = EDITED_SEED
+    _write_r1(store)
+    with store._ctx.write_transaction() as conn:
+        conn.execute(
+            "UPDATE reference_signatures SET name = 'Our scanner AP' WHERE name = ?",
+            (name,),
+        )
+    message = (
+        "Seed signatures renamed locally were not updated to this release's "
+        "definition: Our scanner AP. Review them in the Threats tab."
+    )
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            assert store.reconcile_seed_signatures()["kept"] == []
+        assert message in [
+            r.getMessage() for r in caplog.records if r.levelno == logging.INFO
+        ]
+    [row] = [r for r in _rows(store) if r["name"] == "Our scanner AP"]
+    assert row["active"] == 1
+
+
+def test_the_renamed_list_is_truncated_like_the_warning(store, caplog):
+    _write_r1(store)
+    with store._ctx.write_transaction() as conn:
+        conn.execute("UPDATE reference_signatures SET name = 'Ours ' || name")
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        store.reconcile_seed_signatures()
+    [line] = [r.getMessage() for r in caplog.records if "renamed locally" in r.getMessage()]
+    assert f", … and {len(R1) - 20} more. Review" in line
 
 
 def test_a_renamed_seed_comes_back_under_its_name_in_the_current_form(store):
@@ -459,16 +494,45 @@ def test_an_edited_row_keeps_its_former_name_and_no_copy_is_added(store, caplog)
     assert any(RAVEN_R1 in r.getMessage() for r in caplog.records)
 
 
-def test_a_former_name_row_is_not_renamed_onto_an_existing_name(store):
-    """Both names present (a newer library opened by an older release): no duplicate."""
+def test_a_former_name_row_is_not_renamed_onto_an_existing_name(store, caplog):
+    """Both names present (a newer library opened by an older release): no
+    duplicate, and the row left under its former name is named at every start."""
     _write_r1(store)
     store.reconcile_seed_signatures()
     _write_rows(store, [(RAVEN_R1, R1[RAVEN_R1])], prefix="older")
     [old] = [r for r in _rows(store) if r["name"] == RAVEN_R1]
-    assert store.seed_threat_signatures() == 0
-    store.reconcile_seed_signatures()
-    assert [r for r in _rows(store) if r["name"] == RAVEN_R1] == [old]
-    assert [r["name"] for r in _rows(store)].count(RAVEN) == 1
+    message = (
+        f"Threat signature {RAVEN_R1!r} was not updated to this release's "
+        f"definition: renaming it to {RAVEN!r} would duplicate a signature "
+        "already named so. Disable the one you do not need in the Threats tab."
+    )
+    for _ in range(2):
+        caplog.clear()
+        assert store.seed_threat_signatures() == 0
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            store.reconcile_seed_signatures()
+        assert message in [r.getMessage() for r in caplog.records]
+        assert [r for r in _rows(store) if r["name"] == RAVEN_R1] == [old]
+        assert [r["name"] for r in _rows(store)].count(RAVEN) == 1
+
+
+def test_an_edited_former_name_row_stays_kept_beside_the_current_name(store, caplog):
+    """The first start renames the unedited copy; the edited one is named at
+    every later start too."""
+    _write_rows(store, [(RAVEN_R1, R1[RAVEN_R1]), (RAVEN_R1, R1[RAVEN_R1])])
+    with store._ctx.write_transaction() as conn:
+        conn.execute(
+            "UPDATE reference_signatures SET description = 'Ours' WHERE id = 'old-001'"
+        )
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=LOGGER):
+            assert store.reconcile_seed_signatures()["kept"] == [RAVEN_R1]
+        assert any(
+            RAVEN_R1 in r.getMessage() and "edited locally" in r.getMessage()
+            for r in caplog.records
+        )
+    assert sorted(r["name"] for r in _rows(store)) == [RAVEN, RAVEN_R1]
 
 
 def test_duplicate_former_name_rows_are_each_renamed(store):

@@ -58,7 +58,7 @@ Signatures are evaluated at the scan frequencies. 33 active signatures lie above
 
 **A match is a hint, not an identification.** Matching never looks at SSIDs, MAC address prefixes, BLE manufacturer data, drone Remote ID or cell identities. So a match labelled "IMSI catcher" or "drone" means "activity in a band such devices use". It does not mean such a device is present.
 
-To use an inactive signature, open it in the Threats tab and choose Enable (or send `{"active": true}` to `PUT /api/signatures/{id}`). To let a signature match without its required evidence, remove its `requires:` tag (`PUT /api/signatures/{id}/tags`). At each start, shipped signatures you have not edited are updated to the release's definition; one you have edited is left as it is. If the release changed that signature's definition, the log names it at each start: as a warning on the start that applies the update, then as information.
+To use an inactive signature, open it in the Threats tab and choose Enable (or send `{"active": true}` to `PUT /api/signatures/{id}`). To let a signature match without its required evidence, remove its `requires:` tag (`PUT /api/signatures/{id}/tags`). At each start, shipped signatures you have not edited are updated to the release's definition; one you have edited or renamed is left as it is. The log names a renamed one at each start, and an edited one if the release changed its definition: as a warning on the start that applies the update, then as information.
 
 ## Alert rules
 
