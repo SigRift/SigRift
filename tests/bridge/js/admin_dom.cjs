@@ -526,7 +526,12 @@ async function adminPage({
         location: { hash, pathname: '/admin', replace: url => redirects.push(url) },
         addEventListener() {},  // window 'load' and 'resize': never fired here
         navigator: access === 'absent' ? {} : { clipboard: { writeText } },
-        URL: { createObjectURL: blob => { blobs.push(blob); return 'blob:admin/' + blobs.length; }, revokeObjectURL() {} },
+        // The browser's URL parser (the webhook table masks URLs with it),
+        // with the object URLs that downloads create recorded.
+        URL: class extends URL {
+            static createObjectURL(blob) { blobs.push(blob); return 'blob:admin/' + blobs.length; }
+            static revokeObjectURL() {}
+        },
         setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
         setInterval: clock.setInterval, clearInterval: clock.clearInterval,
         alert: message => alerts.push(message),

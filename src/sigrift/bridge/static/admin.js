@@ -1088,13 +1088,17 @@ AdminPanel.prototype._showRawKeyReveal = function(opts) {
     var keyId = opts.keyId || "";
     var rawKey = opts.rawKey || "";
     var extraHtml = opts.extraHtml || "";
+    // What is revealed ("key" by default; a webhook's "signing secret") and
+    // the label of the identifier shown with it.
+    var noun = opts.noun || "key";
+    var idLabel = opts.idLabel || "Key ID";
 
     var body = document.createElement("div");
     body.innerHTML = ""
         + "<div style=\"margin-bottom:10px;\">"
-        + "  <strong>This key will not be shown again.</strong> Copy it now and store it somewhere safe."
+        + "  <strong>This " + esc(noun) + " will not be shown again.</strong> Copy it now and store it somewhere safe."
         + "</div>"
-        + "<div style=\"margin-bottom:8px;\"><strong>Key ID:</strong> <code>" + esc(keyId) + "</code></div>"
+        + "<div style=\"margin-bottom:8px;\"><strong>" + esc(idLabel) + ":</strong> <code>" + esc(keyId) + "</code></div>"
         + "<div style=\"display:flex;gap:8px;align-items:center;margin-bottom:10px;\">"
         + "  <code id=\"admin-rawkey-code\" style=\"flex:1;padding:8px;background:var(--bg-input,#0d1117);"
         + "border:1px solid var(--border,#444);border-radius:4px;word-break:break-all;font-family:monospace;\">"
@@ -1103,7 +1107,7 @@ AdminPanel.prototype._showRawKeyReveal = function(opts) {
         + "</div>"
         + "<label style=\"display:flex;gap:8px;align-items:flex-start;font-weight:normal;\">"
         + "  <input type=\"checkbox\" id=\"admin-rawkey-ack\" style=\"width:auto;margin-top:3px;\">"
-        + "  <span>I have stored this key securely &mdash; hide it now.</span>"
+        + "  <span>I have stored this " + esc(noun) + " securely &mdash; hide it now.</span>"
         + "</label>"
         + extraHtml;
 
@@ -2808,16 +2812,47 @@ AdminPanel.prototype._saveWebhook = function() {
     } else {
         s.apiFetch("/api/admin/webhooks", {
             method: "POST", body: body
-        }).then(function() {
+        }).then(function(d) {
             var form = document.getElementById("admin-webhook-form");
             if (form) form.style.display = "none";
             s._loadNotifications();
             notify("Webhook created", "success");
+            // The create response is the only one that carries the signing
+            // secret: the list never returns it.
+            if (d && d.signing_secret) {
+                var wh = d.webhook || {};
+                s._showRawKeyReveal({
+                    title: "Webhook created — save its signing secret now",
+                    noun: "signing secret",
+                    idLabel: "Webhook",
+                    // The name as typed (the server stores it HTML-escaped),
+                    // else the server's default: the masked URL.
+                    keyId: name || wh.name || wh.id,
+                    rawKey: d.signing_secret,
+                    extraHtml: "<div style=\"margin-top:8px;color:var(--text-secondary);\">"
+                        + "Each delivery carries <code>X-Bridge-Signature: sha256=&lt;hex&gt;</code>, the HMAC-SHA256 "
+                        + "of the request body keyed with this secret. Give it to the receiver so it can check that "
+                        + "deliveries come from this server.</div>"
+                });
+            }
         }).catch(function(e) {
             notify("Failed to create webhook: " + (e.detail || e.message || "Unknown error"), "error");
         });
     }
 };
+
+/* A webhook URL as the table shows it: scheme, host and port, with any path,
+   query or fragment replaced by "/***" and user information dropped, like
+   the server's redact_webhook_url in the audit log. Chat webhooks carry
+   their token in the path. Anything that is not an http(s) URL with a host
+   shows as "[redacted]". */
+function maskWebhookUrl(url) {
+    var u;
+    try { u = new URL(String(url == null ? "" : url).trim()); } catch (_) { return "[redacted]"; }
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return "[redacted]";
+    var rest = (u.pathname && u.pathname !== "/") || u.search || u.hash;
+    return u.protocol + "//" + u.host + (rest ? "/***" : "");
+}
 
 AdminPanel.prototype._renderWebhooks = function(webhooks) {
     var tb = document.getElementById("admin-webhooks-tbody");
@@ -2850,7 +2885,7 @@ AdminPanel.prototype._renderWebhooks = function(webhooks) {
 
         h += "<tr>"
             + "<td data-label=\"Name\">" + esc(w.name) + "</td>"
-            + "<td data-label=\"URL\"><code style=\"font-size:11px;\">" + esc(w.url) + "</code></td>"
+            + "<td data-label=\"URL\"><code style=\"font-size:11px;\">" + esc(maskWebhookUrl(w.url)) + "</code></td>"
             + "<td data-label=\"Severity\">" + sevBadges + "</td>"
             + "<td data-label=\"Enabled\">" + enabledLabel + "</td>"
             + "<td data-label=\"Sent\" style=\"text-align:right;\">" + fmtNum(w.delivery_count || 0) + "</td>"

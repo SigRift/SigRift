@@ -3,7 +3,7 @@
  * of templates/admin.html in the admin_dom.cjs stub DOM. */
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { adminPage, noUnexpectedConsoleErrors, reply, assertCookieWrite, assertInert, MARKUP, ATTR_MARKUP, call, cell } = require('./admin_dom.cjs');
+const { adminPage, noUnexpectedConsoleErrors, reply, assertCookieWrite, assertInert, MARKUP, ATTR_MARKUP, call, cell, escapeText } = require('./admin_dom.cjs');
 
 test.afterEach(noUnexpectedConsoleErrors);
 
@@ -114,10 +114,103 @@ test('the webhook list shows each endpoint\'s filter, state and delivery counts'
     const page = await notificationsTab({ webhooks: [SLACK, PAGER] });
     const [slack, pager] = page.byId('admin-webhooks-tbody').querySelectorAll('tr');
     assert.deepEqual(['Name', 'URL', 'Severity', 'Enabled', 'Sent', 'Fails', 'Last'].map(label => cell(slack, label).textContent.trim()),
-        ['Slack', 'https://hooks.example/slack', page.context.severityIcon('warning').replace(/<[^>]*>/g, '') + 'warning', 'On', '1.5K', '2.5M', '--']);
+        ['Slack', 'https://hooks.example/***', page.context.severityIcon('warning').replace(/<[^>]*>/g, '') + 'warning', 'On', '1.5K', '2.5M', '--']);
     assert.deepEqual(['Severity', 'Enabled', 'Sent', 'Fails'].map(label => cell(pager, label).textContent.trim()), ['', 'Off', '0', '0']);
     assert.equal(slack.querySelector('[data-wh-toggle]').textContent, 'Disable');
     assert.equal(pager.querySelector('[data-wh-toggle]').textContent, 'Enable');
+});
+
+test('the form suggests a generic JSON receiver, not a chat service, and says how deliveries are signed', async () => {
+    const page = await notificationsTab();
+    assert.equal(page.byId('webhook-url-input').getAttribute('placeholder'), 'https://receiver.example/sigrift');
+    assert.equal(page.byId('webhook-name-input').getAttribute('placeholder'), 'SOC webhook');
+    const intro = page.byId('tab-notifications').querySelector('.card-content p').textContent.replace(/\s+/g, ' ');
+    assert.match(intro, /generic JSON body, signed with HMAC-SHA256 in the X-Bridge-Signature header/);
+    assert.match(intro, /Slack, Teams and Discord expect their own message format, so they need a relay/);
+});
+
+test('the webhook list shows each URL\'s scheme, host and port only: a path, query or fragment that can hold a token is masked', async () => {
+    const shown = [
+        ['https://hooks.example/services/T000/B000/tok3n', 'https://hooks.example/***'],
+        ['https://hooks.example', 'https://hooks.example'],
+        ['https://hooks.example/', 'https://hooks.example'],
+        ['http://receiver.example:8443/in?token=tok3n#part', 'http://receiver.example:8443/***'],
+        ['https://receiver.example/?key=tok3n', 'https://receiver.example/***'],
+        ['https://receiver.example#tok3n', 'https://receiver.example/***'],
+        ['https://user:tok3n@receiver.example/', 'https://receiver.example'],
+        ['https://[2001:db8::1]:9000/hook/tok3n', 'https://[2001:db8::1]:9000/***'],
+        [' HTTPS://Receiver.Example/tok3n ', 'https://receiver.example/***'],
+        ['ftp://files.example/tok3n', '[redacted]'],
+        ['not a url tok3n', '[redacted]'],
+        [undefined, '[redacted]'],
+    ];
+    const page = await notificationsTab({ webhooks: shown.map(([url], i) => ({ id: 'wh' + i, name: 'hook ' + i, url, enabled: true })) });
+    const tbody = page.byId('admin-webhooks-tbody');
+    assert.deepEqual(tbody.querySelectorAll('tr').map(row => cell(row, 'URL').textContent), shown.map(([, masked]) => masked));
+    assert.ok(!tbody.innerHTML.includes('tok3n'), 'no part of a token reaches the table');
+
+    // Edit still fills in the full URL: the form needs it to save the webhook unchanged.
+    await page.click(tbody.querySelector('[data-wh-edit="wh0"]'));
+    assert.equal(page.byId('webhook-url-input').value, shown[0][0]);
+});
+
+test('creating a webhook shows its signing secret once, in the copy dialog, and the page keeps none of it', async () => {
+    const secret = 'q7z9<i>c3</i>&d4"e5';
+    let answer = () => reply(201, { status: 'created', webhook: { id: 'wh_new', name: 'Ops room', signing_secret: secret }, signing_secret: secret,
+        message: 'Save this signing secret now -- it will not be shown again.' });
+    const page = await notificationsTab({
+        routes: {
+            'POST /api/admin/webhooks': request => {
+                page.server.webhooks.push({ id: 'wh_new', enabled: true, ...request.body });
+                return answer();
+            },
+        },
+    });
+    await page.click(page.byId('admin-add-webhook-btn'));
+    page.byId('webhook-url-input').value = 'https://receiver.example/sigrift';
+    page.byId('webhook-name-input').value = 'Ops room';
+    await page.click(page.byId('webhook-save-btn'));
+    assert.deepEqual(lastToast(page), { text: 'Webhook created', type: 'success', markup: 0 });
+
+    const modal = page.modal();
+    assertInert(modal, 'signing secret dialog');
+    assert.equal(modal.querySelector('.admin-modal-title').textContent, 'Webhook created — save its signing secret now');
+    const text = modal.textContent.replace(/\s+/g, ' ');
+    assert.match(text, /This signing secret will not be shown again\./);
+    assert.match(text, /Webhook: Ops room/);
+    assert.match(text, /X-Bridge-Signature: sha256=<hex>/);
+    assert.match(text, /I have stored this signing secret securely/);
+    const code = modal.querySelector('#admin-rawkey-code');
+    assert.equal(code.textContent, secret);
+    const done = page.button('Done');
+    assert.equal(done.disabled, true, 'Done waits for the acknowledgement');
+    await page.click(modal.querySelector('#admin-rawkey-copy'));
+    assert.deepEqual(page.clipboard, [secret]);
+    await page.acknowledge(true);
+    assert.equal(code.textContent, '•'.repeat(secret.length));
+    await page.click(done);
+    assert.equal(page.modal(), null);
+    const htmlNow = page.doc.documentElement.outerHTML;
+    for (const form of [secret, escapeText(secret), 'q7z9']) assert.ok(!htmlNow.includes(form), 'the secret is no longer in the page');
+    assert.equal(cell(page.byId('admin-webhooks-tbody'), 'Name').textContent, 'Ops room', 'the list is reloaded');
+
+    // Without a typed name the dialog names the webhook as the server did: by its masked URL.
+    answer = () => reply(201, { webhook: { id: 'wh_2', name: 'https://receiver.example/***' }, signing_secret: 'second' });
+    await page.click(page.byId('admin-add-webhook-btn'));
+    page.byId('webhook-url-input').value = 'https://receiver.example/two';
+    await page.click(page.byId('webhook-save-btn'));
+    assert.match(page.modal().textContent.replace(/\s+/g, ' '), /Webhook: https:\/\/receiver\.example\/\*\*\*/);
+    assert.equal(page.modal().querySelector('#admin-rawkey-code').textContent, 'second');
+    await page.acknowledge(true);
+    await page.click(page.button('Done'));
+
+    // A create answer without a secret opens no dialog.
+    answer = () => reply(201, { status: 'created', webhook: { id: 'wh_3' } });
+    await page.click(page.byId('admin-add-webhook-btn'));
+    page.byId('webhook-url-input').value = 'https://receiver.example/three';
+    await page.click(page.byId('webhook-save-btn'));
+    assert.deepEqual(lastToast(page), { text: 'Webhook created', type: 'success', markup: 0 });
+    assert.equal(page.modal(), null);
 });
 
 test('editing a webhook fills the form with its settings and saves them to that webhook only', async () => {

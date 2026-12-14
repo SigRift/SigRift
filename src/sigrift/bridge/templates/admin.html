@@ -376,16 +376,18 @@
                         <div class="card-content">
                             <p style="color:var(--text-secondary);margin-bottom:12px;">
                                 Webhooks fire HTTP POST requests when alerts are created (RF anomalies, WiFi anomalies, node health).
+                                Each request carries a generic JSON body, signed with HMAC-SHA256 in the <code>X-Bridge-Signature</code> header.
+                                Slack, Teams and Discord expect their own message format, so they need a relay in between.
                             </p>
                             <div id="admin-webhook-form" style="display:none;margin-bottom:16px;padding:12px;background:var(--bg-secondary);border-radius:6px;">
                                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;">
                                     <div style="flex:2;min-width:200px;">
                                         <label style="font-size:12px;color:var(--text-secondary);">URL</label>
-                                        <input type="url" id="webhook-url-input" class="form-input" placeholder="https://hooks.slack.com/...">
+                                        <input type="url" id="webhook-url-input" class="form-input" placeholder="https://receiver.example/sigrift">
                                     </div>
                                     <div style="flex:1;min-width:120px;">
                                         <label style="font-size:12px;color:var(--text-secondary);">Name</label>
-                                        <input type="text" id="webhook-name-input" class="form-input" placeholder="Slack #alerts">
+                                        <input type="text" id="webhook-name-input" class="form-input" placeholder="SOC webhook">
                                     </div>
                                     <div style="flex:1;min-width:140px;">
                                         <label style="font-size:12px;color:var(--text-secondary);">Severity Filter</label>
