@@ -44,6 +44,23 @@ R1 = SEED_HISTORY[1]
 R1_SHA256 = "7fa0f4b143a46a84a35884c033fa089315df274104c4bc6c9690f15f3a1111bb"
 TARGETS = {t["name"]: seed_stored_form(t) for t in _THREAT_SEED_DATA}
 LOGGER = "sigrift.bridge.storage.signature_library"
+INACTIVE = {t["name"] for t in _THREAT_SEED_DATA if t.get("active") is False}
+COUNTER_SURVEILLANCE = sorted(
+    n for n, f in TARGETS.items() if f["threat_category"] == "counter_surveillance"
+)
+EDITED_SEED = COUNTER_SURVEILLANCE[0]
+
+
+def _differs(name: str) -> set[str]:
+    return {
+        c
+        for c in SEED_FORM_COLUMNS
+        if c != "created_by" and R1[name][c] != TARGETS[name][c]
+    }
+
+
+CHANGED = sorted(n for n in R1 if _differs(n))
+UNCHANGED = sorted(n for n in R1 if not _differs(n))
 
 
 def _store(path: Path) -> SignatureLibraryStore:
@@ -143,6 +160,17 @@ def test_upgrade_updates_every_unmodified_row_once(store, caplog):
     assert _rows(store) == after
 
 
+def test_upgrading_v0_2_1_rows_to_this_release(store):
+    _write_r1(store)
+    counts = store.reconcile_seed_signatures()
+    assert (counts["updated"], counts["deactivated"]) == (82, 7)
+    assert (len(CHANGED), len(UNCHANGED)) == (56, 26)
+    rows = _rows(store)
+    assert sum(r["active"] for r in rows) == 75
+    assert all(r["created_by"] == SEED_CREATED_BY for r in rows)
+    assert not any(r["active"] for r in rows if r["name"] in COUNTER_SURVEILLANCE)
+
+
 def test_upgraded_and_fresh_installs_store_identical_rows(tmp_path):
     fresh = _store(tmp_path / "fresh.db")
     fresh.seed_threat_signatures()
@@ -154,8 +182,7 @@ def test_upgraded_and_fresh_installs_store_identical_rows(tmp_path):
 
     def by_name(s):
         return {
-            r["name"]: {k: v for k, v in r.items() if k not in ignore}
-            for r in _rows(s)
+            r["name"]: {k: v for k, v in r.items() if k not in ignore} for r in _rows(s)
         }
 
     assert by_name(fresh) == by_name(upgraded)
@@ -190,8 +217,8 @@ EDITS = [
 
 
 @pytest.mark.parametrize("column,value", EDITS, ids=[c for c, _ in EDITS])
-def test_an_edited_row_is_kept_as_it_is(store, column, value):
-    name = next(iter(R1))
+def test_an_edited_row_is_kept_as_it_is(store, column, value, caplog):
+    name = EDITED_SEED
     _write_r1(store)
     with store._ctx.write_transaction() as conn:
         conn.execute(
@@ -199,12 +226,46 @@ def test_an_edited_row_is_kept_as_it_is(store, column, value):
             (value, name),
         )
     [edited] = [r for r in _rows(store) if r["name"] == name]
-    counts = store.reconcile_seed_signatures()
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        counts = store.reconcile_seed_signatures()
     assert counts["kept"] == [name]
     assert counts["updated"] == len(R1) - 1
     assert [r for r in _rows(store) if r["name"] == name] == [edited]
+    assert edited["active"] == 1
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        f"Seed signatures edited locally were not updated to the v0.2.2 "
+        f"definition: {name}. Review them in the Threats tab."
+    ]
     # And on every later start.
     assert store.reconcile_seed_signatures()["kept"] == [name]
+
+
+def test_an_edited_row_whose_seed_did_not_change_is_kept_quietly(store, caplog):
+    name = next(n for n in UNCHANGED)
+    _write_r1(store)
+    with store._ctx.write_transaction() as conn:
+        conn.execute(
+            "UPDATE reference_signatures SET description = 'Ours' WHERE name = ?",
+            (name,),
+        )
+    with caplog.at_level(logging.INFO, logger=LOGGER):
+        assert store.reconcile_seed_signatures()["kept"] == [name]
+    assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+
+
+def test_the_warning_lists_at_most_20_names(store, caplog):
+    _write_r1(store)
+    with store._ctx.write_transaction() as conn:
+        conn.execute(
+            "UPDATE reference_signatures SET description = 'Ours' WHERE name IN "
+            f"({', '.join('?' for _ in CHANGED)})",
+            sorted(CHANGED),
+        )
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        store.reconcile_seed_signatures()
+    [warning] = [r.getMessage() for r in caplog.records]
+    listed = ", ".join(sorted(CHANGED)[:20])
+    assert f": {listed}, … and {len(CHANGED) - 20} more. Review" in warning
 
 
 @pytest.mark.parametrize("column,value", [("name", "My bug"), ("source", "import")])
@@ -249,6 +310,7 @@ def test_a_deleted_seed_comes_back_in_the_current_form(store, name):
     assert counts["current"] == 1
     [row] = [r for r in _rows(store) if r["name"] == name]
     assert _form(row) == TARGETS[name]
+    assert row["active"] == (0 if name in INACTIVE else 1)
 
 
 def test_user_rows_and_imported_copies_are_untouched(store):
@@ -355,6 +417,7 @@ def test_startup_reconciles_even_with_seeding_off(tmp_path):
         with TestClient(app):
             rows = _rows(app.state.signature_library_store)
     assert {r["name"]: _form(r) for r in rows} == TARGETS
+    assert [r["active"] for r in rows if r["name"] in COUNTER_SURVEILLANCE] == [0] * 4
 
 
 def test_seed_endpoint_reports_what_it_reconciled(tmp_path):
@@ -388,6 +451,17 @@ def test_revision_1_is_frozen():
     canonical = json.dumps(R1, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     assert hashlib.sha256(canonical.encode()).hexdigest() == R1_SHA256
     assert len(R1) == 82
+
+
+def test_unchanged_seeds_differ_only_by_the_revision_marker():
+    for name in UNCHANGED:
+        assert {**R1[name], "created_by": SEED_CREATED_BY} == TARGETS[name], name
+
+
+def test_no_seed_changes_only_its_active_flag():
+    """A row its user disabled must not look like this release's definition."""
+    for name in CHANGED:
+        assert _differs(name) != {"active"}, name
 
 
 def test_every_shipped_seed_has_a_revision_1_form():

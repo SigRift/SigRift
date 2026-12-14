@@ -350,21 +350,30 @@ class TestCrossLayerCorrelation:
 class TestSignatureMatching:
     """Verify threat signatures are scored against detections."""
 
-    def test_gps_jammer_signature_match(self, detection_store):
-        """GPS jammer at 1575 MHz should match the GPS Jammer threat signature."""
+    def test_gps_jammer_signature_needs_a_power_rise(self, detection_store):
+        """At L1 the GPS jammer matches only with power-rise evidence."""
         from sigrift.bridge.storage.signature_library import SignatureLibraryStore
         sig_store = SignatureLibraryStore(detection_store._ctx)
+        sig_store.seed_threat_signatures()
 
-        if hasattr(sig_store, "seed_threat_signatures"):
-            sig_store.seed_threat_signatures()
-
+        assert sig_store.match_by_parameters(
+            freq_hz=1575420000.0, signal_class="noise"
+        ) == []
+        gated = sig_store.match_by_parameters(
+            freq_hz=1575420000.0, signal_class="noise", include_gated=True
+        )
+        assert [(m["name"], m["match_kind"]) for m in gated] == [
+            ("GPS L1 Jammer", "needs_evidence")
+        ]
         matches = sig_store.match_by_parameters(
             freq_hz=1575420000.0,
-            signal_class="gps-jammer",
+            signal_class="noise",
+            evidence={"power-above-baseline"},
         )
-        assert len(matches) >= 1, "GPS jammer at L1 should match a threat signature"
-        assert matches[0]["match_score"] > 0.3, \
-            f"Match score should be significant, got {matches[0]['match_score']}"
+        assert [(m["name"], m["match_kind"], m["reported_level"]) for m in matches] == [
+            ("GPS L1 Jammer", "corroborated", "high")
+        ]
+        assert matches[0]["match_score"] > 0.3
 
     def test_no_match_for_normal_signal(self, detection_store):
         """Normal FM broadcast should not strongly match threat signatures."""
@@ -436,6 +445,35 @@ class TestScorerSignatureIntegration:
         assert result.dimensions.get("signature_match", 0.0) == 0.0
         assert result.signature_match is None
         assert "threat signature" not in " ".join(result.reasons).lower()
+
+
+    def test_scorer_with_power_rise_matches_gps_jammer(self, detection_store):
+        """A stable L1 noise floor that rises 20 dB scores the GPS jammer."""
+        import random
+
+        from sigrift.bridge.anomaly.scorer import AnomalyScorer
+        from sigrift.bridge.anomaly.baseline import BaselineManager
+        from sigrift.bridge.storage.signature_library import SignatureLibraryStore
+
+        sig_store = SignatureLibraryStore(detection_store._ctx)
+        sig_store.seed_threat_signatures()
+        rng = random.Random(11)
+        bm = BaselineManager()
+        for i in range(320):
+            bm.update(1575420000.0, "noise", 0.9, -60.0 + rng.gauss(0, 1.5), i % 24,
+                      snr_db=10.0, timestamp_epoch=1_767_225_600.0 + i * 60)
+        scorer = AnomalyScorer(bm)
+        scorer._sig_store = sig_store
+
+        det = {"signal_class": "noise", "confidence": 0.9,
+               "freq_hz": 1575420000.0, "power_dbm": -40.0}
+        result = scorer.score(det)
+        assert result.dimensions["signature_match"] > 0.0
+        assert result.signature_match["name"] == "GPS L1 Jammer"
+        assert result.signature_match["reported_level"] == "high"
+        assert "threat signature gps l1 jammer (jammer, high)" in (
+            " ".join(result.reasons).lower()
+        )
 
 
 # ---------------------------------------------------------------------------

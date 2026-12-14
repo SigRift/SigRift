@@ -118,6 +118,24 @@ class TestSignatureIngestIntegration:
         assert result.signature_match is None
         assert not [r for r in result.reasons if "signature" in r.lower()]
 
+    def test_power_rise_in_a_jammer_band_names_the_jammer(
+        self, seeded_sig_store: SignatureLibraryStore
+    ) -> None:
+        """An empty 433.92 MHz channel whose floor rises 20 dB: a jammer, at most high."""
+        scorer = _stable_scorer(seeded_sig_store, 433.92e6, "noise", -60.0)
+        quiet = scorer.score(_detection(433.92e6, "noise", -60.0))
+        assert quiet.signature_match is None
+
+        result = scorer.score(_detection(433.92e6, "noise", -40.0))
+        assert result.dimensions[AnomalyDimension.SIGNATURE_MATCH.value] > 0.0
+        assert result.signature_match["name"] == "VHF/UHF Public Safety Jammer"
+        assert result.signature_match["threat_level"] == "critical"
+        assert result.signature_match["reported_level"] == "high"
+        assert [r for r in result.reasons if "signature" in r.lower()] == [
+            "Threat signature VHF/UHF Public Safety Jammer (jammer, high): "
+            "power 20 dB above this frequency's baseline"
+        ]
+
     def test_signature_match_weight_active(
         self, seeded_sig_store: SignatureLibraryStore
     ) -> None:
