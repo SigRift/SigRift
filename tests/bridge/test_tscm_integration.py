@@ -1,7 +1,7 @@
 """Cross-module integration tests for TSCM workflow.
 
 Tests the integration between:
-  - Threat Signature Library ↔ Ingest Pipeline (score boosting)
+  - Threat Signature Library ↔ anomaly scoring (evidence-gated matches)
   - Incident Lifecycle ↔ Detection Linking
   - Threat Signatures ↔ Incidents (cross-feature workflows)
 """
@@ -57,31 +57,66 @@ def seeded_sig_store(sig_store: SignatureLibraryStore) -> SignatureLibraryStore:
     return sig_store
 
 
+def _stable_scorer(
+    store: SignatureLibraryStore, freq_hz: float, cls: str, power: float
+) -> AnomalyScorer:
+    """A scorer whose baseline at *freq_hz* is past learning."""
+    import random
+
+    from sigrift.bridge.anomaly.baseline import BaselineManager
+
+    rng = random.Random(3)
+    bm = BaselineManager()
+    for i in range(320):
+        bm.update(
+            freq_hz,
+            cls,
+            0.9,
+            power + rng.gauss(0, 1.5),
+            i % 24,
+            snr_db=15 + rng.gauss(0, 1.0),
+            timestamp_epoch=1_767_225_600.0 + i * 60,
+        )
+    scorer = AnomalyScorer(bm)
+    scorer._sig_store = store
+    return scorer
+
+
+def _detection(freq_hz: float, cls: str, power: float) -> dict:
+    return {
+        "signal_class": cls,
+        "confidence": 0.9,
+        "freq_hz": freq_hz,
+        "power_dbm": power,
+        "snr_db": 15.0,
+        "timestamp": "2026-12-01T12:30:00+00:00",
+    }
+
+
 # ── Threat Signature ↔ Ingest Pipeline ───────────────────────────────────
 
 
 class TestSignatureIngestIntegration:
-    """Verify signature matching integrates with the ingest score-boost path."""
+    """Verify signature matching integrates with anomaly scoring."""
 
-    def test_match_boosts_anomaly_score(
+    def test_band_hint_adds_nothing_to_the_score(
         self, seeded_sig_store: SignatureLibraryStore
     ) -> None:
-        """A detection whose freq/class matches a threat sig gets a score boost."""
-        # UHF Audio Bug seed: freq_min=430e6, freq_max=440e6, class=fm
+        """FM at 433.92 MHz sits in the UHF Audio Bug band: a hint, not a threat."""
         matches = seeded_sig_store.match_by_parameters(
             freq_hz=433.92e6,
             signal_class="fm",
             power_dbm=-40.0,
         )
-        assert len(matches) >= 1
-        best = matches[0]
-        assert best["match_score"] > 0.3
+        assert "UHF Audio Bug (430-440 MHz)" in [m["name"] for m in matches]
+        assert {m["match_kind"] for m in matches} == {"band_hint"}
+        assert {m["reported_level"] for m in matches} == {"low"}
 
-        # Simulate ingest pipeline boost logic (detections.py:598-602)
-        original_score = 0.5
-        boost = best["match_score"] * 0.3
-        boosted = min(1.0, original_score + boost)
-        assert boosted > original_score
+        scorer = _stable_scorer(seeded_sig_store, 433.92e6, "fm", -60.0)
+        result = scorer.score(_detection(433.92e6, "fm", -40.0))
+        assert result.dimensions[AnomalyDimension.SIGNATURE_MATCH.value] == 0.0
+        assert result.signature_match is None
+        assert not [r for r in result.reasons if "signature" in r.lower()]
 
     def test_signature_match_weight_active(
         self, seeded_sig_store: SignatureLibraryStore
@@ -90,56 +125,6 @@ class TestSignatureIngestIntegration:
         config = ScorerConfig()
         weight = config.weights.get(AnomalyDimension.SIGNATURE_MATCH, 0.0)
         assert weight == 0.15
-
-    def test_boost_clamped_at_one(
-        self, seeded_sig_store: SignatureLibraryStore
-    ) -> None:
-        """Score boost is capped at 1.0 even if original + boost > 1.0."""
-        matches = seeded_sig_store.match_by_parameters(
-            freq_hz=433.92e6,
-            signal_class="fm",
-            power_dbm=-40.0,
-        )
-        assert len(matches) >= 1
-        best = matches[0]
-
-        original_score = 0.9
-        boost = best["match_score"] * 0.3
-        clamped = min(1.0, original_score + boost)
-        assert clamped <= 1.0
-
-    def test_signature_match_populates_dimensions(
-        self, seeded_sig_store: SignatureLibraryStore
-    ) -> None:
-        """Matched signature's score appears in rf_anomaly dimensions dict."""
-        matches = seeded_sig_store.match_by_parameters(
-            freq_hz=433.92e6,
-            signal_class="fm",
-            power_dbm=-40.0,
-        )
-        assert len(matches) >= 1
-        best = matches[0]
-
-        # Simulate dimension injection (detections.py:650-660)
-        dimensions = {"signature_match": 0.0}
-        reasons: list[str] = []
-
-        dimensions["signature_match"] = best["match_score"]
-        reasons.append(
-            f"Matches threat signature: {best['name']} "
-            f"({best.get('threat_category', 'unknown')})"
-        )
-        sig_info = {
-            "name": best["name"],
-            "threat_category": best.get("threat_category", ""),
-            "threat_level": best.get("threat_level", ""),
-            "match_score": best["match_score"],
-        }
-
-        assert dimensions["signature_match"] > 0
-        assert "Matches threat signature" in reasons[0]
-        assert sig_info["threat_category"] != ""
-        assert sig_info["threat_level"] != ""
 
     def test_match_exception_graceful_degradation(
         self, sig_store: SignatureLibraryStore

@@ -23,7 +23,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from sigrift.bridge.anomaly.baseline import BaselineManager, FrequencyBaseline
+from sigrift.bridge.anomaly.baseline import (
+    _MAD_NORMAL_SCALE,
+    BaselineManager,
+    FrequencyBaseline,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +74,7 @@ _DEFAULT_WEIGHTS: dict[AnomalyDimension, float] = {
     AnomalyDimension.SPECTRAL_ANOMALY: 0.07,
     AnomalyDimension.MODULATION_ANOMALY: 0.05,
     AnomalyDimension.CORRELATION: 0.03,  # active; cross-source correlation scoring
-    AnomalyDimension.SIGNATURE_MATCH: 0.15,  # active; matches against the 82 seeded threat signatures
+    AnomalyDimension.SIGNATURE_MATCH: 0.15,  # active; adds only when a threat signature's required evidence is present (e.g. a jammer's power rise); band hints add 0
     AnomalyDimension.BANDWIDTH_ANOMALY: 0.0,  # opt-in; requires bandwidth_hz in detections
     AnomalyDimension.INTER_ARRIVAL_ANOMALY: 0.0,  # opt-in; requires timestamp-based inter-arrival tracking
 }
@@ -129,6 +133,18 @@ class AnomalyResult(BaseModel):
     dimensions: dict[str, float] = Field(default_factory=dict)
     reasons: list[str] = Field(default_factory=list)
     baseline_status: str = "stable"
+    # The corroborated threat-signature match behind the signature_match
+    # dimension (name, threat_category, threat_level, reported_level,
+    # match_kind, evidence, match_score), or None.
+    signature_match: dict[str, Any] | None = None
+
+
+# Power-rise evidence for threat signatures (``requires:power-above-baseline``):
+# a detection's power must stand this far above its frequency's stable
+# baseline. Design thresholds, not RF facts.
+POWER_RISE_MIN_Z = 3.0
+POWER_RISE_MIN_DB = 6.0
+POWER_RISE_EVIDENCE = "power-above-baseline"
 
 
 # ---------------------------------------------------------------------------
@@ -363,11 +379,20 @@ class AnomalyScorer:
                 f"Unconfirmed cross-source correlation ({correlation_status})"
             )
 
-        # Signature match — check detection against threat signature library
-        sig_score = self._signature_match_score(detection)
+        # Signature match: only a threat signature whose required evidence
+        # is present counts. The evidence this scorer can supply is a power
+        # rise over the frequency's stable baseline; a match on band and
+        # class alone (a band hint) adds nothing.
+        power_rise = None if is_learning else self._power_rise_db(baseline, power_dbm)
+        evidence = {POWER_RISE_EVIDENCE} if power_rise is not None else set()
+        sig_score, sig_match = self._signature_match_score(detection, evidence)
         dimensions[AnomalyDimension.SIGNATURE_MATCH.value] = sig_score
-        if sig_score > 0.5:
-            reasons.append(f"Matches known threat signature (score={sig_score:.2f})")
+        if sig_match is not None:
+            reasons.append(
+                f"Threat signature {sig_match['name']} "
+                f"({sig_match['threat_category']}, {sig_match['reported_level']}): "
+                f"power {power_rise:.0f} dB above this frequency's baseline"
+            )
 
         # Composite score — with weight re-normalization for missing IQ
         # and selective dampening during learning phase.
@@ -480,6 +505,7 @@ class AnomalyScorer:
             dimensions={k: round(v, 4) for k, v in dimensions.items()},
             reasons=reasons,
             baseline_status=baseline_status,
+            signature_match=sig_match,
         )
 
     # -----------------------------------------------------------------------
@@ -534,6 +560,37 @@ class AnomalyScorer:
         z = baseline.power_zscore(power_dbm)
         abs_z = abs(z)
         return min(1.0, abs_z / (abs_z + 3.0))
+
+    @staticmethod
+    def _power_rise_db(
+        baseline: FrequencyBaseline | None,
+        power_dbm: float | None,
+    ) -> float | None:
+        """dB by which *power_dbm* rises over the baseline, if it is evidence.
+
+        Evidence means z >= :data:`POWER_RISE_MIN_Z` and a rise of at least
+        :data:`POWER_RISE_MIN_DB` over the baseline's centre. With 30 or more
+        power samples the centre is their median and z the MAD modified
+        z-score; otherwise the EWMA mean and its signed z-score. The caller
+        checks that the baseline is past learning.
+        """
+        if baseline is None or power_dbm is None:
+            return None
+        samples = baseline.power_samples
+        if len(samples) >= 30:
+            centre = baseline._median(samples)
+            mad = baseline._mad(samples)
+            if mad < 1e-9:
+                z = math.inf if power_dbm > centre else 0.0
+            else:
+                z = _MAD_NORMAL_SCALE * (power_dbm - centre) / mad
+        else:
+            centre = baseline.power_ewma
+            z = baseline.power_zscore(power_dbm)
+        rise = power_dbm - centre
+        if z >= POWER_RISE_MIN_Z and rise >= POWER_RISE_MIN_DB:
+            return rise
+        return None
 
     @staticmethod
     def _snr_zscore_score(
@@ -885,34 +942,44 @@ class AnomalyScorer:
             return 0.0
         return max(0.0, min(1.0, sum(scores) / len(scores)))
 
-    def _signature_match_score(self, detection: dict[str, Any]) -> float:
-        """Score detection against threat signature library.
+    def _signature_match_score(
+        self,
+        detection: dict[str, Any],
+        evidence: set[str] | frozenset[str] = frozenset(),
+    ) -> tuple[float, dict[str, Any] | None]:
+        """Score *detection* against the threat signatures, given *evidence*.
 
-        Returns 0.0-1.0 based on best match against known threat signatures.
-        Uses parameter-based matching (freq, class, power, bandwidth).
+        Only a ``corroborated`` match counts: one whose required evidence
+        is in *evidence*. Returns its ``match_score`` and a summary of it,
+        or ``(0.0, None)``. Without evidence the store is not consulted.
         """
         sig_store = getattr(self, "_sig_store", None)
-        if sig_store is None:
-            return 0.0
+        if sig_store is None or not evidence:
+            return 0.0, None
         try:
-            freq_hz = detection.get("freq_hz", 0.0)
-            signal_class = detection.get("signal_class", "")
-            power_dbm = detection.get("power_dbm")
-            bandwidth_hz = detection.get("bandwidth_hz")
-
             matches = sig_store.match_by_parameters(
-                freq_hz=freq_hz,
-                signal_class=signal_class,
-                power_dbm=power_dbm,
-                bandwidth_hz=bandwidth_hz,
+                freq_hz=detection.get("freq_hz"),
+                signal_class=detection.get("signal_class", ""),
+                bandwidth_hz=detection.get("bandwidth_hz"),
+                evidence=evidence,
             )
             if getattr(self, "_sig_match_failing", False):
                 self._sig_match_failing = False
                 logger.info("Threat-signature matching works again")
-            if matches:
-                best = matches[0].get("match_score", 0.0)
-                if best >= 0.3:
-                    return min(1.0, best)
+            best = next(
+                (m for m in matches if m.get("match_kind") == "corroborated"), None
+            )
+            if best is not None:
+                score = max(0.0, min(1.0, float(best.get("match_score") or 0.0)))
+                return score, {
+                    "name": best.get("name", ""),
+                    "threat_category": best.get("threat_category", ""),
+                    "threat_level": best.get("threat_level", ""),
+                    "reported_level": best.get("reported_level"),
+                    "match_kind": "corroborated",
+                    "evidence": list(best.get("evidence") or []),
+                    "match_score": score,
+                }
         except Exception:
             # Scoring goes on without this dimension, but a lasting failure
             # must not zero it silently: warn once per failure streak.
@@ -923,7 +990,7 @@ class AnomalyScorer:
                     "scores 0 until it works again",
                     exc_info=True,
                 )
-        return 0.0
+        return 0.0, None
 
     @staticmethod
     def _bandwidth_anomaly_score(

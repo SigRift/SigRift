@@ -48,7 +48,6 @@ from sigrift.bridge.alert_engine import evaluate_detection as _evaluate_detectio
 from sigrift.bridge.instrumentation import get_tracer, trace_span
 from sigrift.bridge.anomaly.correlator import NodeCorrelator
 from sigrift.bridge.anomaly.fhss import FHSSDetector
-from sigrift.bridge.anomaly.scorer import AnomalyDimension
 from sigrift.bridge.class_map import normalize_class, normalize_family
 from sigrift.bridge.classification_refiner import refine_classification
 from sigrift.bridge.rf_utils import estimate_bandwidth
@@ -1294,37 +1293,6 @@ async def post_ingest(
                 )
                 drift_detector.mark_retrained()
 
-    # Match against threat signature library (opt-in: only boost scores
-    # when SIGNATURE_MATCH weight is non-zero in scorer config).  The
-    # matches only enrich the rf_anomalies rows below.
-    sig_store = getattr(state, "signature_library_store", None)
-    _sig_weight = 0.0
-    rf_scorer_obj = getattr(state, "rf_scorer", None)
-    if rf_scorer_obj is not None:
-        _sig_weight = rf_scorer_obj.config.weights.get(
-            AnomalyDimension.SIGNATURE_MATCH, 0.0
-        )
-    # Cache signature match results per detection for use in both
-    # the anomaly_score pipeline and rf_anomalies enrichment below.
-    _sig_match_cache: dict[str, dict[str, Any]] = {}
-    if sig_store is not None and _sig_weight > 0 and not native_analysis:
-        for det in detections:
-            try:
-                matches = sig_store.match_by_parameters(
-                    freq_hz=det.freq_hz,
-                    signal_class=det.signal_class,
-                    bandwidth_hz=det.bandwidth_hz,
-                    power_dbm=det.power_dbm,
-                )
-                if matches:
-                    _sig_match_cache[det.detection_id] = matches[0]
-            except Exception as exc:
-                logger.warning(
-                    "Signature matching failed for %s: %s",
-                    det.detection_id,
-                    exc,
-                )
-
     # Protocol detection filtering — disabled protocols skip scoring/alerting
     # but are still stored above for audit purposes.
     det_cfg = getattr(state, "detection_config", None) or {}
@@ -1363,9 +1331,7 @@ async def post_ingest(
     ]
     if anomalous_dets and not native_analysis:
         with _Stage("rf_anomalies", node_id):
-            await _insert_rf_anomalies(
-                state, app_state, store, anomalous_dets, _sig_match_cache
-            )
+            await _insert_rf_anomalies(state, app_state, store, anomalous_dets)
 
     # Operator-known RF patterns affect alerts only. Detections, learned
     # statistics, original scores and rf_anomalies remain available for review.
@@ -1415,9 +1381,12 @@ async def _insert_rf_anomalies(
     app_state: AppState,
     store: Any,
     anomalous_dets: list[Any],
-    sig_match_cache: dict[str, dict[str, Any]],
 ) -> None:
-    """Score *anomalous_dets* and upsert them as ``rf_anomalies`` rows."""
+    """Score *anomalous_dets* and upsert them as ``rf_anomalies`` rows.
+
+    A threat signature counts only when the scorer found its required
+    evidence; the scorer then also gives its reason.
+    """
     rf_scorer = getattr(state, "rf_scorer", None)
     rf_anomaly_dicts = []
     for det in anomalous_dets:
@@ -1436,28 +1405,14 @@ async def _insert_rf_anomalies(
         }
         if rf_scorer:
             try:
-                # Inject cached signature match score into the record
-                # BEFORE scoring so it flows through the scorer pipeline
-                cached_sig = sig_match_cache.get(det.detection_id)
-                if cached_sig is not None:
-                    d["signature_match_score"] = cached_sig["match_score"]
                 result = rf_scorer.score(d)
                 d["priority"] = result.priority
                 d["dimensions"] = result.dimensions
                 d["reasons"] = list(result.reasons)
-                # Enrich dimensions and metadata from cached match
-                if cached_sig is not None:
-                    d["dimensions"]["signature_match"] = cached_sig["match_score"]
-                    d["reasons"].append(
-                        f"Matches threat signature: {cached_sig['name']} "
-                        f"({cached_sig.get('threat_category', 'unknown')})"
-                    )
-                    d["signature_match"] = {
-                        "name": cached_sig["name"],
-                        "threat_category": cached_sig.get("threat_category", ""),
-                        "threat_level": cached_sig.get("threat_level", ""),
-                        "match_score": cached_sig["match_score"],
-                    }
+                sig = result.signature_match
+                if sig is not None:
+                    d["dimensions"]["signature_match"] = sig["match_score"]
+                    d["signature_match"] = dict(sig)
             except Exception as exc:
                 logger.warning(
                     "Scorer/signature enrichment failed for %s: %s",

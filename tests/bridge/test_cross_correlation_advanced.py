@@ -418,15 +418,14 @@ class TestScorerSignatureIntegration:
         result = scorer.score(det)
         assert result.dimensions.get("signature_match", 0.0) == 0.0
 
-    def test_scorer_with_sig_store_matches(self, detection_store):
-        """Scorer with signature store should score GPS jammer match."""
+    def test_scorer_band_hint_adds_nothing(self, detection_store):
+        """A match on band and class alone does not add to the score."""
         from sigrift.bridge.anomaly.scorer import AnomalyScorer
         from sigrift.bridge.anomaly.baseline import BaselineManager
         from sigrift.bridge.storage.signature_library import SignatureLibraryStore
 
         sig_store = SignatureLibraryStore(detection_store._ctx)
-        if hasattr(sig_store, "seed_threat_signatures"):
-            sig_store.seed_threat_signatures()
+        sig_store.seed_threat_signatures()
 
         scorer = AnomalyScorer(BaselineManager())
         scorer._sig_store = sig_store
@@ -434,10 +433,9 @@ class TestScorerSignatureIntegration:
         det = {"signal_class": "gps-jammer", "confidence": 0.9,
                "freq_hz": 1575420000.0, "power_dbm": -20.0}
         result = scorer.score(det)
-        sig_score = result.dimensions.get("signature_match", 0.0)
-        assert sig_score > 0.0, f"GPS jammer should match signature, got {sig_score}"
-        assert "threat signature" in " ".join(result.reasons).lower(), \
-            f"Should mention threat signature in reasons: {result.reasons}"
+        assert result.dimensions.get("signature_match", 0.0) == 0.0
+        assert result.signature_match is None
+        assert "threat signature" not in " ".join(result.reasons).lower()
 
 
 # ---------------------------------------------------------------------------

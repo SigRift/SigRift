@@ -11,6 +11,7 @@ import logging
 import math
 import struct
 import uuid
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -28,6 +29,61 @@ def _normalize_class(signal_class: str) -> str:
         if signal_class.startswith("ofdm-"):
             return "ofdm"
         return signal_class
+
+
+# -- Threat-signature matching rules ------------------------------------------
+
+CAPTURE_HALF_WIDTH_HZ = 1.0e6
+"""Half the width of a scanner capture: a detection's ``freq_hz`` is the tuned
+centre of a ~2 MHz capture, so a signature range is widened by this much."""
+
+LEVEL_ORDER: tuple[str, ...] = ("low", "medium", "high", "critical")
+
+REQUIRES_TAG_PREFIX = "requires:"
+"""A ``requires:<evidence>`` tag makes a signature match only with that evidence."""
+
+EVIDENCE_LEVEL_CAP: dict[str, str | None] = {
+    # A power rise over the frequency's learned baseline: interference, not
+    # an identification, so at most "high".
+    "power-above-baseline": "high",
+    # Decoded Wi-Fi / BLE / 802.15.4 / drone-link identifiers. Nothing
+    # supplies it yet, so signatures that require it do not match.
+    "frame-evidence": None,
+}
+"""Evidence a caller can supply, and the highest level it can support (None: no cap)."""
+
+_MATCH_KIND_ORDER = {"corroborated": 0, "band_hint": 1, "needs_evidence": 2}
+
+
+def signature_requirements(tags: Any) -> set[str]:
+    """Return the evidence names a signature's ``requires:`` tags ask for."""
+    if not isinstance(tags, list):
+        return set()
+    reqs = set()
+    for tag in tags:
+        if isinstance(tag, str) and tag.startswith(REQUIRES_TAG_PREFIX):
+            name = tag[len(REQUIRES_TAG_PREFIX) :].strip()
+            if name:
+                reqs.add(name)
+    return reqs
+
+
+def _level_rank(level: Any) -> int:
+    """Rank of a threat level, least severe first; unknown levels sort last."""
+    try:
+        return LEVEL_ORDER.index(level)
+    except ValueError:
+        return len(LEVEL_ORDER)
+
+
+def _capped_level(nominal: Any, requirements: set[str]) -> Any:
+    """The nominal level, capped by the strictest cap the requirements carry."""
+    caps = [EVIDENCE_LEVEL_CAP.get(r) for r in requirements]
+    caps = [c for c in caps if c is not None]
+    if not caps or nominal not in LEVEL_ORDER:
+        return nominal
+    cap = min(caps, key=_level_rank)
+    return cap if _level_rank(nominal) > _level_rank(cap) else nominal
 
 
 _SIGNATURE_SCHEMA = """
@@ -1491,30 +1547,65 @@ class SignatureLibraryStore:
         power_dbm: float | None = None,
         bandwidth_hz: float | None = None,
         active_only: bool = True,
+        *,
+        evidence: Iterable[str] | None = None,
+        include_gated: bool = False,
     ) -> list[dict[str, Any]]:
-        """Match threat signatures by signal parameters.
+        """Match threat signatures against an observed signal.
 
-        Scores each active threat signature based on frequency range overlap,
-        signal class match, power range, and bandwidth proximity.
+        A signature matches when ``freq_hz`` lies in its range (widened by
+        :data:`CAPTURE_HALF_WIDTH_HZ`, or by half of ``bandwidth_hz`` if
+        that is wider) and, when both sides name a class, the classes agree
+        at the shipped classifier's level (:func:`class_map.match_family`).
+
+        A signature with ``requires:<evidence>`` tags matches only when every
+        required evidence name is in *evidence*. Such a match is
+        ``corroborated`` and reports its own level, capped by
+        :data:`EVIDENCE_LEVEL_CAP`. A match on frequency and class alone is
+        a ``band_hint`` and reports ``low``: activity in a band such devices
+        use, not an identification.
 
         Parameters
         ----------
         freq_hz : float or None
-            Center frequency of the observed signal.
+            Frequency of the observed signal. Without it nothing matches.
         signal_class : str or None
-            Classified signal type.
+            Classified signal type; empty or None matches any class.
         power_dbm : float or None
-            Observed signal power.
+            Accepted and not used: detection power is uncalibrated dBFS,
+            while the signatures' power ranges are dBm.
         bandwidth_hz : float or None
-            Observed signal bandwidth.
+            Observed signal bandwidth; widens the frequency tolerance and,
+            against a signature with a bandwidth, ranks the matches.
         active_only : bool
             If True, only match active signatures.
+        evidence : iterable of str, keyword-only
+            Evidence the caller has (keys of :data:`EVIDENCE_LEVEL_CAP`).
+        include_gated : bool, keyword-only
+            Also return signatures that matched on frequency and class but
+            need evidence the caller did not supply (``match_kind``
+            ``needs_evidence``, ``reported_level`` None).
 
         Returns
         -------
         list[dict]
-            Matching signatures sorted by ``match_score`` descending.
+            Signature rows with ``match_score``, ``match_kind``,
+            ``reported_level``, ``evidence`` and ``requires`` added; ordered
+            corroborated, band hints, then needs-evidence, and within each by
+            score (descending), range width, level (least severe first),
+            name and id.
         """
+        del power_dbm  # not comparable: see the docstring
+        if freq_hz is None:
+            return []
+        from sigrift.bridge.class_map import MATCH_ANY, match_family
+
+        supplied = {e for e in (evidence or ()) if isinstance(e, str)}
+        det_family = match_family(signal_class)
+        tol = CAPTURE_HALF_WIDTH_HZ
+        if bandwidth_hz:
+            tol = max(tol, bandwidth_hz / 2)
+
         where = ["threat_category != ''"]
         if active_only:
             where.append("active = 1")
@@ -1525,86 +1616,77 @@ class SignatureLibraryStore:
         results: list[dict[str, Any]] = []
         for row in rows:
             d = self._row_to_dict(row)
-            score = 0.0
-            factors = 0
-
-            # Frequency range scoring (soft decay at band edges)
-            if freq_hz is not None:
-                f_min = d.get("freq_min_hz")
-                f_max = d.get("freq_max_hz")
-                c_freq = d.get("center_freq_hz")
-                if f_min is not None and f_max is not None:
-                    span = (f_max - f_min) / 2 if f_max > f_min else 1.0
-                    mid = (f_min + f_max) / 2
-                    if f_min <= freq_hz <= f_max:
-                        # Inside range — score by how centered
-                        offset = abs(freq_hz - mid) / span if span > 0 else 0
-                        score += 1.0 - 0.3 * offset  # 0.7–1.0
-                        factors += 1
-                    else:
-                        # Outside range — soft decay within ±20% of band span
-                        distance = min(abs(freq_hz - f_min), abs(freq_hz - f_max))
-                        edge_pct = distance / span if span > 0 else 1.0
-                        if edge_pct < 0.2:
-                            score += 0.3 * (1.0 - edge_pct / 0.2)  # 0.0–0.3
-                            factors += 1
-                        else:
-                            continue  # too far outside range
-                elif c_freq is not None:
-                    # Fallback: center_freq proximity (±50% bandwidth)
-                    bw = d.get("bandwidth_hz") or 1e6
-                    if abs(freq_hz - c_freq) < bw * 0.5:
-                        score += 0.7
-                        factors += 1
-                    else:
-                        continue
-                # No freq info on sig — skip freq scoring
+            f_min = d.get("freq_min_hz")
+            f_max = d.get("freq_max_hz")
+            c_freq = d.get("center_freq_hz")
+            if f_min is not None and f_max is not None:
+                lo, hi = min(f_min, f_max), max(f_min, f_max)
+                width = hi - lo
+                if lo <= freq_hz <= hi:
+                    half_span = width / 2
+                    offset = (
+                        abs(freq_hz - (lo + hi) / 2) / half_span if half_span else 0.0
+                    )
+                    freq_factor = 1.0 - 0.3 * offset
+                elif lo - tol <= freq_hz <= hi + tol:
+                    freq_factor = 0.6
+                else:
+                    continue
+            elif c_freq is not None:
+                width = d.get("bandwidth_hz") or 1e6
+                if abs(freq_hz - c_freq) > max(tol, width / 2):
+                    continue
+                freq_factor = 0.7
             else:
-                factors += 1  # no freq given, don't penalize
+                continue  # a threat match needs frequency information
 
-            # Signal class scoring (with normalization)
-            if signal_class is not None:
-                sig_class = d.get("signal_class", "")
-                # Normalize both sides so ofdm-64 matches ofdm, etc.
-                det_norm = _normalize_class(signal_class)
-                sig_norm = _normalize_class(sig_class)
-                if sig_norm and det_norm.lower() == sig_norm.lower():
-                    score += 1.0
-                    factors += 1
-                elif sig_class:
-                    score += 0.2  # wrong class but freq matched
-                    factors += 1
-            else:
-                factors += 1
+            factors = [freq_factor]
+            found = ["frequency"]
+            sig_family = match_family(d.get("signal_class"))
+            if det_family and sig_family and sig_family != MATCH_ANY:
+                if det_family != sig_family:
+                    continue
+                factors.append(1.0)
+                found.append("class")
 
-            # Power range scoring
-            if power_dbm is not None:
-                p_min = d.get("power_min_dbm")
-                p_max = d.get("power_max_dbm")
-                if p_min is not None and p_max is not None:
-                    if p_min <= power_dbm <= p_max:
-                        score += 1.0
-                    else:
-                        score += 0.3  # out of power range but still a candidate
-                    factors += 1
-
-            # Bandwidth proximity scoring
-            if bandwidth_hz is not None and d.get("bandwidth_hz"):
-                ratio = min(bandwidth_hz, d["bandwidth_hz"]) / max(
-                    bandwidth_hz, d["bandwidth_hz"]
+            if bandwidth_hz and d.get("bandwidth_hz"):
+                factors.append(
+                    min(bandwidth_hz, d["bandwidth_hz"])
+                    / max(bandwidth_hz, d["bandwidth_hz"])
                 )
-                score += ratio
-                factors += 1
 
-            if factors == 0:
-                continue
+            reqs = signature_requirements(d.get("tags"))
+            nominal = d.get("threat_level")
+            if reqs and not reqs <= supplied:
+                if not include_gated:
+                    continue
+                kind, reported = "needs_evidence", None
+            elif reqs:
+                kind, reported = "corroborated", _capped_level(nominal, reqs)
+                found.extend(sorted(reqs))
+            else:
+                kind, reported = "band_hint", "low"
 
-            match_score = score / factors
-            if match_score > 0.3:
-                d["match_score"] = round(match_score, 4)
-                results.append(d)
+            d["match_score"] = round(sum(factors) / len(factors), 4)
+            d["match_kind"] = kind
+            d["reported_level"] = reported
+            d["evidence"] = found if kind != "needs_evidence" else []
+            d["requires"] = sorted(reqs)
+            d["_width"] = width
+            results.append(d)
 
-        results.sort(key=lambda x: x["match_score"], reverse=True)
+        results.sort(
+            key=lambda m: (
+                _MATCH_KIND_ORDER[m["match_kind"]],
+                -m["match_score"],
+                m["_width"],
+                _level_rank(m.get("threat_level")),
+                str(m.get("name") or ""),
+                str(m.get("id") or ""),
+            )
+        )
+        for m in results:
+            del m["_width"]
         return results
 
     # -- Update operations --------------------------------------------------

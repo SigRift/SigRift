@@ -196,48 +196,43 @@ class TestParameterMatching:
         )
         assert len(matches) == 0
 
-    def test_class_mismatch_reduces_score(self, sig_store):
-        """Wrong signal class should reduce match score."""
-        sig_store.seed_threat_signatures()
-        # FM match
-        fm_matches = sig_store.match_by_parameters(
-            freq_hz=433_920_000,
+    def test_class_mismatch_does_not_match(self, sig_store):
+        """A detection of another modulation family is not a match."""
+        sig_id = sig_store.add_signature(
+            name="FM only",
+            protocol="analog",
             signal_class="fm",
+            threat_category="covert_mic",
+            threat_level="high",
+            freq_min_hz=40_000_000,
+            freq_max_hz=60_000_000,
         )
-        # Wrong class at same freq
-        wrong_matches = sig_store.match_by_parameters(
-            freq_hz=433_920_000,
-            signal_class="ofdm",
-        )
-        # FM matches should score higher than wrong class
-        if fm_matches and wrong_matches:
-            assert fm_matches[0]["match_score"] >= wrong_matches[0]["match_score"]
+        fm = sig_store.match_by_parameters(freq_hz=50_000_000, signal_class="fm")
+        ofdm = sig_store.match_by_parameters(freq_hz=50_000_000, signal_class="ofdm")
+        assert [m["id"] for m in fm] == [sig_id]
+        assert ofdm == []
 
-    def test_power_in_range_boosts_score(self, sig_store):
-        """Power within expected range should boost score."""
+    def test_power_is_not_scored(self, sig_store):
+        """Detection power (uncalibrated dBFS) never changes a match."""
         sig_store.add_signature(
             name="Power Test",
             protocol="analog",
             signal_class="fm",
             threat_category="covert_mic",
             threat_level="high",
-            center_freq_hz=433_920_000,
-            freq_min_hz=430_000_000,
-            freq_max_hz=440_000_000,
+            freq_min_hz=40_000_000,
+            freq_max_hz=60_000_000,
             power_min_dbm=-40,
             power_max_dbm=-5,
         )
-        in_range = sig_store.match_by_parameters(
-            freq_hz=433_920_000, signal_class="fm", power_dbm=-20,
-        )
-        out_range = sig_store.match_by_parameters(
-            freq_hz=433_920_000, signal_class="fm", power_dbm=30,
-        )
-        # In-range should score higher
-        assert isinstance(in_range, list)
-        assert len(in_range) > 0
-        if out_range:
-            assert in_range[0]["match_score"] >= out_range[0]["match_score"]
+        results = [
+            sig_store.match_by_parameters(
+                freq_hz=45_000_000, signal_class="fm", power_dbm=power
+            )
+            for power in (-80.0, -20.0, 10.0, None)
+        ]
+        assert results[0]
+        assert all(r == results[0] for r in results)
 
     def test_bandwidth_proximity(self, sig_store):
         """Similar bandwidth should contribute to match score."""
@@ -609,3 +604,471 @@ class TestSeedDataIntegrity:
             else:
                 bands_covered.add("c_band_plus")
         assert len(bands_covered) >= 4, f"Only {bands_covered} covered"
+
+
+# ---------------------------------------------------------------------------
+# Matching rules: band, class family, required evidence, order
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def bare_store(tmp_path):
+    """A signature library with no seeded signatures."""
+    from sigrift.bridge.detection_store import DetectionStore
+    from sigrift.bridge.storage.signature_library import SignatureLibraryStore
+
+    ds = DetectionStore(db_path=tmp_path / "bare.db")
+    return SignatureLibraryStore(ds._ctx)
+
+
+def _threat(store, name, lo_mhz, hi_mhz, cls="fm", level="high", tags=(), **kw):
+    return store.add_signature(
+        name=name,
+        protocol="test",
+        signal_class=cls,
+        threat_category=kw.pop("category", "covert_mic"),
+        threat_level=level,
+        freq_min_hz=lo_mhz * 1e6,
+        freq_max_hz=hi_mhz * 1e6,
+        tags=["threat", "covert_mic", *tags],
+        **kw,
+    )
+
+
+class TestMatchFamily:
+    """Classes compare at the shipped classifier's 16-class level."""
+
+    @pytest.mark.parametrize(
+        "cls,family",
+        [
+            ("ofdm-64", "ofdm"),
+            ("ofdm-1024", "ofdm"),
+            ("2fsk", "fsk"),
+            ("4fsk", "fsk"),
+            ("ook", "ask"),
+            ("2gfsk", "gfsk"),
+            ("am-dsb", "am"),
+            ("oqpsk-dsss", "dsss"),
+            ("gsm", "msk"),
+            ("dect", "gfsk"),
+            ("dmr", "fsk"),
+            ("p25", "fsk"),
+            ("tetra", "psk"),
+            ("iridium", "psk"),
+            ("sigfox", "psk"),
+            ("pmr446", "fm"),
+            ("FM", "fm"),
+            (" lora-css ", "lora-css"),
+            ("gps-jammer", "*"),
+            ("", ""),
+            (None, ""),
+            ("wifi", "wifi"),
+        ],
+    )
+    def test_match_family(self, cls, family):
+        from sigrift.bridge.class_map import match_family
+
+        assert match_family(cls) == family
+
+    def test_every_shipped_class_is_its_own_family(self):
+        from sigrift.bridge.class_map import match_family
+        from sigrift.lib.taxonomy_open import OPEN_DEFAULT_CLASSES
+
+        assert [match_family(c) for c in OPEN_DEFAULT_CLASSES] == OPEN_DEFAULT_CLASSES
+
+    def test_seed_class_matches_the_shipped_class(self, bare_store):
+        sig = _threat(bare_store, "OOK bug", 433, 435, cls="ook")
+        assert [m["id"] for m in bare_store.match_by_parameters(434e6, "ask")] == [sig]
+        assert bare_store.match_by_parameters(434e6, "fm") == []
+
+    def test_class_not_checked_for_a_class_without_a_shipped_one(self, bare_store):
+        sig = _threat(bare_store, "Jammer", 1565, 1585, cls="gps-jammer")
+        for cls in ("noise", "tone", "fm"):
+            assert [m["id"] for m in bare_store.match_by_parameters(1575e6, cls)] == [
+                sig
+            ]
+
+
+class TestMatchingRules:
+    def test_no_frequency_no_match(self, bare_store):
+        _threat(bare_store, "Bug", 40, 60)
+        assert bare_store.match_by_parameters(None, "fm") == []
+        assert bare_store.match_by_parameters(signal_class="fm") == []
+
+    def test_empty_class_matches_like_no_class(self, bare_store):
+        _threat(bare_store, "Bug", 40, 60)
+        no_class = bare_store.match_by_parameters(50e6, None)
+        assert no_class == bare_store.match_by_parameters(50e6, "")
+        assert no_class == bare_store.match_by_parameters(50e6, "  ")
+        assert [m["evidence"] for m in no_class] == [["frequency"]]
+
+    def test_band_hint_is_reported_low(self, bare_store):
+        _threat(bare_store, "Bug", 40, 60, level="critical")
+        [m] = bare_store.match_by_parameters(50e6, "fm")
+        assert m["match_kind"] == "band_hint"
+        assert m["reported_level"] == "low"
+        assert m["threat_level"] == "critical"
+        assert m["evidence"] == ["frequency", "class"]
+        assert m["requires"] == []
+        assert m["match_score"] == 1.0
+
+    def test_range_is_widened_by_the_capture_window_only(self, bare_store):
+        narrow = _threat(bare_store, "Narrow", 433, 435)
+        wide = _threat(bare_store, "Wide", 700, 900, category="jammer")
+
+        def ids(mhz, bandwidth_hz=None):
+            return {
+                m["id"]
+                for m in bare_store.match_by_parameters(
+                    mhz * 1e6, "fm", bandwidth_hz=bandwidth_hz
+                )
+            }
+
+        # 0.5 MHz past a 2 MHz range: inside the ~1 MHz capture half-width.
+        assert ids(435.5) == {narrow}
+        [m] = [m for m in bare_store.match_by_parameters(435.5e6, "fm")]
+        assert m["match_score"] == pytest.approx((0.6 + 1.0) / 2)
+        # 10 MHz past a 200 MHz range is out: no proportional margin.
+        assert ids(910) == set()
+        assert ids(901.5) == set()
+        # A wide detection widens the tolerance by half its bandwidth.
+        assert ids(901.5, bandwidth_hz=4e6) == {wide}
+        assert ids(900.5) == {wide}
+
+    def test_requirements_gate_the_match(self, bare_store):
+        sig = _threat(
+            bare_store,
+            "Gated jammer",
+            400,
+            600,
+            cls="noise",
+            level="critical",
+            tags=("requires:power-above-baseline",),
+        )
+        assert bare_store.match_by_parameters(500e6, "noise") == []
+        [gated] = bare_store.match_by_parameters(500e6, "noise", include_gated=True)
+        assert gated["id"] == sig
+        assert gated["match_kind"] == "needs_evidence"
+        assert gated["reported_level"] is None
+        assert gated["requires"] == ["power-above-baseline"]
+        # Unknown evidence never satisfies a requirement.
+        assert bare_store.match_by_parameters(500e6, "noise", evidence={"x"}) == []
+        [m] = bare_store.match_by_parameters(
+            500e6, "noise", evidence={"power-above-baseline"}
+        )
+        assert m["match_kind"] == "corroborated"
+        assert m["threat_level"] == "critical"
+        assert m["reported_level"] == "high"  # a power rise caps at high
+        assert m["evidence"] == ["frequency", "class", "power-above-baseline"]
+        # The class gate still applies to a gated signature.
+        assert (
+            bare_store.match_by_parameters(
+                500e6, "fm", evidence={"power-above-baseline"}, include_gated=True
+            )
+            == []
+        )
+
+    def test_frame_evidence_reports_the_nominal_level(self, bare_store):
+        _threat(
+            bare_store,
+            "Spoofer",
+            2400,
+            2484,
+            cls="ofdm-64",
+            level="critical",
+            tags=("requires:frame-evidence",),
+        )
+        assert bare_store.match_by_parameters(2437e6, "ofdm") == []
+        [m] = bare_store.match_by_parameters(
+            2437e6, "ofdm", evidence={"frame-evidence"}
+        )
+        assert (m["match_kind"], m["reported_level"]) == ("corroborated", "critical")
+
+    def test_level_below_the_cap_is_kept(self, bare_store):
+        _threat(
+            bare_store,
+            "Weak",
+            400,
+            600,
+            cls="noise",
+            level="low",
+            tags=("requires:power-above-baseline",),
+        )
+        [m] = bare_store.match_by_parameters(
+            500e6, "noise", evidence=["power-above-baseline"]
+        )
+        assert m["reported_level"] == "low"
+
+    def test_inactive_never_matches(self, bare_store):
+        _threat(bare_store, "Off", 40, 60, active=False)
+        assert bare_store.match_by_parameters(50e6, "fm", include_gated=True) == []
+
+    def test_order_is_deterministic(self, bare_store):
+        # Inserted in reverse of the expected order; equal scores at 50 MHz.
+        _threat(bare_store, "Z wide", 30, 70, level="low")
+        _threat(bare_store, "B critical", 40, 60, level="critical")
+        _threat(bare_store, "A critical", 40, 60, level="critical")
+        _threat(bare_store, "Medium", 40, 60, level="medium")
+        _threat(
+            bare_store, "Gated", 40, 60, level="low", tags=("requires:frame-evidence",)
+        )
+        _threat(
+            bare_store,
+            "Corroborated",
+            45,
+            55,
+            cls="fm",
+            tags=("requires:power-above-baseline",),
+        )
+        first = bare_store.match_by_parameters(
+            50e6, "fm", evidence={"power-above-baseline"}, include_gated=True
+        )
+        assert [m["name"] for m in first] == [
+            "Corroborated",
+            "Medium",
+            "A critical",
+            "B critical",
+            "Z wide",
+            "Gated",
+        ]
+        again = bare_store.match_by_parameters(
+            50e6, "fm", evidence={"power-above-baseline"}, include_gated=True
+        )
+        assert again == first
+
+    def test_centre_frequency_only_signature(self, bare_store):
+        bare_store.add_signature(
+            name="Centre only",
+            protocol="analog",
+            signal_class="fm",
+            threat_category="covert_mic",
+            threat_level="medium",
+            center_freq_hz=500e6,
+            bandwidth_hz=200e3,
+        )
+        [m] = bare_store.match_by_parameters(500.9e6, "fm")
+        assert m["match_score"] == pytest.approx((0.7 + 1.0) / 2)
+        assert bare_store.match_by_parameters(501.5e6, "fm") == []
+
+
+# ---------------------------------------------------------------------------
+# Scorer: only a signature's required evidence makes it count
+# ---------------------------------------------------------------------------
+
+
+def _stable_scorer(store, freq_hz, cls="noise", power=-60.0, n=320):
+    import random
+
+    from sigrift.bridge.anomaly.baseline import BaselineManager
+    from sigrift.bridge.anomaly.scorer import AnomalyScorer
+
+    rng = random.Random(7)
+    bm = BaselineManager()
+    for i in range(n):
+        bm.update(
+            freq_hz,
+            cls,
+            0.9,
+            power + rng.gauss(0, 1.5),
+            i % 24,
+            snr_db=15 + rng.gauss(0, 1.0),
+            timestamp_epoch=1_767_225_600.0 + i * 60,
+        )
+    scorer = AnomalyScorer(bm)
+    scorer._sig_store = store
+    return scorer
+
+
+def _det(freq_hz, cls="noise", power=-60.0):
+    return {
+        "signal_class": cls,
+        "confidence": 0.9,
+        "freq_hz": freq_hz,
+        "power_dbm": power,
+        "snr_db": 15.0,
+        "timestamp": "2026-12-01T12:30:00+00:00",
+    }
+
+
+class TestScorerEvidence:
+    def test_band_hint_adds_nothing(self, bare_store):
+        _threat(bare_store, "Bug", 40, 60, level="critical")
+        scorer = _stable_scorer(bare_store, 50e6, cls="fm")
+        result = scorer.score(_det(50e6, "fm", power=-40.0))
+        assert result.dimensions["signature_match"] == 0.0
+        assert result.signature_match is None
+        assert not [r for r in result.reasons if "signature" in r.lower()]
+
+    def test_power_rise_corroborates_a_gated_signature(self, bare_store):
+        _threat(
+            bare_store,
+            "Gated jammer",
+            400,
+            600,
+            cls="noise",
+            level="critical",
+            category="jammer",
+            tags=("requires:power-above-baseline",),
+        )
+        scorer = _stable_scorer(bare_store, 433.92e6)
+        quiet = scorer.score(_det(433.92e6, power=-60.0))
+        assert quiet.dimensions["signature_match"] == 0.0
+        assert quiet.signature_match is None
+
+        loud = scorer.score(_det(433.92e6, power=-40.0))
+        assert loud.dimensions["signature_match"] > 0.0
+        assert loud.signature_match == {
+            "name": "Gated jammer",
+            "threat_category": "jammer",
+            "threat_level": "critical",
+            "reported_level": "high",
+            "match_kind": "corroborated",
+            "evidence": ["frequency", "class", "power-above-baseline"],
+            "match_score": loud.dimensions["signature_match"],
+        }
+        reasons = [r for r in loud.reasons if "signature" in r.lower()]
+        assert reasons == [
+            "Threat signature Gated jammer (jammer, high): "
+            "power 20 dB above this frequency's baseline"
+        ]
+
+    def test_power_rise_needs_a_stable_baseline_and_6_db(self, bare_store):
+        _threat(
+            bare_store,
+            "Gated jammer",
+            400,
+            600,
+            cls="noise",
+            tags=("requires:power-above-baseline",),
+        )
+        learning = _stable_scorer(bare_store, 433.92e6, n=50)
+        assert learning.score(_det(433.92e6, power=-30.0)).signature_match is None
+        stable = _stable_scorer(bare_store, 433.92e6)
+        # A small rise is not evidence, however unusual its z-score.
+        assert stable.score(_det(433.92e6, power=-55.0)).signature_match is None
+
+    def test_without_evidence_the_store_is_not_consulted(self):
+        from sigrift.bridge.anomaly.baseline import BaselineManager
+        from sigrift.bridge.anomaly.scorer import AnomalyScorer
+
+        class Store:
+            calls = 0
+
+            def match_by_parameters(self, **_kw):
+                Store.calls += 1
+                return []
+
+        scorer = AnomalyScorer(BaselineManager())
+        scorer._sig_store = Store()
+        scorer.score(_det(433.92e6))
+        assert Store.calls == 0
+
+
+class TestBridgeIngestSignatureMatch:
+    """The bridge's own ingest path takes the signature match from the scorer."""
+
+    def _post(self, client, power):
+        from datetime import timedelta
+
+        node = "node-sig-01"
+        resp = client.post(
+            "/api/nodes/register",
+            json={"node_id": node, "host": "192.0.2.10", "port": 8080},
+        )
+        assert resp.status_code == 200, resp.text
+        now = datetime.now(timezone.utc)
+        resp = client.post(
+            "/api/detections/batch",
+            json={
+                "node_id": node,
+                "batch_id": f"batch-{power}",
+                "period_start": (now - timedelta(minutes=5)).isoformat(),
+                "period_end": now.isoformat(),
+                "detections": [
+                    {
+                        "node_id": node,
+                        "signal_class": "noise" if power is not None else "fm",
+                        "confidence": 0.9,
+                        "freq_hz": 433.92e6,
+                        "power_dbm": power if power is not None else -40.0,
+                        "anomaly_score": 0.5,
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 201, resp.text
+
+    def _rows(self, app):
+        return app.state.detection_store.get_rf_anomalies(min_score=0.0, limit=10)
+
+    def test_band_hint_adds_no_signature_reason(self, app, client):
+        app.state.rf_scorer._sig_store = app.state.signature_library_store
+        self._post(client, None)
+        [row] = self._rows(app)
+        assert row["dimensions"]["signature_match"] == 0.0
+        assert not [r for r in row["reasons"] if "signature" in r.lower()]
+
+    def test_corroborated_match_is_recorded_once(self, app, client):
+        store = app.state.signature_library_store
+        _threat(
+            store,
+            "Gated jammer",
+            433,
+            435,
+            cls="noise",
+            category="jammer",
+            tags=("requires:power-above-baseline",),
+        )
+        app.state.rf_scorer = _stable_scorer(store, 433.92e6)
+        self._post(client, -40.0)
+        [row] = self._rows(app)
+        assert row["dimensions"]["signature_match"] > 0.0
+        assert [r for r in row["reasons"] if "signature" in r.lower()] == [
+            "Threat signature Gated jammer (jammer, high): "
+            "power 20 dB above this frequency's baseline"
+        ]
+
+
+class TestThreatMatchEndpoint:
+    def test_needs_evidence_is_listed_apart(self, client, sig_store):
+        _threat(
+            sig_store,
+            "Gated",
+            40,
+            60,
+            level="critical",
+            tags=("requires:frame-evidence",),
+        )
+        hint = _threat(sig_store, "Hint", 40, 60, level="critical")
+        data = client.post(
+            "/api/signatures/threats/match",
+            json={"freq_hz": 50e6, "signal_class": "fm", "power_dbm": -20},
+        ).json()
+        assert data["matched"] is True
+        assert data["count"] == 1
+        assert [m["id"] for m in data["matches"]] == [hint]
+        assert data["matches"][0]["match_kind"] == "band_hint"
+        assert data["matches"][0]["reported_level"] == "low"
+        assert data["needs_evidence"] == [
+            {
+                "id": data["needs_evidence"][0]["id"],
+                "name": "Gated",
+                "threat_category": "covert_mic",
+                "threat_level": "critical",
+                "requires": ["frame-evidence"],
+            }
+        ]
+        assert "note" not in data
+
+    def test_frequency_is_required(self, client):
+        resp = client.post(
+            "/api/signatures/threats/match", json={"signal_class": "fm"}
+        )
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "matched": False,
+            "count": 0,
+            "matches": [],
+            "needs_evidence": [],
+            "note": "freq_hz is required",
+        }

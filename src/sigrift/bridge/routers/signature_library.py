@@ -691,7 +691,9 @@ class ThreatMatchRequest(BaseModel):
     model_config = {"extra": "forbid"}
     freq_hz: float | None = None
     signal_class: str | None = None
-    power_dbm: float | None = None
+    power_dbm: float | None = Field(
+        None, description="Accepted and not used: detection power is not calibrated"
+    )
     bandwidth_hz: float | None = None
 
 
@@ -701,19 +703,42 @@ def match_threats(
     request: Request,
     _key_id: str = Depends(require_role(Role.VIEWER)),
 ) -> dict[str, Any]:
-    """Match observed signal parameters against threat signatures."""
+    """Check observed signal parameters against the threat signatures.
+
+    ``matches`` holds the signatures whose band and class fit (band hints,
+    reported ``low``); ``needs_evidence`` lists those that also fit but need
+    evidence this check cannot supply, such as decoded frames or a power
+    rise over the frequency's baseline.
+    """
     store = _get_signature_store(request)
-    matches = store.match_by_parameters(
+    results = store.match_by_parameters(
         freq_hz=body.freq_hz,
         signal_class=body.signal_class,
         power_dbm=body.power_dbm,
         bandwidth_hz=body.bandwidth_hz,
+        include_gated=True,
     )
-    return {
+    matches = [m for m in results if m.get("match_kind") != "needs_evidence"]
+    needs_evidence = [
+        {
+            "id": m.get("id"),
+            "name": m.get("name"),
+            "threat_category": m.get("threat_category"),
+            "threat_level": m.get("threat_level"),
+            "requires": m.get("requires", []),
+        }
+        for m in results
+        if m.get("match_kind") == "needs_evidence"
+    ]
+    response: dict[str, Any] = {
         "matched": len(matches) > 0,
         "count": len(matches),
         "matches": matches,
+        "needs_evidence": needs_evidence,
     }
+    if body.freq_hz is None:
+        response["note"] = "freq_hz is required"
+    return response
 
 
 @router.post("/threats/seed")

@@ -298,21 +298,27 @@ class _SigStore:
     def match_by_parameters(self, **_kw):
         if self.fail:
             raise RuntimeError("no such table: threat_signatures")
-        return [{"match_score": 0.9}]
+        return [{"match_score": 0.9, "match_kind": "corroborated", "name": "Jammer"}]
 
 
 def test_signature_matching_failures_are_logged_once_per_streak(caplog):
     sig_store = _SigStore()
     scorer = SimpleNamespace(_sig_store=sig_store)
-    score = AnomalyScorer._signature_match_score
+
+    def score(det):
+        value, _match = AnomalyScorer._signature_match_score(
+            scorer, det, {"power-above-baseline"}
+        )
+        return value
+
     det = {"freq_hz": 433.92e6, "signal_class": "fsk"}
     with caplog.at_level(logging.INFO, logger="sigrift.bridge.anomaly.scorer"):
-        assert score(scorer, det) == 0.0
-        assert score(scorer, det) == 0.0
+        assert score(det) == 0.0
+        assert score(det) == 0.0
         sig_store.fail = False
-        assert score(scorer, det) == 0.9
+        assert score(det) == 0.9
         sig_store.fail = True
-        assert score(scorer, det) == 0.0
+        assert score(det) == 0.0
     messages = [r.getMessage() for r in caplog.records]
     assert messages == [
         "Threat-signature matching failed; the signature dimension scores 0 "

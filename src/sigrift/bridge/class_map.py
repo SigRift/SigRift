@@ -245,3 +245,50 @@ def normalize_family(signal_class: str) -> str:
     if family is None:
         family = OPEN_DEFAULT_CLASS_TO_FAMILY.get(canonical, "UNKNOWN")
     return family
+
+
+# -- Threat-signature matching: the shipped classifier's classes ------------
+# Threat signatures name classes from the full taxonomy (``2fsk``, ``gsm``,
+# ``ofdm-64`` ...), while detections carry one of the 16 classes the shipped
+# open-default model outputs. Signature matching compares the two at that
+# 16-class level. ``match_family`` gives the shipped class a signal of the
+# given class would be labelled with.
+
+MATCH_ANY = "*"
+"""A signature class the shipped model has no class for: class is not checked."""
+
+# Classes neither the open-default source map nor normalize_class reduce to
+# a shipped class, by their modulation.
+_EXTRA_MATCH_FAMILY: dict[str, str] = {
+    "gmsk": "msk",  # GMSK
+    "gsm": "msk",  # GMSK
+    "dect": "gfsk",  # GFSK
+    "dmr": "fsk",  # 4FSK
+    "p25": "fsk",  # C4FM
+    "tetra": "psk",  # pi/4-DQPSK
+    "iridium": "psk",  # DQPSK
+    "sigfox": "psk",  # DBPSK uplink
+    "pmr446": "fm",  # analog NFM
+    "high-order-qam": "qam",
+    "high-order-apsk": "qam",
+    "gps-jammer": MATCH_ANY,  # swept or noise-like: no shipped class
+}
+
+
+def match_family(signal_class: str | None) -> str:
+    """Return the shipped 16-class name *signal_class* compares as.
+
+    ``""`` for no class, :data:`MATCH_ANY` for a class that is never
+    checked, and an unknown class compares as itself (lower-cased).
+    """
+    from sigrift.lib.taxonomy_open import OPEN_DEFAULT_CLASSES, SOURCE_TO_OPEN_DEFAULT
+
+    name = (signal_class or "").strip().lower()
+    if not name:
+        return ""
+    for candidate in (name, normalize_class(name)):
+        if candidate in OPEN_DEFAULT_CLASSES:
+            return candidate
+        if candidate in SOURCE_TO_OPEN_DEFAULT:
+            return SOURCE_TO_OPEN_DEFAULT[candidate]
+    return _EXTRA_MATCH_FAMILY.get(normalize_class(name), normalize_class(name))
