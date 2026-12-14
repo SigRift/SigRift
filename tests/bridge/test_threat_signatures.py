@@ -1170,6 +1170,15 @@ class TestThreatsTabApi:
         stats = client.get("/api/signatures/stats").json()
         assert (stats["threat_count"], stats["threat_inactive_count"]) == (74, 8)
 
+    def test_stats_count_the_signatures_waiting_for_frame_evidence(self, client):
+        stats = client.get("/api/signatures/stats").json()
+        assert stats["threat_needs_frame_evidence_count"] == 24
+        sig = self._by_name(client, "WiFi Deauth Attack")
+        resp = client.put(f"/api/signatures/{sig['id']}", json={"active": False})
+        assert resp.status_code == 200
+        stats = client.get("/api/signatures/stats").json()
+        assert stats["threat_needs_frame_evidence_count"] == 23
+
     def test_enable_and_disable(self, client, viewer_client):
         sig = self._by_name(client, "DECT Phone Interceptor")
         assert sig["active"] == 0

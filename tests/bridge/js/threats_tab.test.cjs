@@ -88,6 +88,18 @@ test('the stat row counts active and inactive threat signatures', async () => {
     assert.equal(f.el('threat-stat-split').textContent, '75 active · 7 inactive');
 });
 
+test('the stat row says how many active signatures wait for frame evidence', async () => {
+    const f = threatsTab(url => (url.startsWith('/api/signatures/stats')
+        ? { total: 90, threat_count: 75, threat_inactive_count: 7, threat_needs_frame_evidence_count: 24,
+            by_threat_category: {}, by_threat_level: {} } : undefined));
+    await settle();
+    f.el('threat-refresh-btn').click();
+    await settle();
+    const split = f.el('threat-stat-split');
+    assert.equal(split.textContent, '75 active (24 waiting for frame evidence) · 7 inactive');
+    assert.match(split.title, /do not match yet/);
+});
+
 test('a shipped signature can be disabled but not deleted or renamed', async () => {
     const f = threatsTab();
     await settle();

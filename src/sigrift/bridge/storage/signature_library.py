@@ -2035,7 +2035,9 @@ class SignatureLibraryStore:
             Keys: total, by_protocol, by_signal_class, verified_count, and
             for the threat signatures ``get_threat_signatures`` lists (a
             threat category, active): threat_count, by_threat_category and
-            by_threat_level; threat_inactive_count counts the inactive ones.
+            by_threat_level; threat_inactive_count counts the inactive ones,
+            and threat_needs_frame_evidence_count the active ones that need
+            frame evidence, which nothing supplies yet, so cannot match.
         """
         conn = self._ctx.get_conn()
 
@@ -2076,6 +2078,16 @@ class SignatureLibraryStore:
             "SELECT COUNT(*) as cnt FROM reference_signatures "
             "WHERE threat_category != '' AND active = 0"
         ).fetchone()
+        needs_frames = 0
+        for r in conn.execute(
+            f"SELECT tags FROM reference_signatures WHERE {threat_where}"
+        ).fetchall():
+            try:
+                tags = json.loads(r["tags"]) if r["tags"] else []
+            except (json.JSONDecodeError, TypeError):
+                continue
+            if "frame-evidence" in signature_requirements(tags):
+                needs_frames += 1
 
         return {
             "total": total,
@@ -2086,6 +2098,7 @@ class SignatureLibraryStore:
             "by_threat_category": by_threat_category,
             "by_threat_level": by_threat_level,
             "threat_inactive_count": inactive_row["cnt"] if inactive_row else 0,
+            "threat_needs_frame_evidence_count": needs_frames,
         }
 
     # -- Export / Import ----------------------------------------------------

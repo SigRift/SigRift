@@ -88,9 +88,12 @@ SigRift flags:
   (75 active by default) in 12 categories, among them covert microphones,
   jammers, GPS trackers and drone links. Each gives a frequency range and
   a signal class. A match on those is a band hint; signatures that need
-  more evidence (a Wi-Fi or Bluetooth identity, or a jammer's power rise)
-  say so and match only when it is present. You can check activity
-  against it on demand.
+  more evidence say so and match only when it is present. 24 of the
+  active ones need a decoded Wi-Fi, Bluetooth, 802.15.4 or drone-link
+  identity, which this release does not collect, so they do not match
+  yet. 10 need a jammer-like power rise, which is checked only when
+  stored anomalies are re-scored. You can check activity against it on
+  demand.
 - **Frequency hopping and location.** Frequency-hopping analysis, and
   RSS geolocation with two or more receivers at known positions.
 
