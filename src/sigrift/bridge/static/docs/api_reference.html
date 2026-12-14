@@ -1483,7 +1483,7 @@ pre code { background: none; padding: 0; }
 
 <div class="endpoint" id="incidents-metrics">
 <div class="endpoint-header"><span class="method method-get">GET</span><span class="endpoint-path">/api/incidents/metrics</span><span class="role-badge role-viewer">VIEWER</span></div>
-<div class="endpoint-body"><p>SLA metrics: MTTA (mean time to acknowledge), MTTR (mean time to resolve), counts by status/severity.</p></div></div>
+<div class="endpoint-body"><p>SLA metrics: the count in each state (<code>open</code>, <code>investigating</code>, <code>escalated</code>, <code>resolved</code>, <code>closed</code>) and their <code>total</code>; <code>mtta_hours</code>, the mean time from an incident's creation to the first action on its timeline (a linked detection does not count); and <code>mttr_hours</code>, the mean time from creation to resolution. Each mean is <code>null</code> until an incident has one.</p></div></div>
 
 <div class="endpoint" id="incidents-assign">
 <div class="endpoint-header"><span class="method method-put">PUT</span><span class="endpoint-path">/api/incidents/{id}/assign</span><span class="role-badge role-analyst">ANALYST</span></div>
