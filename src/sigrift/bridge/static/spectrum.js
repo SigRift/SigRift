@@ -694,13 +694,20 @@ SpectrumViewer.prototype._drawSignalMarkers = function(ctx, w, h, fftLen) {
         var sigCenter = sig.center_hz || 0;
         var sigBw = sig.bw_hz || 0;  // the streamer names a band's width bw_hz
 
-        if (sigCenter < fMin || sigCenter > fMax) continue;
+        // The streamer lists every band that overlaps the view, as the
+        // "Known bands in view" help says: shade the part of each in view.
+        if (sigCenter + sigBw / 2 < fMin || sigCenter - sigBw / 2 > fMax) continue;
 
         var xCenter = ((sigCenter - fMin) / (fMax - fMin)) * w;
         var xWidth = (sigBw / (fMax - fMin)) * w;
+        var xLeft = Math.max(0, xCenter - xWidth / 2);
+        var xRight = Math.min(w, xCenter + xWidth / 2);
 
         ctx.fillStyle = "rgba(163, 113, 247, 0.15)";
-        ctx.fillRect(xCenter - xWidth / 2, 0, xWidth, h - 20);
+        ctx.fillRect(xLeft, 0, xRight - xLeft, h - 20);
+
+        // The centre line and name mark the band's centre: only when in view.
+        if (sigCenter < fMin || sigCenter > fMax) continue;
 
         ctx.strokeStyle = "#a371f7";
         ctx.lineWidth = 1;

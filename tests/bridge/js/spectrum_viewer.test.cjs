@@ -90,7 +90,7 @@ function recordingContext() {
     return { ctx, calls };
 }
 
-test('a known band is shaded across its width in the plot', async () => {
+test('a known band is shaded across its width in the plot, also one centred outside the view', async () => {
     const f = await connectedViewer('rtl_tcp');
     const viewer = f.db.spectrumViewer;
     viewer.wfCtx = null;
@@ -99,13 +99,30 @@ test('a known band is shaded across its width in the plot', async () => {
     const { ctx, calls } = recordingContext();
     viewer.fftCtx = ctx;
     f.ws.open();
+    const drawn = () => {
+        const frame = calls.splice(0);
+        return {
+            shading: frame.filter(call => call.name === 'fillRect' && call.fillStyle === 'rgba(163, 113, 247, 0.15)').map(call => call.args),
+            names: frame.filter(call => call.name === 'fillText' && call.fillStyle === '#a371f7').map(call => call.args[0]),
+        };
+    };
 
     // The streamer sends each band's width as bw_hz.
     const band = { name: 'ISM 433 MHz', center_hz: 433.92e6, bw_hz: 1.024e6, expected_classes: ['ook'] };
     f.ws.message({ type: 'spectrum', magnitudes_db: [-80, -40, -80], fc: 433.92, bw: 2.048, signals: [band] });
-    const shading = calls.filter(call => call.name === 'fillRect' && call.fillStyle === 'rgba(163, 113, 247, 0.15)');
     // Half the 2.048 MHz view, centred: 250 px to 750 px of 1000.
-    assert.deepEqual(shading.map(call => call.args), [[250, 0, 500, 200]]);
+    assert.deepEqual(drawn(), { shading: [[250, 0, 500, 200]], names: ['ISM 433 MHz'] });
+
+    // The streamer lists every band that overlaps the view. Wi-Fi 2.4 GHz
+    // (2.426 to 2.448 GHz) is centred below a view tuned to 2.448 GHz: the
+    // half of the plot it covers is shaded, with no centre line or name.
+    const wifi = { name: 'Wi-Fi 2.4 GHz', center_hz: 2.437e9, bw_hz: 22e6, expected_classes: ['wifi'] };
+    f.ws.message({ type: 'spectrum', magnitudes_db: [-80, -40, -80], fc: 2448, bw: 2.048, signals: [wifi] });
+    assert.deepEqual(drawn(), { shading: [[0, 0, 500, 200]], names: [] });
+
+    // Tuned to 2.445 GHz the band covers the whole view.
+    f.ws.message({ type: 'spectrum', magnitudes_db: [-80, -40, -80], fc: 2445, bw: 2.048, signals: [wifi] });
+    assert.deepEqual(drawn(), { shading: [[0, 0, 1000, 200]], names: [] });
 });
 
 const viewerSockets = f => f.sockets.filter(socket => socket.url.endsWith('/api/spectrum/ws/spectrum'));
