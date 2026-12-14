@@ -419,7 +419,7 @@ bridge).
    ├── Load configuration
    ├── Initialize DetectionStore (SQLite)
    ├── Load RF baselines
-   ├── Seed threat signatures (82 signatures)
+   ├── Seed and reconcile threat signatures (82 signatures)
    ├── Seed default alert rules
    └── Start listening on :8001 (localhost only)
 ```

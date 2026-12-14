@@ -85,6 +85,31 @@ DOC_CLAIMS: list[tuple[str, str, str, int]] = [
         "scoring.python_anomaly_dimensions_opt_in",
         0,
     ),
+    # Threat signatures shipped, and those active by default
+    (
+        "README.md",
+        r"library of (\d+) threat signatures",
+        "signatures.tscm_threat_signatures",
+        0,
+    ),
+    (
+        "README.md",
+        r"\((\d+) active by default\)",
+        "signatures.tscm_threat_signatures_active",
+        0,
+    ),
+    (
+        "docs/detection-coverage.md",
+        r"seeds (\d+) threat signatures",
+        "signatures.tscm_threat_signatures",
+        0,
+    ),
+    (
+        "docs/detection-coverage.md",
+        r"(\d+) of them active by default",
+        "signatures.tscm_threat_signatures_active",
+        0,
+    ),
     # CONTRIBUTING.md — "Running Tests" section, approximate counts
     (
         "CONTRIBUTING.md",

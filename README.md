@@ -84,10 +84,13 @@ SigRift flags:
 - **Wi-Fi deauthentication floods.** A network with 50 or more
   deauthentication or disassociation frames in one upload raises a
   warning, in both Wi-Fi upload modes.
-- **Band hints for known threats.** A library of 82 threat signatures in
-  12 categories, among them covert microphones, jammers, GPS trackers and
-  drone links, describes frequency, signal class, power and bandwidth.
-  You can check activity against it on demand.
+- **Band hints for known threats.** A library of 82 threat signatures
+  (75 active by default) in 12 categories, among them covert microphones,
+  jammers, GPS trackers and drone links. Each gives a frequency range and
+  a signal class. A match on those is a band hint; signatures that need
+  more evidence (a Wi-Fi or Bluetooth identity, or a jammer's power rise)
+  say so and match only when it is present. You can check activity
+  against it on demand.
 - **Frequency hopping and location.** Frequency-hopping analysis, and
   RSS geolocation with two or more receivers at known positions.
 
@@ -248,9 +251,10 @@ for the from-source path.
 - Detection only: alerts, and never jams, blocks or transmits in
   response to what it detects
 - Anomaly scoring against a learned baseline for each frequency
-- A library of 82 threat signatures for bands used by jammers, covert
-  microphones, trackers, IMSI catchers and drones, to check activity
-  against (band and signal-class hints, not device identification)
+- A library of 82 threat signatures (75 active by default) for bands
+  used by jammers, covert microphones, trackers, IMSI catchers and drones,
+  to check activity against (band and signal-class hints, not device
+  identification)
 - Wi-Fi deauthentication and disassociation flood alerts
 - Multi-node RF correlation
 - Cross-layer SDR / Wi-Fi / Bluetooth / Zigbee correlation

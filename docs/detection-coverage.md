@@ -41,18 +41,24 @@ A quiet dashboard does not prove that nothing is there. Use SigRift as one layer
 
 ## Threat signatures
 
-SigRift seeds 82 threat signatures in 12 categories. The categories, with their sizes, are covert microphones (15), jammers (9), remote controls (7), drone surveillance (7), data exfiltration (7), video transmitters (6), GPS trackers (6), unknown threats (6), body-worn transmitters (5), IMSI catchers (5), surveillance infrastructure (5) and counter-surveillance devices (4).
+SigRift seeds 82 threat signatures in 12 categories, 75 of them active by default. The active ones, by category: covert microphones (12), jammers (9), remote controls (7), drone surveillance (7), data exfiltration (7), video transmitters (6), GPS trackers (6), unknown threats (6), body-worn transmitters (5), IMSI catchers (5) and surveillance infrastructure (5). Seven ship inactive: the 4 counter-surveillance devices, DECT and Bluetooth audio interception, and the Sidewalk listening device. They transmit nothing of their own, or nothing the scanner can tell from ordinary devices.
 
-A signature describes a frequency range, a signal class, a power range and a bandwidth. A detection matches when these overlap enough. In this release, signatures are not part of the live anomaly score: the gateway scores detections as they arrive without them. You can check a signal against the library on demand (the Threats tab, or `POST /api/signatures/threats/match`), and when an administrator re-scores stored RF anomalies, a match adds to their score (the signature-match dimension, weight 0.15).
+In this release, signatures are not part of the live anomaly score: the gateway scores detections as they arrive without them. You can check a signal against the library on demand (the Threats tab, or `POST /api/signatures/threats/match`). When an administrator re-scores stored RF anomalies, a match with its required evidence adds to their score (the signature-match dimension, weight 0.15).
 
-**A match is a hint, not an identification.**
+How a signature matches:
 
-- Matching uses only frequency, class, power and bandwidth. It never looks at SSIDs, MAC address prefixes, BLE manufacturer data, drone Remote ID or cell identities.
-- A signal in a signature's band can match even when its class differs.
-- 39 signatures lie above 1.766 GHz, beyond an RTL-SDR. Two lie below 24 MHz: 125 kHz RFID and 13.56 MHz NFC.
-- 29 signatures use a signal class the shipped classifier never outputs.
+- **Frequency.** The detection's frequency must lie in the signature's range, widened by half the capture width (about 1 MHz) or half the detection's bandwidth, whichever is larger. A signature with only a centre frequency matches within that distance of it.
+- **Signal class, by modulation family.** Classes are compared as the shipped classifier reports them: GMSK and GSM count as MSK, DECT as GFSK, DMR and P25 as FSK, TETRA, Iridium and Sigfox as PSK, PMR446 as FM, and higher-order QAM and APSK as QAM. A GPS jammer's class is not checked, because no shipped class covers it. A check without a class matches any class.
+- **Power is not used.** Detection power is not calibrated, so a signature's power range does not affect a match.
+- **A match on frequency and class alone is a band hint.** It is reported as `low`, whatever the signature's nominal level, and adds nothing to a re-scored anomaly.
+- **Some signatures need evidence.** A `requires:` tag names it. 24 active signatures need `frame-evidence`: a decoded Wi-Fi, Bluetooth, 802.15.4 or drone-link identity. Nothing supplies it in this release, so they do not match yet; Test Match lists them apart. 10 jammer signatures need `power-above-baseline`. When stored RF anomalies are re-scored, a detection at least 6 dB above its frequency's stable baseline, and a clear outlier there (a robust z-score of 3 or more), supplies it. Such a match is reported as `high` at most. Nothing is reported as `critical` in this release.
+- **Ties are ordered predictably:** matches with evidence first, then band hints, then the higher score, the narrower range, the less severe level and the name.
 
-So a match labelled "IMSI catcher" or "drone" means "activity in a band such devices use". It does not mean such a device is present.
+Signatures are evaluated at the scan frequencies. 33 active signatures lie above 1.766 GHz, beyond an RTL-SDR, and two below 24 MHz: 125 kHz RFID and 13.56 MHz NFC. Five have no scan frequency in their range and are useful only in Test Match.
+
+**A match is a hint, not an identification.** Matching never looks at SSIDs, MAC address prefixes, BLE manufacturer data, drone Remote ID or cell identities. So a match labelled "IMSI catcher" or "drone" means "activity in a band such devices use". It does not mean such a device is present.
+
+To use an inactive signature, open it in the Threats tab and choose Enable (or send `{"active": true}` to `PUT /api/signatures/{id}`). To let a signature match without its required evidence, remove its `requires:` tag (`PUT /api/signatures/{id}/tags`). At each start, shipped signatures you have not edited are updated to the release's definition; one you have edited is left as it is, and the log names it.
 
 ## Alert rules
 

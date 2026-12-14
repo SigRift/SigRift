@@ -193,6 +193,7 @@ pre code { background: none; padding: 0; }
     <a href="#threats-list">GET /threats/list</a>
     <a href="#threats-match">POST /threats/match</a>
     <a href="#threats-seed">POST /threats/seed</a>
+    <a href="#threats-edit">PUT /{id}, /{id}/tags</a>
     <div class="nav-group">Incidents</div>
     <a href="#incidents-list">GET /api/incidents/</a>
     <a href="#incidents-create">POST /</a>
@@ -1457,19 +1458,23 @@ pre code { background: none; padding: 0; }
 <div class="endpoint-body"><p>Manual decrypt. Body: <code>{payload_hex, protocol, key_id?, packet_id?, source_node?}</code>. Returns <code>{success, plaintext_hex, algorithm, key_id, confidence}</code>.</p></div></div>
 
 <h2 id="threats">Threat Signatures</h2>
-<p>Prefix: <code>/api/signatures/threats</code> &mdash; Threat signature library (82 curated signatures across 12 categories).</p>
+<p>Prefix: <code>/api/signatures/threats</code> &mdash; Threat signature library (82 curated signatures across 12 categories, 75 active by default). A match on frequency and signal class is a band hint, not an identification; signatures with a <code>requires:</code> tag match only with that evidence.</p>
 
 <div class="endpoint" id="threats-list">
 <div class="endpoint-header"><span class="method method-get">GET</span><span class="endpoint-path">/api/signatures/threats/list</span><span class="role-badge role-viewer">VIEWER</span></div>
-<div class="endpoint-body"><p>List threat signatures. Query params: <code>threat_category</code>, <code>threat_level</code>. Categories: covert_mic, video_tx, body_worn_tx, gps_tracker, jammer, remote_control, imsi_catcher, drone_surveillance, data_exfil, surveillance_infra, counter_surveillance, unknown_threat.</p></div></div>
+<div class="endpoint-body"><p>List threat signatures, most severe level first, then by name. Query params: <code>threat_category</code>, <code>threat_level</code>, <code>include_inactive</code> (default false: inactive signatures are left out). Categories: covert_mic, video_tx, body_worn_tx, gps_tracker, jammer, remote_control, imsi_catcher, drone_surveillance, data_exfil, surveillance_infra, counter_surveillance, unknown_threat.</p></div></div>
 
 <div class="endpoint" id="threats-match">
 <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/api/signatures/threats/match</span><span class="role-badge role-viewer">VIEWER</span></div>
-<div class="endpoint-body"><p>Match signal parameters against threat library. Body: <code>{freq_hz, signal_class, power_dbm, bandwidth_hz}</code>. Returns <code>{matched, count, matches[]}</code> with per-signature <code>match_score</code>.</p></div></div>
+<div class="endpoint-body"><p>Check signal parameters against the active threat signatures. Body: <code>{freq_hz, signal_class, bandwidth_hz}</code>; <code>freq_hz</code> is required (without it the reply is empty, with <code>note: "freq_hz is required"</code>), and <code>signal_class</code> is compared by modulation family. <code>power_dbm</code> is accepted and not used. Returns <code>{matched, count, matches[], needs_evidence[]}</code>. Each match carries <code>match_score</code>, <code>match_kind</code> (<code>band_hint</code>, reported as <code>low</code>, or <code>corroborated</code>), <code>reported_level</code>, <code>evidence</code> and <code>requires</code>. <code>needs_evidence</code> lists <code>{id, name, threat_category, threat_level, requires}</code> for signatures in range that need evidence this check cannot supply; <code>matched</code> and <code>count</code> leave them out.</p></div></div>
 
 <div class="endpoint" id="threats-seed">
 <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/api/signatures/threats/seed</span><span class="role-badge role-admin">ADMIN</span></div>
-<div class="endpoint-body"><p>Populate the library with 82 curated threat signatures. Idempotent. Returns <code>{seeded: count}</code>.</p></div></div>
+<div class="endpoint-body"><p>Add any of the 82 curated threat signatures missing from the library, then update the shipped signatures you have not edited to this release's definition (as at every start). Idempotent. Returns <code>{seeded, reconciled: {updated, deactivated, current, kept}}</code>; <code>kept</code> names the edited shipped signatures left as they are.</p></div></div>
+
+<div class="endpoint" id="threats-edit">
+<div class="endpoint-header"><span class="method method-put">PUT</span><span class="endpoint-path">/api/signatures/{id}</span><span class="role-badge role-analyst">ANALYST</span></div>
+<div class="endpoint-body"><p>Edit a signature. Body: any of <code>{name, protocol, signal_class, description, center_freq_hz, bandwidth_hz, sample_rate_hz, source, active}</code>; <code>active</code> enables or disables it for matching. A shipped signature (<code>source</code> <code>seed</code>) keeps its name: renaming it returns 409. <code>PUT /api/signatures/{id}/tags</code> with <code>{tags}</code> replaces the tags, for example to remove a <code>requires:</code> tag.</p></div></div>
 
 <h2 id="incidents">Incident Management</h2>
 <p>Prefix: <code>/api/incidents</code> &mdash; TSCM incident lifecycle (open &rarr; investigating &rarr; escalated &rarr; resolved &rarr; closed).</p>
