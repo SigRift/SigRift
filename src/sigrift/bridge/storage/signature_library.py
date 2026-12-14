@@ -18,19 +18,6 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def _normalize_class(signal_class: str) -> str:
-    """Normalize signal class for matching (lazy import to avoid circular deps)."""
-    try:
-        from sigrift.bridge.class_map import normalize_class
-
-        return normalize_class(signal_class)
-    except ImportError:
-        # Strip numeric OFDM suffixes as fallback
-        if signal_class.startswith("ofdm-"):
-            return "ofdm"
-        return signal_class
-
-
 # -- Threat-signature matching rules ------------------------------------------
 
 CAPTURE_HALF_WIDTH_HZ = 1.0e6
