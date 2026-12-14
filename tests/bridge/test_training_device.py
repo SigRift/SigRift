@@ -302,6 +302,9 @@ def test_dataset_splits_every_sample_between_workers_in_whole_batches(
     assert max(batches) - min(batches) <= 1
 
 
+# Starts persistent DataLoader workers twice (spawn on macOS): about 13 to
+# 23 s alone here, beyond the suite's 30 s default under a loaded -n run.
+@pytest.mark.timeout(120)
 def test_workers_split_the_epoch_in_whole_batches_and_close_promptly():
     from sigrift.lib.training.trainer import Trainer
 
@@ -558,6 +561,7 @@ def test_mixup_uses_the_lower_alpha_for_qam_heavy_batches():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.timeout(120)  # a child Python process that loads torch
 def test_training_script_process_device_and_resume_helpers():
     # Loading the script registers the open taxonomy globally; keep that in
     # a child process, as the ONNX contract test does.
