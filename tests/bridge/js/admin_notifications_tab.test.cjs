@@ -341,6 +341,69 @@ test('testing a webhook shows the delivery outcome on its button, then offers th
     assert.deepEqual(page.writes().map(r => r.method + ' ' + r.url), Array(3).fill('POST /api/admin/webhooks/wh%2F1/test'));
 });
 
+test('rotating a webhook\'s signing secret needs confirmation, then shows the new secret once in the copy dialog', async () => {
+    const secret = 'n3w<b>s3cr3t</b>&"x';
+    let answer = () => reply(200, { status: 'rotated', webhook_id: 'wh/1', signing_secret: secret,
+        message: 'Save this signing secret now -- it will not be shown again.' });
+    const named = { ...SLACK, name: 'https://hooks.example/slack/tok3n' };
+    const page = await notificationsTab({ webhooks: [named, PAGER], routes: { 'POST /api/admin/webhooks/wh%2F1/rotate-secret': () => answer() } });
+    const rotate = () => page.click(page.byId('admin-webhooks-tbody').querySelector('[data-wh-rotate="wh/1"]'));
+    assert.equal(page.byId('admin-webhooks-tbody').querySelector('[data-wh-rotate="wh2"]').textContent, 'Rotate secret');
+
+    // The confirmation names the webhook (masked like the list) and says what rotating does.
+    await rotate();
+    const ask = page.modal().textContent.replace(/\s+/g, ' ');
+    assert.match(ask, /Rotate signing secret/);
+    assert.match(ask, /Give "https:\/\/hooks\.example\/\*\*\*" a new signing secret\?/);
+    assert.match(ask, /the current one stops working/);
+    assert.match(ask, /Failed deliveries waiting for a retry are dropped\./);
+    assert.ok(!page.modal().innerHTML.includes('tok3n'));
+    await page.click(page.button('Cancel'));
+    assert.deepEqual(page.writes(), [], 'cancelling sends nothing');
+
+    const before = gets(page, '/api/admin/webhooks');
+    await rotate();
+    await page.click(page.button('Rotate'));
+    const [sent] = page.writes();
+    assert.deepEqual(call(sent), ['POST', '/api/admin/webhooks/wh%2F1/rotate-secret', undefined]);
+    assertCookieWrite(sent, { json: false });
+    assert.deepEqual(lastToast(page), { text: 'Signing secret rotated', type: 'success', markup: 0 });
+    assert.equal(gets(page, '/api/admin/webhooks'), before + 1, 'the list is reloaded');
+
+    // The dialog a new webhook's secret is shown in.
+    const modal = page.modal();
+    assertInert(modal, 'rotated secret dialog');
+    assert.equal(modal.querySelector('.admin-modal-title').textContent, 'Signing secret rotated — save the new secret now');
+    const text = modal.textContent.replace(/\s+/g, ' ');
+    assert.match(text, /This signing secret will not be shown again\./);
+    assert.match(text, /Webhook: https:\/\/hooks\.example\/\*\*\*/);
+    assert.match(text, /X-Bridge-Signature: sha256=<hex>/);
+    const code = modal.querySelector('#admin-rawkey-code');
+    assert.equal(code.textContent, secret);
+    assert.equal(page.button('Done').disabled, true, 'Done waits for the acknowledgement');
+    await page.click(modal.querySelector('#admin-rawkey-copy'));
+    assert.deepEqual(page.clipboard, [secret]);
+    await page.acknowledge(true);
+    await page.click(page.button('Done'));
+    assert.equal(page.modal(), null);
+    const htmlNow = page.doc.documentElement.outerHTML;
+    for (const form of [secret, escapeText(secret), 'n3w']) assert.ok(!htmlNow.includes(form), 'the secret is no longer in the page');
+
+    // An answer without a secret opens no dialog.
+    answer = () => reply(200, { status: 'rotated', webhook_id: 'wh/1' });
+    await rotate();
+    await page.click(page.button('Rotate'));
+    assert.deepEqual(lastToast(page), { text: 'Signing secret rotated', type: 'success', markup: 0 });
+    assert.equal(page.modal(), null);
+
+    // A refusal says why and opens no dialog.
+    answer = () => reply(404, { detail: 'Webhook not found' });
+    await rotate();
+    await page.click(page.button('Rotate'));
+    assert.deepEqual(lastToast(page), { text: 'Failed to rotate the signing secret: Webhook not found', type: 'error', markup: 0 });
+    assert.equal(page.modal(), null);
+});
+
 test('deleting a webhook needs confirmation; a refusal says why', async () => {
     let refuse = true;
     const page = await notificationsTab({

@@ -2817,8 +2817,8 @@ AdminPanel.prototype._saveWebhook = function() {
             if (form) form.style.display = "none";
             s._loadNotifications();
             notify("Webhook created", "success");
-            // Of the webhook routes only create returns the signing secret:
-            // the list and updates leave it out.
+            // Of the webhook routes only create and rotate-secret return the
+            // signing secret: the list and updates leave it out.
             if (d && d.signing_secret) {
                 var wh = d.webhook || {};
                 s._showRawKeyReveal({
@@ -2829,10 +2829,7 @@ AdminPanel.prototype._saveWebhook = function() {
                     // else the server's default: the masked URL.
                     keyId: webhookDisplayName(name || wh.name || wh.id),
                     rawKey: d.signing_secret,
-                    extraHtml: "<div style=\"margin-top:8px;color:var(--text-secondary);\">"
-                        + "Each delivery carries <code>X-Bridge-Signature: sha256=&lt;hex&gt;</code>, the HMAC-SHA256 "
-                        + "of the request body keyed with this secret. Give it to the receiver so it can check that "
-                        + "deliveries come from this server.</div>"
+                    extraHtml: WEBHOOK_SIGNATURE_NOTE
                 });
             }
         }).catch(function(e) {
@@ -2840,6 +2837,12 @@ AdminPanel.prototype._saveWebhook = function() {
         });
     }
 };
+
+/* Shown with a webhook's signing secret, on creation and on rotation. */
+var WEBHOOK_SIGNATURE_NOTE = "<div style=\"margin-top:8px;color:var(--text-secondary);\">"
+    + "Each delivery carries <code>X-Bridge-Signature: sha256=&lt;hex&gt;</code>, the HMAC-SHA256 "
+    + "of the request body keyed with this secret. Give it to the receiver so it can check that "
+    + "deliveries come from this server.</div>";
 
 /* A webhook URL as the table shows it: scheme, host and port, with any path,
    query or fragment replaced by "/***" and user information dropped, like
@@ -2907,6 +2910,7 @@ AdminPanel.prototype._renderWebhooks = function(webhooks) {
             + "<button class=\"btn btn-sm\" data-wh-toggle=\"" + esc(w.id) + "\" data-wh-enabled=\"" + (w.enabled ? "1" : "0") + "\">" + esc(toggleLabel) + "</button> "
             + "<button class=\"btn btn-sm\" data-wh-test=\"" + esc(w.id) + "\">Test</button> "
             + "<button class=\"btn btn-sm\" data-wh-edit=\"" + esc(w.id) + "\">Edit</button> "
+            + "<button class=\"btn btn-sm\" data-wh-rotate=\"" + esc(w.id) + "\">Rotate secret</button> "
             + "<button class=\"btn btn-sm btn-danger\" data-wh-delete=\"" + esc(w.id) + "\">Delete</button>"
             + "</td></tr>";
     }
@@ -2971,6 +2975,46 @@ AdminPanel.prototype._renderWebhooks = function(webhooks) {
                     sevEl.options[m].selected = sf.indexOf(sevEl.options[m].value) !== -1;
                 }
             }
+        });
+    });
+
+    // Rotate a webhook's signing secret: the new one is shown once, in the
+    // dialog a new webhook's secret is shown in.
+    tb.querySelectorAll("[data-wh-rotate]").forEach(function(btn) {
+        btn.addEventListener("click", function() {
+            var wid = this.getAttribute("data-wh-rotate");
+            var label = wid;
+            for (var k = 0; k < webhooks.length; k++) {
+                if (webhooks[k].id === wid) { label = webhooks[k].name || wid; break; }
+            }
+            label = webhookDisplayName(label);
+            confirmModal({
+                title: "Rotate signing secret",
+                message: "Give \"" + label + "\" a new signing secret?\n\n"
+                    + "Deliveries are signed with the new secret at once and the current one stops working: "
+                    + "a receiver that checks X-Bridge-Signature needs the new one. "
+                    + "Failed deliveries waiting for a retry are dropped.",
+                confirmLabel: "Rotate",
+                destructive: true
+            }).then(function(ok) {
+                if (!ok) return;
+                s.apiFetch("/api/admin/webhooks/" + encodeURIComponent(wid) + "/rotate-secret", { method: "POST" })
+                    .then(function(d) {
+                        s._loadNotifications();
+                        notify("Signing secret rotated", "success");
+                        if (d && d.signing_secret) {
+                            s._showRawKeyReveal({
+                                title: "Signing secret rotated — save the new secret now",
+                                noun: "signing secret",
+                                idLabel: "Webhook",
+                                keyId: label,
+                                rawKey: d.signing_secret,
+                                extraHtml: WEBHOOK_SIGNATURE_NOTE
+                            });
+                        }
+                    })
+                    .catch(function(e) { notify("Failed to rotate the signing secret: " + (e.detail || e.message || "Unknown error"), "error"); });
+            });
         });
     });
 

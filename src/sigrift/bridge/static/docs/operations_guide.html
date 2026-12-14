@@ -908,6 +908,7 @@ curl -H "X-API-Key: $MASTER_KEY" \
 <tr><td><code>admin_update_detection_config</code></td><td>Detection thresholds changed</td></tr>
 <tr><td><code>admin_whitelist_add</code></td><td>AP added to WiFi whitelist</td></tr>
 <tr><td><code>admin_create_webhook</code></td><td>New webhook configured</td></tr>
+<tr><td><code>admin_rotate_webhook_secret</code></td><td>Webhook signing secret replaced</td></tr>
 <tr><td><code>bulk_dismiss_rf</code></td><td>Bulk RF anomaly dismissal</td></tr>
 </table>
 
@@ -924,6 +925,10 @@ curl -X POST -H "X-API-Key: $MASTER_KEY" -H "Content-Type: application/json" \
 # Test webhook delivery
 curl -X POST -H "X-API-Key: $MASTER_KEY" \
   https://bridge.example.com/api/admin/webhooks/wh_abc123/test
+
+# Give a webhook a new signing secret (shown once, in signing_secret)
+curl -X POST -H "X-API-Key: $MASTER_KEY" \
+  https://bridge.example.com/api/admin/webhooks/wh_abc123/rotate-secret
 
 # Check retry queue
 curl -H "X-API-Key: $MASTER_KEY" \

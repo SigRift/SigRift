@@ -33,6 +33,7 @@ from sigrift.bridge.notifications import (  # noqa: F401
     _is_port_allowed,
     _resolve_and_check_ip,
     is_http_url,
+    new_signing_secret,
     redact_webhook_url,
     settle_task,
 )
@@ -394,6 +395,51 @@ async def test_webhook(
             "webhook_id": webhook_id,
             "error": str(exc)[:200],
         }
+
+
+@router.post("/webhooks/{webhook_id}/rotate-secret")
+async def rotate_webhook_secret(
+    webhook_id: str,
+    request: Request,
+    _key_id: str = Depends(_admin_rate_limit),
+) -> dict[str, Any]:
+    """Give a webhook a new signing secret, returned once.
+
+    The secret is generated and stored as on creation; deliveries are
+    signed with it from now on, and the old one stops working at once.
+    Like a URL change, it gives the webhook a new delivery revision, so
+    failed deliveries waiting for a retry are dropped.  The audit entry
+    records the rotation, never a secret.
+    """
+    notifier = getattr(request.app.state, "notifier", None)
+    if notifier is None:
+        raise HTTPException(
+            status_code=500, detail="Notification system not initialized"
+        )
+
+    signing_secret = new_signing_secret()
+    previous = await _commit_webhook(
+        request, webhook_id, updates={"signing_secret": signing_secret}
+    )
+
+    store = request.app.state.detection_store
+    store.log_audit(
+        action="admin_rotate_webhook_secret",
+        target_id=webhook_id,
+        operator=_key_id,
+        note=(
+            "Rotated the signing secret of webhook "
+            f"'{_audit_value('name', (previous or {}).get('name', webhook_id))}'"
+        ),
+    )
+
+    return {
+        "status": "rotated",
+        "webhook_id": webhook_id,
+        "signing_secret": signing_secret,
+        "message": "Save this signing secret now -- it will not be shown again. "
+        "The previous secret no longer signs deliveries.",
+    }
 
 
 @router.get("/webhooks/retry-queue")

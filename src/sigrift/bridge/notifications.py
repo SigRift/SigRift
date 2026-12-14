@@ -436,6 +436,15 @@ def redact_webhook_url(url: Any) -> str:
     return f"{scheme}://{netloc}{'/***' if has_rest else ''}"
 
 
+def new_signing_secret() -> str:
+    """A new webhook signing secret: 32 random bytes, hex-encoded.
+
+    Every signing secret comes from here, whether the webhook is being
+    created (:meth:`NotificationManager.add_webhook`) or its secret rotated.
+    """
+    return secrets.token_hex(32)
+
+
 def is_http_url(value: Any) -> bool:
     """Whether *value* is a string whose URL scheme is http or https."""
     if not isinstance(value, str):
@@ -792,7 +801,7 @@ class NotificationManager:
             "name": name or redact_webhook_url(url),
             "enabled": True,
             "severity_filter": severity_filter or ["critical", "warning"],
-            "signing_secret": secrets.token_hex(32),
+            "signing_secret": new_signing_secret(),
             "created_at": datetime.now(timezone.utc).isoformat(),
             "last_delivery": None,
             "delivery_count": 0,

@@ -1218,6 +1218,7 @@ pre code { background: none; padding: 0; }
 <tr><td>PUT</td><td>/webhooks/{id}</td><td>Update webhook (url, name, enabled, severity_filter)</td></tr>
 <tr><td>DELETE</td><td>/webhooks/{id}</td><td>Delete webhook</td></tr>
 <tr id="wh-test"><td>POST</td><td>/webhooks/{id}/test</td><td>Send test notification</td></tr>
+<tr id="wh-rotate"><td>POST</td><td>/webhooks/{id}/rotate-secret</td><td>Give the webhook a new signing secret, returned once as <code>signing_secret</code> (like <code>POST /webhooks</code>). Deliveries are signed with it at once; failed deliveries waiting for a retry are dropped. Audited as <code>admin_rotate_webhook_secret</code>, without the secret</td></tr>
 <tr><td>GET</td><td>/webhooks/retry-queue</td><td>View retry queue</td></tr>
 </table>
 
