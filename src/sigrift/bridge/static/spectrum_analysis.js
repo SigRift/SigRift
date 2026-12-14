@@ -636,7 +636,11 @@ WidebandMonitor.prototype._loadMonitor = function() {
                 self._latestSnapshot = snaps[0];
                 self._renderPSD(snaps[0]);
             } else {
-                self._renderEmpty();
+                // Only a chosen node gets here (an all-nodes view without
+                // snapshots hides the panel). Forget the last snapshot, so
+                // the Detected Peaks reply does not redraw another node's.
+                self._latestSnapshot = null;
+                self._renderEmpty("No wideband snapshot from this node.");
             }
         })
         .catch(function() {});
@@ -662,7 +666,8 @@ WidebandMonitor.prototype._loadPeaks = function() {
         .catch(function() {});
 };
 
-WidebandMonitor.prototype._renderEmpty = function() {
+/* Clear the plot and say why it is empty. */
+WidebandMonitor.prototype._renderEmpty = function(message) {
     var ctx = this._psdCtx;
     var canvas = this._psdCanvas;
     if (!ctx || !canvas) return;
@@ -672,7 +677,7 @@ WidebandMonitor.prototype._renderEmpty = function() {
     ctx.fillStyle = "#8b949e";
     ctx.font = "14px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("No wideband snapshot from this node.", w / 2, h / 2);
+    ctx.fillText(message, w / 2, h / 2);
 };
 
 WidebandMonitor.prototype._renderPSD = function(snapshot) {
@@ -686,7 +691,8 @@ WidebandMonitor.prototype._renderPSD = function(snapshot) {
 
     var psd = snapshot.psd_dbm;
     if (!psd || psd.length === 0) {
-        this._renderEmpty();
+        // A stored snapshot whose power values could not be read.
+        this._renderEmpty("This wideband snapshot has no power values.");
         return;
     }
 
