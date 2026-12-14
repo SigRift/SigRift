@@ -54,7 +54,7 @@ How a signature matches:
 - **Some signatures need evidence.** A `requires:` tag names it. 24 active signatures need `frame-evidence`: a decoded Wi-Fi, Bluetooth, 802.15.4 or drone-link identity. Nothing supplies it in this release, so they do not match yet; Test Match lists them apart. 10 jammer signatures need `power-above-baseline`. When stored RF anomalies are re-scored, a detection at least 6 dB above its frequency's stable baseline, and a clear outlier there (a robust z-score of 3 or more), supplies it. Such a match is reported as `high` at most. Nothing is reported as `critical` in this release.
 - **Ties are ordered predictably:** matches with evidence first, then band hints, then the higher score, the narrower range, the less severe level and the name.
 
-Signatures are evaluated at the scan frequencies. 33 active signatures lie above 1.766 GHz, beyond an RTL-SDR, and two below 24 MHz: 125 kHz RFID and 13.56 MHz NFC. Five have no scan frequency in their range and are useful only in Test Match.
+Signatures are evaluated at the scan frequencies. 33 active signatures lie above 1.766 GHz, beyond an RTL-SDR, and two below 24 MHz: 125 kHz RFID and 13.56 MHz NFC. Five cannot be reached from any scan frequency, even with the capture width, and are useful only in Test Match.
 
 **A match is a hint, not an identification.** Matching never looks at SSIDs, MAC address prefixes, BLE manufacturer data, drone Remote ID or cell identities. So a match labelled "IMSI catcher" or "drone" means "activity in a band such devices use". It does not mean such a device is present.
 
