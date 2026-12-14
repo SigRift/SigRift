@@ -3,7 +3,9 @@
 Loads a compressed JSON mapping of 6-char hex OUI prefixes to vendor
 names from ``data/oui.json.gz``.  Provides O(1) lookup by MAC address.
 
-If the database file is missing, all lookups return empty string.
+If the database file is missing, all lookups return empty string. The file
+is looked for once per process, on the first lookup; this release does not
+include it.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 _OUI_DB_PATH = Path(__file__).resolve().parent / "data" / "oui.json.gz"
-_oui_db: dict[str, str] = {}
+_oui_db: dict[str, str] | None = None  # None until the first lookup loads it
 
 
 def _load_oui_db() -> dict[str, str]:
@@ -47,9 +49,12 @@ def oui_prefix(mac: str) -> str:
 def lookup_vendor(mac: str) -> str:
     """Look up the vendor name for a MAC address. Returns '' if unknown."""
     global _oui_db
-    if not _oui_db:
-        _oui_db = _load_oui_db()
+    db = _oui_db
+    if db is None:
+        # Once, even when the file is missing: lookups run for every Wi-Fi
+        # network and Bluetooth device, and each would log the warning.
+        db = _oui_db = _load_oui_db()
     prefix = oui_prefix(mac)
     if not prefix:
         return ""
-    return _oui_db.get(prefix, "")
+    return db.get(prefix, "")
