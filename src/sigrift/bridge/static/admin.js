@@ -5434,7 +5434,7 @@ AdminPanel.prototype._restoreSnapshot = function(id) {
     var s = this;
     confirmModal({
         title: "Restore config snapshot",
-        message: "Restore config from snapshot #" + id + "?\n\nThis will overwrite current config files. A pre-restore backup will be created automatically.",
+        message: "Restore config from snapshot #" + id + "?\n\nThis will overwrite current config files. A pre-restore backup will be created automatically.\n\nWebhook URLs and signing secrets go back to the snapshot's values, including any secret rotated since.",
         confirmLabel: "Restore",
         destructive: true
     }).then(function(ok) {

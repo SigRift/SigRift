@@ -163,6 +163,8 @@ test('restoring a snapshot needs confirmation and lists what it restored; a refu
     const restore = () => page.click(page.byId('config-snap-tbody').querySelector('[data-snap-restore="3"]'));
     await restore();
     assert.match(page.modal().textContent, /Restore config from snapshot #3\?.*A pre-restore backup will be created automatically\./s);
+    // A restore can bring back a secret rotated away since the snapshot.
+    assert.match(page.modal().textContent, /Webhook URLs and signing secrets go back to the snapshot's values, including any secret rotated since\./);
     await page.click(page.button('Cancel'));
     assert.deepEqual(page.writes(), []);
     await restore();
