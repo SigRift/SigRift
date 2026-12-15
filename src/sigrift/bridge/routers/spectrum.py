@@ -114,7 +114,7 @@ async def list_spectrum_nodes(
 
 
 class _NodeSpectrumPoller:
-    """Reads a node's edge-monitor HTTP status (port 8080).
+    """Reads a node's edge-monitor HTTP status (registered port, default 8080).
 
     That service reports the node's scanning config (frequencies,
     capture_mode), not I/Q samples, so it cannot feed the live spectrum
