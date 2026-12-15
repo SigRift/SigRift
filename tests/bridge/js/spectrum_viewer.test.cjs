@@ -208,3 +208,46 @@ test('"Streaming" drops to "Connected" when frames stop on an open socket, and r
     await f.tick(10000);
     assert.equal(f.badge(), 'Disconnected');
 });
+
+test('the plots take their panel\'s width when its tab is first shown, and keep what they showed', async () => {
+    const f = await connectedViewer('rtl_tcp');
+    const observed = [];
+    f.context.ResizeObserver = class { constructor(fn) { this.fn = fn; } observe(el) { observed.push([el, this.fn]); } };
+    const fft = f.el('spectrum-canvas'), waterfall = f.el('waterfall-canvas');
+    // The page opens on another tab: the plots are hidden and have no size.
+    let shown = 0;
+    for (const canvas of [fft, waterfall]) canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: shown, height: 0 });
+    Object.assign(fft, { width: 900, height: 220 });
+    Object.assign(waterfall, { width: 900, height: 200 });
+    const viewer = new f.context.SpectrumViewer(f.db);
+    assert.deepEqual([fft.width, waterfall.width], [900, 900], 'a hidden plot has no size to match');
+    assert.equal(observed.length, 1);
+    assert.equal(observed[0][0], fft.parentElement);
+    const panelResized = observed[0][1];
+
+    const { ctx, calls } = recordingContext();
+    viewer.fftCtx = ctx;
+    const drew = () => [...new Set(calls.splice(0).map(call => call.name))];
+    shown = 1318.4;
+    panelResized();
+    assert.deepEqual([fft.width, fft.height, waterfall.width, waterfall.height], [1318, 220, 1318, 200]);
+    assert.ok(drew().includes('fillText'), 'the empty plot is drawn again with its axes');
+    panelResized();
+    assert.deepEqual(drew(), [], 'nothing is drawn again when the width is unchanged');
+
+    // A measured spectrum is drawn again at the new width.
+    viewer._renderFFT([-80, -40, -80]);
+    calls.splice(0);
+    shown = 700;
+    panelResized();
+    assert.equal(fft.width, 700);
+    assert.ok(calls.some(call => call.name === 'lineTo' && call.args[0] === 700), 'the trace reaches the new right edge');
+    calls.splice(0);
+
+    // A node without live spectrum keeps its cleared plot.
+    viewer._showNoSpectrum(NO_LIVE);
+    calls.splice(0);
+    shown = 1000;
+    panelResized();
+    assert.deepEqual(drew(), ['fillRect']);
+});

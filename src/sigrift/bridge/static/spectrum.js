@@ -145,6 +145,8 @@ function SpectrumViewer(dashboard) {
     this._avgBuffer = [];
     this.signals = [];
     this._live = false;  // true while spectrum frames arrive on this socket
+    this._shownMags = null;    // what the plot shows, to draw it again when it is resized
+    this._noSpectrum = false;  // the plot was cleared: the node has no live spectrum
     this._frameTimer = null;  // runs out SPECTRUM_FRAME_TIMEOUT_MS after the last frame
     this._frameCount = 0;
     this._fpsTime = 0;
@@ -164,9 +166,14 @@ function SpectrumViewer(dashboard) {
     this._drawEmptyFFT();
     this._drawEmptyWaterfall();
 
-    // Resize canvases when window resizes
+    // Fit the plots to their panel when the window resizes and when the panel
+    // is first shown: the page opens on another tab, where it has no size.
     var self = this;
-    window.addEventListener("resize", function() { self._resizeCanvases(); });
+    window.addEventListener("resize", function() { self._fitPlots(); });
+    var display = this.fftCanvas && this.fftCanvas.parentElement;
+    if (display && typeof ResizeObserver === "function") {
+        new ResizeObserver(function() { self._fitPlots(); }).observe(display);
+    }
 }
 
 /* ----------------------------------------------------------------
@@ -174,22 +181,38 @@ function SpectrumViewer(dashboard) {
    ---------------------------------------------------------------- */
 
 SpectrumViewer.prototype._resizeCanvases = function() {
+    var changed = false;
     var containers = [
-        { canvas: this.fftCanvas, ctx: "fftCtx", h: 220 },
-        { canvas: this.waterfallCanvas, ctx: "wfCtx", h: 200 },
+        { canvas: this.fftCanvas, h: 220 },
+        { canvas: this.waterfallCanvas, h: 200 },
     ];
     for (var i = 0; i < containers.length; i++) {
         var c = containers[i];
         if (!c.canvas) continue;
-        var rect = c.canvas.getBoundingClientRect();
-        var w = Math.max(rect.width, 400);
-        if (c.canvas.width !== Math.floor(w) || c.canvas.height !== c.h) {
-            c.canvas.width = Math.floor(w);
+        var shown = c.canvas.getBoundingClientRect().width;
+        if (!shown) continue;  // hidden: no size to match yet
+        var w = Math.floor(Math.max(shown, 400));
+        if (c.canvas.width !== w || c.canvas.height !== c.h) {
+            c.canvas.width = w;
             c.canvas.height = c.h;
+            changed = true;
         }
     }
-    this.fftCtx = this.fftCanvas ? this.fftCanvas.getContext("2d") : null;
-    this.wfCtx = this.waterfallCanvas ? this.waterfallCanvas.getContext("2d") : null;
+    return changed;
+};
+
+/* Resizing a canvas clears it: draw again what the viewer was showing. The
+ * waterfall starts over. */
+SpectrumViewer.prototype._fitPlots = function() {
+    if (!this._resizeCanvases()) return;
+    if (this._noSpectrum) {
+        this._clearFFT();
+    } else if (this._shownMags) {
+        this._renderFFT(this._shownMags);
+    } else {
+        this._drawEmptyFFT();
+    }
+    this._drawEmptyWaterfall();
 };
 
 /* ----------------------------------------------------------------
@@ -543,13 +566,18 @@ SpectrumViewer.prototype._showNoSpectrum = function(message) {
     this._avgBuffer = [];
     this.signals = [];
     this._renderSignalList();
-    if (this.fftCtx) {
-        this.fftCtx.fillStyle = "#0d1117";
-        this.fftCtx.fillRect(0, 0, this.fftCanvas.width, this.fftCanvas.height);
-    }
+    this._noSpectrum = true;
+    this._shownMags = null;
+    this._clearFFT();
     this._drawEmptyWaterfall();
     this._updateBadge("No live spectrum");
     this._showStatus(message || "No live spectrum");
+};
+
+SpectrumViewer.prototype._clearFFT = function() {
+    if (!this.fftCtx) return;
+    this.fftCtx.fillStyle = "#0d1117";
+    this.fftCtx.fillRect(0, 0, this.fftCanvas.width, this.fftCanvas.height);
 };
 
 SpectrumViewer.prototype._computeAverage = function(buffers) {
@@ -589,7 +617,6 @@ SpectrumViewer.prototype._drawEmptyFFT = function() {
 SpectrumViewer.prototype._drawFFTAxes = function(ctx, w, h) {
     ctx.fillStyle = "#8b949e";
     ctx.font = "10px monospace";
-    ctx.textAlign = "center";
 
     var fc = this.config.center_freq_hz || 0;
     var bw = this.config.sample_rate_hz || 2048000;
@@ -599,6 +626,7 @@ SpectrumViewer.prototype._drawFFTAxes = function(ctx, w, h) {
     for (var i = 0; i <= 4; i++) {
         var x = w * i / 4;
         var f = fMin + (fMax - fMin) * i / 4;
+        ctx.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";  // keep the end labels inside
         ctx.fillText(f.toFixed(2) + " MHz", x, h - 4);
     }
 
@@ -611,6 +639,8 @@ SpectrumViewer.prototype._drawFFTAxes = function(ctx, w, h) {
 };
 
 SpectrumViewer.prototype._renderFFT = function(mags) {
+    this._shownMags = mags;
+    this._noSpectrum = false;
     if (!this.fftCtx) return;
     var ctx = this.fftCtx;
     var w = this.fftCanvas.width;
