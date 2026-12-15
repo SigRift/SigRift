@@ -1485,7 +1485,8 @@ body {
 
 /* Cross-Node Correlation */
 .corr-matrix-wrap { overflow-x: auto; }
-#corr-timeline-canvas { display: block; max-width: 100%; }
+#corr-timeline-canvas,
+#training-acc-canvas { display: block; max-width: 100%; }
 .corr-cluster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .corr-cluster-card {
     padding: 10px 12px;
@@ -2170,7 +2171,18 @@ body {
     padding: 24px;
     max-width: 100%;
     width: 100%;
+    /* A grid item is at least as wide as its content by default; without
+       this a wide table stretches the page instead of scrolling in its card. */
+    min-width: 0;
     box-sizing: border-box;
+}
+
+.condition-rule-description {
+    max-width: 260px;
+    margin-top: 2px;
+    color: var(--text-secondary);
+    font-size: 11px;
+    white-space: normal; /* .data-table cells do not wrap */
 }
 
 .admin-auth-prompt {
@@ -2400,7 +2412,12 @@ body {
     .admin-table td[colspan] { width: 100%; }
     .admin-table td[colspan]::before { display: none; }
     .admin-table .node-capabilities td { padding: 6px 0; }
-    .table-wrap { overflow-x: visible; }
+    .admin-content .table-wrap { overflow-x: visible; }  /* cards; other tables still scroll */
+
+    /* Wrap rows of buttons and tiles rather than cut them off */
+    .card-header > div,
+    .iq-stats-bar,
+    .alerts-tab-actions { flex-wrap: wrap; }
 
     /* Disable table-layout:fixed in card mode */
     .audit-log-table { table-layout: auto; }

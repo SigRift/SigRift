@@ -2131,7 +2131,7 @@ AdminPanel.prototype._renderConditionRules = function(rules) {
         // A default rule says what it fires on, or which classes it needs.
         var desc = typeof r.description === "string" ? r.description : "";
         var descHtml = desc
-            ? "<div class=\"condition-rule-description\" style=\"font-size:11px;color:var(--text-secondary);margin-top:2px;\">" + esc(desc) + "</div>"
+            ? "<div class=\"condition-rule-description\">" + esc(desc) + "</div>"
             : "";
         // PR-14: dual-code severity via window.severityIcon() shape glyph.
         var sevIcon = (typeof window.severityIcon === "function") ? window.severityIcon(sv) : "";

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Admin — SigRift</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v=29">
+    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v=30">
     <link rel="stylesheet" href="{{ url_for('static', path='panel_help.css') }}?v=1">
 </head>
 <body>
@@ -789,7 +789,7 @@
                             <h3 class="sub-heading" data-help-label="Job Activity" data-help="Shows recorded maintenance job progress and outcomes. Wait for completion and inspect errors before assuming an operation succeeded.">Job Activity
                                 <button class="btn btn-sm" id="jobs-refresh-btn" style="margin-left:12px;">Refresh</button>
                             </h3>
-                            <div id="db-jobs"></div>
+                            <div id="db-jobs" class="table-wrap"></div>
 
                             <h3 class="sub-heading" data-help-label="Retention Policy" data-help="Controls how long eligible observations are retained. Review the scope before reducing retention, because removed data cannot be recovered without a backup.">Retention Policy</h3>
                             <div id="retention-policy-card" class="admin-info-card" style="margin-bottom:16px;padding:12px;border:1px solid var(--border-primary);border-radius:6px;background:var(--bg-secondary);">
@@ -888,7 +888,7 @@
                                     <option value="168">Growth: 7d</option>
                                 </select>
                             </h3>
-                            <div id="system-db-stats"></div>
+                            <div id="system-db-stats" class="table-wrap"></div>
                         </div>
                     </div>
                 </section>
@@ -911,7 +911,7 @@
                             <div id="system-config"></div>
 
                             <h3 class="sub-heading" data-help-label="Active Sessions" data-help="Reviews current login sessions. End sessions you no longer recognize or need; do not share session credentials.">Active Sessions</h3>
-                            <div id="system-sessions"></div>
+                            <div id="system-sessions" class="table-wrap"></div>
                         </div>
                     </div>
 
