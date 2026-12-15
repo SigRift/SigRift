@@ -381,7 +381,8 @@ async def create_signature(
 
     The threat fields make it a threat signature (listed in the Threats
     tab and matched); they are validated as an import's are (422 naming
-    the field).
+    the field). A ``source`` of ``seed``, which marks a shipped signature,
+    is stored as ``manual``.
     """
     store = _get_signature_store(request)
     iq_store = _get_iq_store(request)
@@ -472,7 +473,7 @@ async def create_signature(
         iq_samples=iq_samples,
         sigmf_metadata=sigmf_metadata,
         tags=tag_list,
-        source=source,
+        source="manual" if source == "seed" else source,
         **threat,
     )
 
@@ -553,7 +554,12 @@ def update_signature(
     request: Request,
     _key_id: str = Depends(require_role(Role.ANALYST)),
 ) -> dict[str, Any]:
-    """Update signature metadata."""
+    """Update signature metadata.
+
+    A shipped signature (``source`` ``seed``) keeps its name (409). Another
+    signature cannot become one: a ``source`` of ``seed`` is stored as
+    ``manual``.
+    """
     store = _get_signature_store(request)
     sig = store.get_signature(sig_id)
     if sig is None:
@@ -572,6 +578,8 @@ def update_signature(
             status_code=status.HTTP_409_CONFLICT,
             detail="Seed signatures keep their shipped name",
         )
+    if sig.get("source") != "seed" and updates.get("source") == "seed":
+        updates["source"] = "manual"
     if updates:
         store.update_signature(sig_id, **updates)
     return store.get_signature(sig_id)
@@ -668,7 +676,8 @@ def import_signatures(
 
     Threat fields are kept and validated (422 naming the field); an exported
     shipped signature (``source`` ``seed``) is stored with source
-    ``import``; an id already in the library is a 409.
+    ``import``, inactive when the library has the shipped signature itself;
+    an id already in the library is a 409.
     """
     store = _get_signature_store(request)
     try:

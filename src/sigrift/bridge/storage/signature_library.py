@@ -2213,7 +2213,9 @@ class SignatureLibraryStore:
         threat fields are kept (see :func:`threat_fields`). A record whose
         ``source`` is ``seed`` is stored as ``import``: only the seeder
         writes shipped signatures, and the start-up update must not take a
-        copy for one.
+        copy for one. Such a copy is stored inactive when the library has
+        the shipped signature itself (under its current name, see
+        :data:`SEED_FORMER_NAMES`), so it does not list and match twice.
 
         Parameters
         ----------
@@ -2234,6 +2236,7 @@ class SignatureLibraryStore:
             nothing is imported.
         """
         records: list[tuple[str, str, str, str, Any, Any, dict[str, Any]]] = []
+        shipped_copies: set[str] = set()
         for index, item in enumerate(data):
             name = item.get("name")
             protocol = item.get("protocol")
@@ -2250,6 +2253,8 @@ class SignatureLibraryStore:
             except ValueError as exc:
                 raise ValueError(f"signature {index}: {exc}") from None
             source = item.get("source", "")
+            if source == "seed":
+                shipped_copies.add(sig_id)
             records.append(
                 (
                     sig_id,
@@ -2276,7 +2281,17 @@ class SignatureLibraryStore:
             )
         seen: set[str] = set()
         with self._ctx.write_transaction() as conn:
+            shipped = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM reference_signatures WHERE source = 'seed'"
+                )
+            }
             for sig_id, name, protocol, signal_class, emb, feats, kwargs in records:
+                if sig_id in shipped_copies and (
+                    name in shipped or SEED_FORMER_NAMES.get(name) in shipped
+                ):
+                    kwargs["active"] = False
                 if (
                     sig_id in seen
                     or conn.execute(

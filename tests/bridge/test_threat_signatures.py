@@ -605,6 +605,72 @@ class TestThreatEndpoints:
         assert sig_store.get_signature("copy-of-gps-l1") == copy
         assert reconciled["kept"] == []
 
+    @pytest.mark.parametrize(
+        "name", ["GPS L1 Jammer", "SoundThinking Raven Gunshot Sensor"]
+    )
+    def test_an_import_of_a_signature_the_library_ships_is_inactive(
+        self, client, sig_store, name
+    ):
+        """A full export from another install must not double the shipped set."""
+        from sigrift.bridge.threat_seed_history import SEED_HISTORY
+
+        record = {
+            **SEED_HISTORY[1][name],
+            "name": name,
+            "id": "copy",
+            "active": 1,
+        }
+        before = {
+            s["id"]: s["active"] for s in sig_store.get_threat_signatures(active_only=False)
+        }
+        resp = client.post(
+            "/api/signatures/import",
+            json={
+                "signatures": [
+                    record,
+                    {**record, "id": "own", "name": "Lab bug", "source": "import"},
+                    {**record, "id": "unknown", "name": "Seed of another release"},
+                ]
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json() == {"imported": 3}
+        assert sig_store.get_signature("copy")["active"] == 0
+        assert sig_store.get_signature("own")["active"] == 1
+        assert sig_store.get_signature("unknown")["active"] == 1
+        after = {
+            s["id"]: s["active"] for s in sig_store.get_threat_signatures(active_only=False)
+        }
+        assert {i: after[i] for i in before} == before
+
+    def test_only_the_seeder_writes_the_source_seed(self, client, sig_store):
+        """The start-up update and the Threats tab treat 'seed' as shipped."""
+        resp = client.post(
+            "/api/signatures/",
+            data={
+                "name": "Lab bug",
+                "protocol": "analog",
+                "signal_class": "fm",
+                "threat_category": "covert_mic",
+                "source": "seed",
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        own = resp.json()
+        assert own["source"] == "manual"
+        resp = client.put(
+            f"/api/signatures/{own['id']}", json={"name": "Lab bug 2", "source": "seed"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert (resp.json()["name"], resp.json()["source"]) == ("Lab bug 2", "manual")
+        # The edit form sends a shipped row's own source back unchanged.
+        seed = sig_store.get_threat_signatures()[0]
+        resp = client.put(
+            f"/api/signatures/{seed['id']}", json={"source": "seed", "description": "x"}
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["source"] == "seed"
+
     def test_import_of_an_existing_id_is_a_409_and_imports_nothing(
         self, client, sig_store
     ):
