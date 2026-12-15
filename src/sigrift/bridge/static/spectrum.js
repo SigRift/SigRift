@@ -338,6 +338,7 @@ SpectrumViewer.prototype.connect = function() {
             self.config.center_freq_hz = body.center_freq_hz;
             self.config.sample_rate_hz = body.sample_rate_hz;
             self.config.gain_db = body.gain_db;
+            self._forgetSpectrum();
             self._updateUI();
             self._connectWS();
             self._loadConfig();
@@ -560,6 +561,17 @@ SpectrumViewer.prototype._showStatus = function(message) {
     el.hidden = !message;
 };
 
+/* A new connection may be tuned elsewhere: the last one's spectrum must not
+ * be drawn again under the new frequency labels. */
+SpectrumViewer.prototype._forgetSpectrum = function() {
+    this._shownMags = null;
+    this._noSpectrum = false;
+    this.signals = [];
+    this._renderSignalList();
+    this._drawEmptyFFT();
+    this._drawEmptyWaterfall();
+};
+
 SpectrumViewer.prototype._showNoSpectrum = function(message) {
     this._live = false;
     this.peakData = null;
@@ -623,7 +635,10 @@ SpectrumViewer.prototype._drawFFTAxes = function(ctx, w, h) {
     var fMin = (fc - bw / 2) / 1e6;
     var fMax = (fc + bw / 2) / 1e6;
 
-    for (var i = 0; i <= 4; i++) {
+    // Five labels, or three where five would run together (a phone above 1 GHz).
+    var labelWidth = ctx.measureText(fMax.toFixed(2) + " MHz").width;
+    var step = w / 4 < 1.5 * labelWidth + 8 ? 2 : 1;
+    for (var i = 0; i <= 4; i += step) {
         var x = w * i / 4;
         var f = fMin + (fMax - fMin) * i / 4;
         ctx.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";  // keep the end labels inside

@@ -251,3 +251,44 @@ test('the plots take their panel\'s width when its tab is first shown, and keep 
     panelResized();
     assert.deepEqual(drew(), ['fillRect']);
 });
+
+test('a new connection starts from an empty plot: a resize does not draw the last spectrum under the new frequencies', async () => {
+    const f = await connectedViewer('rtl_tcp');
+    const viewer = f.db.spectrumViewer;
+    viewer.wfCtx = null;
+    const { ctx, calls } = recordingContext();
+    viewer.fftCtx = ctx;
+    const drew = name => calls.splice(0).filter(call => call.name === name).map(call => call.args);
+    let shown = 900;
+    viewer.fftCanvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: shown, height: 220 });
+    viewer._fitPlots();
+    f.ws.open();
+    const band = { name: 'ISM 433 MHz', center_hz: 433.92e6, bw_hz: 1.74e6, expected_classes: ['ook'] };
+    f.ws.message({ type: 'spectrum', magnitudes_db: [-80, -7, -80], fc: 433.92, bw: 2.048, signals: [band] });
+    f.el('spec-disconnect').click();
+    await settle();
+
+    f.el('spec-freq').value = '868';
+    f.el('spec-connect').click();
+    await settle();
+    assert.equal(f.el('spec-known-bands-heading').hidden, true, 'the last connection\'s bands are gone');
+    viewer.config.center_freq_hz = 868e6;
+    calls.splice(0);
+    shown = 700;
+    viewer._fitPlots();
+    const frame = calls.splice(0);
+    assert.ok(frame.some(call => call.name === 'fillText' && call.args[0] === '868.00 MHz'), 'the axis is drawn for the new frequency');
+    assert.equal(frame.filter(call => call.name === 'fill').length, 0, 'no trace is drawn until a frame arrives');
+
+    // Five frequency labels, or three where five would run together.
+    const labels = width => {
+        viewer.fftCanvas.width = width;
+        viewer._drawEmptyFFT();
+        return drew('fillText').map(([text]) => text).filter(text => text.endsWith(' MHz')).length;
+    };
+    ctx.measureText = text => ({ width: text.length * 6.02 });
+    assert.equal(labels(400), 5);
+    viewer.config.center_freq_hz = 2437e6;
+    assert.equal(labels(400), 3);
+    assert.equal(labels(900), 5);
+});
