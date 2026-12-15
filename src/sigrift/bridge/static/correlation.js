@@ -253,7 +253,8 @@ CorrelationView.prototype._renderTimeline = function(data) {
     var nodeIds = data && data.node_ids ? data.node_ids : [];
     var series = data && data.series ? data.series : {};
     var overlap = data && data.overlap ? data.overlap : [];
-    var labels = data && data.time_labels ? data.time_labels : [];
+    // Local time, as on the other charts; time_labels are in UTC.
+    var labels = data && data.timestamps ? data.timestamps.map(ChartUtils.formatTime) : [];
 
     if (!nodeIds.length) {
         if (emptyEl) emptyEl.style.display = "";

@@ -34,7 +34,7 @@ test('Cross-Node Correlation asks nothing while one node is registered, then sta
     const cluster = { signal_class: 'lora', freq_hz: 868.1e6, node_count: 2, node_ids: ['edge-1', 'edge-2'], agreement: 1,
         avg_confidence: 0.9, detection_count: 4, duration_sec: 2.5, first_seen: '2026-12-14T10:00:00+00:00' };
     const f = bootDashboard({
-        ids: ['nav:dashboard-tabs', 'tab-summary', 'tab-rf', 'panel-correlation'], subtrees: ['panel-correlation'], scripts: ['correlation.js'],
+        ids: ['nav:dashboard-tabs', 'tab-summary', 'tab-rf', 'panel-correlation'], subtrees: ['panel-correlation'], scripts: ['chart_utils.js', 'correlation.js'],
         routes: url => {
             if (url.startsWith('/api/nodes/?')) return leases(['sdr'], registered);
             if (url.startsWith(CORR + 'clusters?')) {
@@ -42,13 +42,18 @@ test('Cross-Node Correlation asks nothing while one node is registered, then sta
             }
             if (url.startsWith(CORR + 'matrix?')) return { hours: 4, node_ids: ['edge-1', 'edge-2'], matrix: { 'edge-1|edge-2': 0.5 } };
             if (url.startsWith(CORR + 'timeline?')) {
-                return { hours: 4, buckets: 2, node_ids: ['edge-1', 'edge-2'], series: { 'edge-1': [1, 0], 'edge-2': [0, 1] }, overlap: [0, 1], time_labels: ['10:00', '12:00'] };
+                return { hours: 4, buckets: 2, node_ids: ['edge-1', 'edge-2'], series: { 'edge-1': [1, 0], 'edge-2': [0, 1] }, overlap: [0, 1],
+                    timestamps: ['2026-12-14T10:00:00+00:00', '2026-12-14T12:00:00+00:00'], time_labels: ['10:00', '12:00'] };
             }
             if (url.startsWith(CORR + 'summary')) return { total_correlations_24h: 3 };
             return undefined;
         },
     });
     await settle();
+    const drawn = [];
+    const pen = new Proxy({}, { get: (target, key) => (key in target ? target[key] : text => { if (key === 'fillText') drawn.push(text); }) });
+    f.el('corr-timeline-canvas').getContext = () => pen;
+    f.context.ChartUtils.formatTime = iso => `local ${iso.slice(11, 16)}`;
     const tab = tabBar(f), panel = f.el('panel-correlation');
     const asked = () => f.requests.filter(call => call.url.startsWith(CORR)).map(call => call.url.slice(CORR.length).split('?')[0]);
     assert.equal(panel.hidden, true, 'hidden before anything reported');
@@ -79,6 +84,7 @@ test('Cross-Node Correlation asks nothing while one node is registered, then sta
         ['1', '2', '100%', '3', '1']);
     assert.equal(f.el('corr-cluster-grid').querySelectorAll('.corr-cluster-card').length, 1);
     assert.equal(f.el('corr-cluster-empty').style.display, 'none');
+    assert.deepEqual(drawn.filter(text => /\d\d:\d\d/.test(text)), ['local 10:00', 'local 12:00'], 'the timeline is labelled in local time, like the cards');
 
     // Once shown it stays, so the range buttons do not vanish mid-use.
     registered = ['edge-1'];

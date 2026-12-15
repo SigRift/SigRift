@@ -1058,7 +1058,8 @@ body {
     gap: 4px;
 }
 
-.det-timeline-btn {
+.det-timeline-btn,
+.corr-range-btn {
     padding: 4px 12px;
     border-radius: 14px;
     font-size: 12px;
@@ -1071,7 +1072,9 @@ body {
 }
 
 .det-timeline-btn:hover,
-.det-timeline-btn.active {
+.det-timeline-btn.active,
+.corr-range-btn:hover,
+.corr-range-btn.active {
     background: var(--accent-blue);
     color: #fff;
     border-color: var(--accent-blue);
@@ -1479,6 +1482,27 @@ body {
 
 .class-card:hover { border-color: var(--accent-blue); }
 .class-card.selected { border-color: var(--accent-blue); background: rgba(88,166,255,0.1); }
+
+/* Cross-Node Correlation */
+.corr-matrix-wrap { overflow-x: auto; }
+#corr-timeline-canvas { display: block; max-width: 100%; }
+.corr-cluster-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.corr-cluster-card {
+    padding: 10px 12px;
+    background: var(--bg-primary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+}
+.corr-cluster-header { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.corr-cluster-signal { font-family: var(--font-mono); font-weight: 600; overflow-wrap: anywhere; }
+.corr-cluster-agree { white-space: nowrap; }
+.corr-agree-high { color: var(--accent-green); }
+.corr-agree-medium { color: var(--accent-yellow); }
+.corr-agree-low { color: var(--text-secondary); }
+.corr-cluster-row { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.corr-cluster-row > :last-child { text-align: right; overflow-wrap: anywhere; }
+.corr-lbl { color: var(--text-secondary); white-space: nowrap; }
 
 .signal-viewer-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .signal-viewer-header h3 { font-family: var(--font-mono); color: var(--accent-blue); }
@@ -2764,7 +2788,7 @@ body {
     outline-offset: 2px;
 }
 .btn:focus-visible, .tab-btn:focus-visible, .collapse-btn:focus-visible,
-.det-timeline-btn:focus-visible, .tax-btn:focus-visible, .class-card:focus-visible {
+.det-timeline-btn:focus-visible, .corr-range-btn:focus-visible, .tax-btn:focus-visible, .class-card:focus-visible {
     outline: 2px solid var(--accent-blue, #58a6ff);
     outline-offset: 2px;
 }
