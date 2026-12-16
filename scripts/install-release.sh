@@ -20,7 +20,8 @@
 #   # Standalone (no tarball): download, verify, THEN run — never pipe a
 #   # download straight into bash. SHA256SUMS lists install-release.sh
 #   # and is signed by the release workflow of this tag:
-#   V=v0.1.0; R=https://github.com/SigRift/SigRift/releases/download/$V
+#   V=vX.Y.Z   # the release to install
+#   R=https://github.com/SigRift/SigRift/releases/download/$V
 #   for f in install-release.sh SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem; do
 #       curl -fsSLO "$R/$f"
 #   done

@@ -62,7 +62,7 @@ To use an inactive signature, open it in the Threats tab and choose Enable (or s
 
 ## Alert rules
 
-A new install starts with seven default rules, four of them on. You can edit, disable or delete them, and add your own. Rule conditions can use signal class, frequency, SNR, power, anomaly score, node, family, bandwidth and confidence, combined with AND or OR. The shipped scanner sends no bandwidth, so a condition on bandwidth uses the bridge's estimate for the detection's class and frequency, in a rule's Test too. Of the 16 shipped classes only tone, AM, FM, GFSK, OFDM and LoRa have an estimate; a detection of another class never matches a bandwidth condition. Each rule has its own cooldown. Watch bands let you alert on activity in a frequency range.
+A new install starts with seven default rules, four of them on. You can edit, disable or delete them, and add your own. Rule conditions can use signal class, frequency, SNR, power, anomaly score, node, family, bandwidth and confidence, combined with AND or OR. The shipped scanner sends no bandwidth, so a condition on bandwidth uses the bridge's estimate for the detection's class and frequency, in a rule's Test too. Of the 16 shipped classes only tone, AM, FM, GFSK, OFDM and LoRa have an estimate; a detection of another class sent without a bandwidth never matches a bandwidth condition. Each rule has its own cooldown. Watch bands let you alert on activity in a frequency range.
 
 | Default rule | Fires on | On a new install |
 |---|---|---|
