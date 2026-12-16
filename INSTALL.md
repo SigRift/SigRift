@@ -1008,7 +1008,7 @@ signature made by any other workflow or branch of the repository —
 then check what you downloaded against it, and only then run anything:
 
 ```bash
-V=v0.2.1
+V=v0.2.2
 R=https://github.com/SigRift/SigRift/releases/download/$V
 for f in sigrift-$V.tar.gz SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem; do
     curl -fsSLO "$R/$f"
@@ -1258,7 +1258,7 @@ Download and check the new release as in
 inside the install folder), and run its installer there:
 
 ```bash
-tar xzf sigrift-v0.2.1.tar.gz && cd sigrift-v0.2.1
+tar xzf sigrift-v0.2.2.tar.gz && cd sigrift-v0.2.2
 bash install-release.sh --dry-run   # the plan; changes nothing
 bash install-release.sh
 ```
@@ -1630,10 +1630,10 @@ terminal a rollback that needs a confirmation takes `--confirm VERSION`.
 `SIGRIFT_PULL=never` uses images already on this host (`docker load`)
 instead of pulling; both must be there before anything changes.
 
-The installer from before this one (v0.1.0) still replaces a `.env` that
-has no `BRIDGE_ADMIN_PASSWORD=` line, and still starts a second, empty
-stack when run from a newly unpacked folder: once this installer has run
-on an install, use only it or a newer one.
+The v0.1.0 installer still replaces a `.env` that has no
+`BRIDGE_ADMIN_PASSWORD=` line, and still starts a second, empty stack when
+run from a newly unpacked folder: once this installer has run on an
+install, use only it or a newer one.
 
 ### Archives and passphrases
 
