@@ -13,15 +13,15 @@ This patch release closes a race in the edge agent that could change
 another file's mode as root, stops the admin console from showing stored
 webhook signing secrets, masks the tokens in webhook URLs there except in
 the Edit form, and stops ordinary Wi-Fi, Bluetooth and empty channels
-from matching "critical" threat signatures. The dashboard's labels,
-legends, panels and counters now match what the code does: the Spectrum
-Viewer shows only measured spectrum, five panels stay hidden while they
-have nothing to show, and `/metrics` counts detections. Hourly Wi-Fi,
-Bluetooth and Zigbee totals now count every row of the hour. New installs
-start with three default alert rules turned off: two that need classes
-the shipped model never outputs, and one that fires on hobby analog
-video. For people who train models, training now runs on Apple GPUs
-(MPS).
+from matching "critical" threat signatures. Many wrong labels, legends,
+panels and counters on the dashboard are corrected: the Spectrum Viewer
+shows only measured spectrum, five panels stay hidden while they have
+nothing to show, and `/metrics` counts detections. Some fields are still
+wrong (see Known limits). Hourly Wi-Fi, Bluetooth and Zigbee totals now
+count every row of the hour. New installs start with three default alert
+rules turned off: two that need classes the shipped model never outputs,
+and one that fires on hobby analog video. For people who train models,
+training now runs on Apple GPUs (MPS).
 Upgrade as for v0.2.1: run this release's `install-release.sh`, or
 `git pull && scripts/quickstart.sh` in a source checkout. **Then re-run
 `edge-install.sh` on each edge node** (see Upgrade notes).
@@ -203,19 +203,24 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   counts.** The periodic cleanup turns raw rows into hourly totals and
   then deletes them, every 30 minutes by default. It deleted part of an
   hour, and the next pass replaced that hour's total with one computed
-  from the rows still there. So an hour's total ended up counting about
-  half of its rows at best and a few percent at worst, depending on the
-  minute at which the passes ran. Every release so far did this, and it
-  made the counts in the Wi-Fi and Bluetooth tabs too low for every hour
-  older than the raw rows (no view reads the Zigbee totals yet).
-  Bluetooth rows two to four hours old were also counted twice. An hour
-  is now rolled up once it is over, its raw rows are deleted as a whole
-  in the same pass, and a stored total is never replaced by one that
-  counts fewer rows; raw rows stay up to an hour longer for it. Totals
-  stored by an earlier release stay as they are: the rows behind them are
-  gone. The maintenance tasks `purge_wifi_metadata`, `purge_old_data` and
-  `full_cleanup` roll up the hours they delete in the same way, and
-  `aggregate_wifi` takes whole hours that ended at least two hours ago.
+  from the rows still there. For a network or device heard all the time,
+  an hour's total kept half of its rows at best and almost none at worst,
+  depending on the minute at which the passes ran; one heard for only a
+  few minutes often kept its full count. Every release so far did this.
+  It made `frame_count` too low in `/api/wifi/networks`,
+  `/api/wifi/channels`, `/api/wifi/timeline` and the Wi-Fi network
+  export, and `observation_count` in `/api/bluetooth/devices/{addr}`,
+  which also counted the rows two to four hours old twice. With the
+  default summary upload the dashboard shows none of these numbers (its
+  Channel Utilization chart compares channels by them), and nothing reads
+  the Zigbee totals yet. An hour is now rolled up once it is over, its raw
+  rows are deleted as a whole in the same pass, and a stored total is
+  never replaced by one that counts fewer rows; raw rows stay up to an
+  hour longer for it. Totals stored by an earlier release stay as they
+  are: the rows behind them are gone. The maintenance tasks
+  `purge_wifi_metadata`, `purge_old_data` and `full_cleanup` roll up the
+  hours they delete in the same way, and `aggregate_wifi` takes whole
+  hours that ended at least two hours ago.
 - **A bridge that could not write the generated admin password still
   created the admin.** Outside production, with no users and no
   `BRIDGE_ADMIN_PASSWORD`, the bridge generates the first admin's
@@ -500,9 +505,14 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   Running v0.2.1 by hand on the upgraded database is not supported: it
   keeps the new definitions, ignores the evidence they ask for, and adds
   the Raven signature again under its old name.
-- **Expect higher Wi-Fi and Bluetooth counts from the upgrade on.** New
-  hours are counted in full, and the hours before them stay too low (see
-  Fixed). The step in a timeline is this fix, not more traffic.
+- **Expect a step in the Wi-Fi and Bluetooth counts that the API
+  returns.** New hours are counted in full, and the hours before them
+  stay too low (see Fixed), so `frame_count` rises. A Bluetooth device's
+  `observation_count` can also fall, since its latest rows no longer
+  count twice. The dashboard plots none of these counts, so a step in its
+  detection timelines has another cause. In the Wi-Fi tab the Networks
+  card can read higher, because raw rows are kept up to an hour longer,
+  and the Channel Utilization bars can shift.
 
 ### Known limits
 - Training tooling: under `torchrun` each process decides early stopping
@@ -515,6 +525,13 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   network's client count adds up the clients of each hour, and a client's
   frame count includes its whole network's frames. The default summary
   upload stores no client addresses and is not affected.
+- A few dashboard fields do not read what the gateway sends, in this
+  release and in every earlier one. The Bluetooth cards on the Summary and
+  Bluetooth tabs show `--`. The Bluetooth device list has one row per
+  sighting, not per device, and its type filter has no effect. The RF
+  anomaly summary says 0 families and 0 nodes. The ML Advisor in Admin
+  counts 0 classes and 0 detections, and its advice starts from that. The
+  stored data is right.
 - The known limits of v0.2.1, and through it v0.2.0, still apply.
 
 ## [0.2.1] — 2026-12-10

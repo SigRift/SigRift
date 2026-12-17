@@ -596,8 +596,9 @@ jobs:
             and tiles that never worked, \`sigrift_detections_total\` on
             \`/metrics\` among them;
           - counts every row in the hourly Wi-Fi, Bluetooth and Zigbee totals,
-            which kept only part of each hour. Expect higher Wi-Fi and Bluetooth
-            counts from the upgrade on; hours already stored stay too low;
+            which kept only part of each hour. The counts that the API returns
+            change with it (see "Upgrade notes" in CHANGELOG.md); by default
+            the dashboard shows none of them;
           - starts new installs with three of the seven default alert rules off:
             two that could not fire, and one that fired on hobby video links.
             Existing installs keep their rules as they are;
