@@ -308,7 +308,7 @@ class ZigbeeMetadataStore:
                           stack_profile, MAX(security_enabled), parent_addr,
                           tenant_id
                    FROM zigbee_devices
-                   WHERE tenant_id = ? AND timestamp < ?
+                   WHERE +tenant_id = ? AND timestamp < ?
                    GROUP BY strftime('%Y-%m-%dT%H:00:00', timestamp), ieee_addr, node_id
                    ) AS fresh
                    WHERE NOT EXISTS (
@@ -344,7 +344,7 @@ class ZigbeeMetadataStore:
                 cursor = conn.execute(
                     """DELETE FROM zigbee_devices WHERE rowid IN (
                        SELECT rowid FROM zigbee_devices
-                       WHERE tenant_id = ? AND timestamp < ? LIMIT ?)""",
+                       WHERE +tenant_id = ? AND timestamp < ? LIMIT ?)""",
                     (self._ctx.tenant_id, cutoff, batch_size),
                 )
             deleted = cursor.rowcount

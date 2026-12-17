@@ -297,9 +297,11 @@ async def _execute_maintenance(
         result["note"] = f"Used {hours}h retention"
 
     elif task == "aggregate_wifi":
-        # retention_days is the age in hours here. At least 2: this task does
-        # not purge, the periodic cleanup still keeps the raw rows of an hour
-        # that ended more recently, and the reads would count those twice.
+        # retention_days is the age in hours here. This task copies, it does
+        # not purge, and the reads count an hour twice while it is in both
+        # tables. At least 2: at the default interval, the periodic cleanup
+        # has moved those hours already. After a longer gap, such as a
+        # restart, they count twice until its next pass.
         hours = max(days, 2)
         aggregated = await asyncio.to_thread(
             store.aggregate_wifi_hourly, before=whole_hours_before(hours)

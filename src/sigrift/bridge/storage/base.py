@@ -1999,9 +1999,11 @@ def whole_hours_before(hours: int, now: datetime | None = None) -> str:
     from the raw rows that are left. That is right only while every raw row
     of the hour is still there. So ``DetectionStore.roll_up_wifi`` and its
     Bluetooth and Zigbee counterparts roll an hour up once it is over, and
-    then delete its raw rows as a whole, up to this one cut-off. A raw row
-    is then in one of the two tables, not in both, and the reads that add
-    raw rows and hourly totals count it once.
+    then delete its raw rows as a whole, up to this one cut-off. After a
+    pass a raw row is in one of the two tables, not in both, and the reads
+    that add raw rows and hourly totals count it once. Only a read between
+    the two steps of one hour, which are separate transactions, counts that
+    hour twice.
 
     Parameters
     ----------

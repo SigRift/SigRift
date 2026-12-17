@@ -446,6 +446,9 @@ class DetectionStore:
 
         One hour at a time, the oldest first: a backlog then takes no more
         memory, and holds the write lock no longer, than its busiest hour.
+        That needs the timestamp index. SQLite prefers the tenant index for
+        some of these tables, which reads every raw row for each hour, so
+        the statements write ``+tenant_id``: an index cannot serve that.
 
         Returns the number of hourly rows written and of raw rows deleted.
         """
@@ -455,7 +458,7 @@ class DetectionStore:
             row[0]
             for row in self._ctx.get_conn().execute(
                 f"SELECT DISTINCT substr(timestamp, 1, 13) FROM {table} "
-                f"WHERE {tf_clause} AND timestamp < ? ORDER BY 1",
+                f"WHERE +{tf_clause} AND timestamp < ? ORDER BY 1",
                 [*tf_params, before],
             )
         ]

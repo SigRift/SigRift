@@ -592,7 +592,7 @@ class BtMetadataStore:
                 ) || ']' as service_uuids_json,
                 tenant_id
             FROM bt_devices
-            WHERE timestamp < ? AND tenant_id = ?
+            WHERE timestamp < ? AND +tenant_id = ?
             GROUP BY hour, device_addr, node_id
             ) AS fresh
             WHERE NOT EXISTS (
@@ -641,7 +641,7 @@ class BtMetadataStore:
         tf_clause, tf_params = self._ctx.tenant_filter()
         with self._ctx.write_transaction() as conn:
             cursor = conn.execute(
-                f"DELETE FROM bt_devices WHERE {tf_clause} AND timestamp < ?",
+                f"DELETE FROM bt_devices WHERE +{tf_clause} AND timestamp < ?",
                 tf_params + [cutoff],
             )
         self._ctx.cache.invalidate()

@@ -173,7 +173,7 @@ def test_the_cut_off_is_the_start_of_an_hour(now, hours, cutoff):
     assert whole_hours_before(hours, datetime.fromisoformat(now)) == cutoff
 
 
-def test_the_cut_off_reads_the_clock():
+def test_the_cut_off_reads_the_clock(local_time_not_utc):
     earliest = whole_hours_before(1, datetime.now(timezone.utc))
     assert earliest <= whole_hours_before(1)
     assert whole_hours_before(1) <= whole_hours_before(1, datetime.now(timezone.utc))
@@ -315,6 +315,28 @@ def test_the_bluetooth_list_counts_each_observation_once(detection_store, clock)
 
 
 @each_radio
+def test_the_raw_rows_are_found_by_their_time(detection_store, radio, clock):
+    # With another index, each hour of a backlog reads all rows that are left.
+    radio.insert(detection_store, [("a", T0, -40.0)])
+    clock["now"] = T0 + timedelta(hours=20)
+    conn = detection_store.get_connection()
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    assert radio.roll_up(detection_store) == (1, 1)
+    conn.set_trace_callback(None)
+
+    searches = [
+        step
+        for statement in statements
+        if statement.lstrip().startswith(("SELECT", "INSERT", "DELETE"))
+        for (_, _, _, step) in conn.execute("EXPLAIN QUERY PLAN " + statement)
+        if f" {radio.raw} " in step and "(rowid=?)" not in step
+    ]
+    assert len(searches) == 3, searches  # list the hours, roll up, delete
+    assert all(step.endswith("(timestamp<?)") for step in searches), searches
+
+
+@each_radio
 def test_a_backlog_is_rolled_up_hour_by_hour(
     detection_store, radio, clock, monkeypatch
 ):
@@ -324,7 +346,11 @@ def test_a_backlog_is_rolled_up_hour_by_hour(
     minutes = (0, 20, 59)
     radio.insert(
         detection_store,
-        [("a", T0 + timedelta(hours=h, minutes=m), -40.0) for h in hours for m in minutes]
+        [
+            ("a", T0 + timedelta(hours=h, minutes=m), -40.0)
+            for h in hours
+            for m in minutes
+        ]
         + [("a", running, -40.0)],
     )
     aggregate = f"aggregate_{radio.name}_hourly"
