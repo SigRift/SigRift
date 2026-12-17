@@ -16,7 +16,8 @@ the Edit form, and stops ordinary Wi-Fi, Bluetooth and empty channels
 from matching "critical" threat signatures. The dashboard's labels,
 legends, panels and counters now match what the code does: the Spectrum
 Viewer shows only measured spectrum, five panels stay hidden while they
-have nothing to show, and `/metrics` counts detections. New installs
+have nothing to show, and `/metrics` counts detections. Hourly Wi-Fi,
+Bluetooth and Zigbee totals now count every row of the hour. New installs
 start with three default alert rules turned off: two that need classes
 the shipped model never outputs, and one that fires on hobby analog
 video. For people who train models, training now runs on Apple GPUs
@@ -198,6 +199,23 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   the graph does not depend on the training device.
 
 ### Fixed
+- **Hourly Wi-Fi, Bluetooth and Zigbee totals lost most of their
+  counts.** The periodic cleanup turns raw rows into hourly totals and
+  then deletes them, every 30 minutes by default. It deleted part of an
+  hour, and the next pass replaced that hour's total with one computed
+  from the rows still there. So an hour's total ended up counting about
+  half of its rows at best and a few percent at worst, depending on the
+  minute at which the passes ran. Every release so far did this, and it
+  made the counts in the Wi-Fi and Bluetooth tabs too low for every hour
+  older than the raw rows (no view reads the Zigbee totals yet).
+  Bluetooth rows two to four hours old were also counted twice. An hour
+  is now rolled up once it is over, its raw rows are deleted as a whole
+  in the same pass, and a stored total is never replaced by one that
+  counts fewer rows; raw rows stay up to an hour longer for it. Totals
+  stored by an earlier release stay as they are: the rows behind them are
+  gone. The maintenance tasks `purge_wifi_metadata`, `purge_old_data` and
+  `full_cleanup` roll up the hours they delete in the same way, and
+  `aggregate_wifi` takes whole hours that ended at least two hours ago.
 - **A bridge that could not write the generated admin password still
   created the admin.** Outside production, with no users and no
   `BRIDGE_ADMIN_PASSWORD`, the bridge generates the first admin's
@@ -482,6 +500,9 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   Running v0.2.1 by hand on the upgraded database is not supported: it
   keeps the new definitions, ignores the evidence they ask for, and adds
   the Raven signature again under its old name.
+- **Expect higher Wi-Fi and Bluetooth counts from the upgrade on.** New
+  hours are counted in full, and the hours before them stay too low (see
+  Fixed). The step in a timeline is this fix, not more traffic.
 
 ### Known limits
 - Training tooling: under `torchrun` each process decides early stopping
@@ -489,6 +510,11 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   for multi-process runs (training/README.md).
 - 24 of the 75 active threat signatures wait for frame evidence that this
   release does not supply, so they do not match yet.
+- On edge nodes that upload every Wi-Fi frame (`MLRF_SUMMARIZE=0`), two
+  numbers in the Wi-Fi tab are too high once hours are rolled up: a
+  network's client count adds up the clients of each hour, and a client's
+  frame count includes its whole network's frames. The default summary
+  upload stores no client addresses and is not affected.
 - The known limits of v0.2.1, and through it v0.2.0, still apply.
 
 ## [0.2.1] — 2026-12-10

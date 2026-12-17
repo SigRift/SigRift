@@ -4,8 +4,8 @@
     "bridge_storage": 40,
     "edge_modules": 13
   },
-  "commit": "9b88cec26e256c2d56c0efdf1e68ebbd327c2dac",
-  "generated_at": "2026-12-16T05:37:18Z",
+  "commit": "7263a3a68dc4a0ebf3a2c9d5dfb8334ddd96aabc",
+  "generated_at": "2026-12-17T01:48:06Z",
   "scoring": {
     "python_anomaly_dimensions": 12,
     "python_anomaly_dimensions_opt_in": 2,
@@ -16,7 +16,7 @@
     "tscm_threat_signatures_active": 75
   },
   "tests": {
-    "python_bridge": 8258,
+    "python_bridge": 8272,
     "rust_workspace": 1180
   }
 }
