@@ -30,7 +30,11 @@ from typing import Any
 from sigrift.bridge.models import DetectionQuery, DetectionRecord, DetectionStats
 from sigrift.bridge.storage.known_signals import KnownSignalStore
 from sigrift.bridge.storage.audit import AuditStore
-from sigrift.bridge.storage.base import ACTIVE_FILTER, SharedContext
+from sigrift.bridge.storage.base import (
+    ACTIVE_FILTER,
+    SharedContext,
+    whole_hours_before,
+)
 from sigrift.bridge.storage.detection_analytics import DetectionAnalyticsStore
 from sigrift.bridge.storage.detection_crud import DetectionCrudStore
 from sigrift.bridge.storage.feedback import FeedbackStore
@@ -431,11 +435,56 @@ class DetectionStore:
         stats["anomaly_count"] = self.count_wifi_anomalies()
         return stats
 
-    def aggregate_wifi_hourly(self, cutoff_hours: int = 2) -> int:
-        return self._wifi_meta.aggregate_wifi_hourly(cutoff_hours=cutoff_hours)
+    def _roll_up(
+        self,
+        table: str,
+        raw_hours: int,
+        aggregate: Callable[..., int],
+        purge: Callable[..., int],
+    ) -> tuple[int, int]:
+        """Move the rows of hours that ended over *raw_hours* ago to hourly totals.
 
-    def cleanup_wifi_metadata(self, max_age_hours: int = 24) -> int:
-        return self._wifi_meta.cleanup_wifi_metadata(max_age_hours=max_age_hours)
+        One hour at a time, the oldest first: a backlog then takes no more
+        memory, and holds the write lock no longer, than its busiest hour.
+
+        Returns the number of hourly rows written and of raw rows deleted.
+        """
+        before = whole_hours_before(raw_hours)
+        tf_clause, tf_params = self._ctx.tenant_filter()
+        hours = [
+            row[0]
+            for row in self._ctx.get_conn().execute(
+                f"SELECT DISTINCT substr(timestamp, 1, 13) FROM {table} "
+                f"WHERE {tf_clause} AND timestamp < ? ORDER BY 1",
+                [*tf_params, before],
+            )
+        ]
+        written = deleted = 0
+        if hours:
+            # The rows of one hour end where the next hour with rows starts.
+            for end in [*(f"{hour}:00:00" for hour in hours[1:]), before]:
+                written += aggregate(before=end)
+                deleted += purge(before=end)
+        return written, deleted
+
+    def aggregate_wifi_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
+        return self._wifi_meta.aggregate_wifi_hourly(cutoff_hours, before=before)
+
+    def cleanup_wifi_metadata(
+        self, max_age_hours: int = 24, *, before: str | None = None
+    ) -> int:
+        return self._wifi_meta.cleanup_wifi_metadata(max_age_hours, before=before)
+
+    def roll_up_wifi(self, raw_hours: int) -> tuple[int, int]:
+        """Roll up and purge raw Wi-Fi rows (see :meth:`_roll_up`)."""
+        return self._roll_up(
+            "wifi_metadata",
+            raw_hours,
+            self.aggregate_wifi_hourly,
+            self.cleanup_wifi_metadata,
+        )
 
     def cleanup_wifi_hourly(self, max_age_days: int = 90) -> int:
         return self._wifi_meta.cleanup_wifi_hourly(max_age_days=max_age_days)
@@ -558,11 +607,24 @@ class DetectionStore:
             hours=hours,
         )
 
-    def aggregate_bt_hourly(self, cutoff_hours: int = 2) -> int:
-        return self._bt_meta.aggregate_bt_hourly(cutoff_hours=cutoff_hours)
+    def aggregate_bt_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
+        return self._bt_meta.aggregate_bt_hourly(cutoff_hours, before=before)
 
-    def cleanup_bt_devices(self, max_age_hours: int = 4) -> int:
-        return self._bt_meta.cleanup_bt_devices(max_age_hours=max_age_hours)
+    def cleanup_bt_devices(
+        self, max_age_hours: int = 4, *, before: str | None = None
+    ) -> int:
+        return self._bt_meta.cleanup_bt_devices(max_age_hours, before=before)
+
+    def roll_up_bt(self, raw_hours: int) -> tuple[int, int]:
+        """Roll up and purge raw Bluetooth rows (see :meth:`_roll_up`)."""
+        return self._roll_up(
+            "bt_devices",
+            raw_hours,
+            self.aggregate_bt_hourly,
+            self.cleanup_bt_devices,
+        )
 
     def cleanup_bt_hourly(self, max_age_days: int = 30) -> int:
         return self._bt_meta.cleanup_bt_hourly(max_age_days=max_age_days)
@@ -643,11 +705,24 @@ class DetectionStore:
     def get_zigbee_stats(self) -> dict:
         return self._zigbee_meta.get_zigbee_stats()
 
-    def aggregate_zigbee_hourly(self, cutoff_hours: int = 2) -> int:
-        return self._zigbee_meta.aggregate_zigbee_hourly(cutoff_hours=cutoff_hours)
+    def aggregate_zigbee_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
+        return self._zigbee_meta.aggregate_zigbee_hourly(cutoff_hours, before=before)
 
-    def cleanup_zigbee_devices(self, max_age_hours: int = 24) -> int:
-        return self._zigbee_meta.cleanup_zigbee_devices(max_age_hours=max_age_hours)
+    def cleanup_zigbee_devices(
+        self, max_age_hours: int = 24, *, before: str | None = None
+    ) -> int:
+        return self._zigbee_meta.cleanup_zigbee_devices(max_age_hours, before=before)
+
+    def roll_up_zigbee(self, raw_hours: int) -> tuple[int, int]:
+        """Roll up and purge raw Zigbee rows (see :meth:`_roll_up`)."""
+        return self._roll_up(
+            "zigbee_devices",
+            raw_hours,
+            self.aggregate_zigbee_hourly,
+            self.cleanup_zigbee_devices,
+        )
 
     def cleanup_zigbee_hourly(self, max_age_days: int = 90) -> int:
         return self._zigbee_meta.cleanup_zigbee_hourly(max_age_days=max_age_days)

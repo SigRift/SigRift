@@ -2358,13 +2358,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             await _sweep_migration_leftovers(detection_store)
             job = app_state.start_job("scheduled_full_cleanup", trigger="scheduled")
             try:
-                # 1. Aggregate wifi_metadata rows >30min old into hourly buckets
-                aggregated = await asyncio.to_thread(
-                    detection_store.aggregate_wifi_hourly, 1
-                )
-                # 2. Purge raw wifi_metadata >1h (safe — already aggregated)
-                deleted_meta = await asyncio.to_thread(
-                    detection_store.cleanup_wifi_metadata, 1
+                # 1+2. Wi-Fi: raw rows -> hourly totals, once the hour has been
+                # over for 1 h. Whole hours only: this runs every 30 min, and
+                # a pass that purged part of an hour made the next one replace
+                # that hour's total with what was left of it.
+                aggregated, deleted_meta = await asyncio.to_thread(
+                    detection_store.roll_up_wifi, 1
                 )
                 deleted_anomalies = await asyncio.to_thread(
                     detection_store.cleanup_wifi_anomalies, retention_days
@@ -2408,21 +2407,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 compacted_wifi = await asyncio.to_thread(
                     detection_store.compact_dismissed_wifi_anomalies
                 )
-                # 5. BT: aggregate raw -> hourly summaries, then purge raw
-                # (mirrors WiFi at #1+#2). Without aggregate_bt_hourly the
-                # bt_devices_hourly table never gets populated, raw rows
-                # are deleted at 4h via cleanup_bt_devices, and read
-                # queries that merge raw + hourly see only the raw side.
+                # 5. BT: raw rows -> hourly totals, once the hour has been
+                # over for 4 h (mirrors WiFi at #1+#2). One cut-off for both
+                # steps: the read queries add raw and hourly rows, so a row
+                # must not be in both.
                 aggregated_bt = 0
                 deleted_bt_devices = 0
                 deleted_bt_hourly = 0
                 deleted_bt_anomalies = 0
                 try:
-                    aggregated_bt = await asyncio.to_thread(
-                        detection_store.aggregate_bt_hourly, 2
-                    )
-                    deleted_bt_devices = await asyncio.to_thread(
-                        detection_store.cleanup_bt_devices, 4
+                    aggregated_bt, deleted_bt_devices = await asyncio.to_thread(
+                        detection_store.roll_up_bt, 4
                     )
                     deleted_bt_hourly = await asyncio.to_thread(
                         detection_store.cleanup_bt_hourly, retention_days
@@ -2434,18 +2429,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     logger.debug(
                         "BT cleanup skipped (tables may not exist): %s", bt_exc
                     )
-                # 6. Zigbee: aggregate raw -> hourly summaries, then purge raw
-                # (same fix as BT — both stores have aggregate methods that
-                # were never wired into the periodic cleanup loop).
+                # 6. Zigbee: the same as BT.
                 aggregated_zb = 0
                 deleted_zb_devices = 0
                 deleted_zb_hourly = 0
                 try:
-                    aggregated_zb = await asyncio.to_thread(
-                        detection_store.aggregate_zigbee_hourly, 2
-                    )
-                    deleted_zb_devices = await asyncio.to_thread(
-                        detection_store.cleanup_zigbee_devices, 4
+                    aggregated_zb, deleted_zb_devices = await asyncio.to_thread(
+                        detection_store.roll_up_zigbee, 4
                     )
                     deleted_zb_hourly = await asyncio.to_thread(
                         detection_store.cleanup_zigbee_hourly, retention_days

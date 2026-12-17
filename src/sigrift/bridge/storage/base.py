@@ -18,7 +18,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -1990,6 +1990,35 @@ def _refuse_newer_schema(conn: sqlite3.Connection) -> None:
             "src/sigrift/bridge/UPGRADE.md (rollback) and "
             "docs/rf-summary-recovery.md ('Downgrade restriction')."
         )
+
+
+def whole_hours_before(hours: int, now: datetime | None = None) -> str:
+    """Return the cut-off that an hourly roll-up and its raw purge share.
+
+    An hourly roll-up replaces the stored row of an hour with one computed
+    from the raw rows that are left. That is right only while every raw row
+    of the hour is still there. So ``DetectionStore.roll_up_wifi`` and its
+    Bluetooth and Zigbee counterparts roll an hour up once it is over, and
+    then delete its raw rows as a whole, up to this one cut-off. A raw row
+    is then in one of the two tables, not in both, and the reads that add
+    raw rows and hourly totals count it once.
+
+    Parameters
+    ----------
+    hours : int
+        Minimum time, in hours, since the newest hour below the cut-off ended.
+    now : datetime or None
+        The current time (timezone-aware). Read from the clock if omitted.
+
+    Returns
+    -------
+    str
+        The start of the UTC hour that was running *hours* ago, as
+        ``YYYY-MM-DDTHH:00:00``. Without an offset it sorts before every
+        ISO timestamp of that hour, the one exactly on the hour included.
+    """
+    at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    return (at - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:00:00")
 
 
 class SharedContext:

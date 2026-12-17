@@ -510,15 +510,15 @@ curl -X POST -H "X-Session-Token: $TOKEN" -H "Content-Type: application/json" \
 <h3 id="bg-cleanup">Periodic Cleanup Details</h3>
 <p>The cleanup task (default: every 30 minutes) runs the following operations in sequence:</p>
 <ol>
-<li>Aggregate WiFi metadata into hourly buckets (rows older than 2 hours)</li>
-<li>Purge raw WiFi metadata older than 4 hours (already aggregated)</li>
+<li>Roll up raw WiFi metadata into hourly totals, whole hours only, once an hour has been over for 1 hour</li>
+<li>Purge the raw WiFi rows just rolled up</li>
 <li>Purge WiFi anomalies older than retention period</li>
 <li>Purge raw detections older than retention period</li>
 <li>Purge RF anomalies older than retention period</li>
 <li>Purge hourly summaries older than retention period</li>
 <li>Compact dismissed WiFi anomalies (keep most recent per BSSID)</li>
-<li>Purge old BT devices and anomalies</li>
-<li>Purge old Zigbee devices</li>
+<li>Roll up raw BT device rows the same way once an hour has been over for 4 hours, then purge them and old BT anomalies</li>
+<li>Roll up and purge raw Zigbee device rows the same way</li>
 <li>Clean up expired config snapshots</li>
 <li>Clean up security state (rate limits, lockouts, expired OIDC/TOTP records)</li>
 <li>Roll up raw detections into hourly summaries (for non-summarizing nodes)</li>
@@ -526,7 +526,7 @@ curl -X POST -H "X-Session-Token: $TOKEN" -H "Content-Type: application/json" \
 <li>Deduplicate FHSS events into summaries</li>
 <li>Run device lifecycle daily rollup and archive stale devices</li>
 </ol>
-<p>Configure retention with <code>BRIDGE_RETENTION_DAYS=90</code> (default). Each step uses 10k-row batch deletes to avoid write lock starvation.</p>
+<p>Configure retention with <code>BRIDGE_RETENTION_DAYS=90</code> (default). The purges of raw detections, WiFi rows and Zigbee rows delete in batches, to avoid write lock starvation.</p>
 
 <h3 id="bg-materializer">Spectrum Materializer</h3>
 <p>The materializer maintains a pre-computed view of spectrum data (<code>spectrum_all</code>) for fast dashboard queries. It supports both incremental refreshes (new data since last refresh) and full rebuilds.</p>

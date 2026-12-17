@@ -535,19 +535,26 @@ class BtMetadataStore:
     # Hourly aggregation
     # ------------------------------------------------------------------
 
-    def aggregate_bt_hourly(self, cutoff_hours: int = 2) -> int:
+    def aggregate_bt_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
         """Roll up raw bt_devices into hourly summaries.
 
         Aggregates bt_devices rows older than *cutoff_hours* into
         ``bt_devices_hourly``.  Uses INSERT OR REPLACE on the unique
         ``(hour, device_addr, node_id)`` index so re-runs are idempotent.
+        A stored row is never replaced by one computed from fewer
+        observations: part of that hour's raw rows are gone.
 
         Parameters
         ----------
         cutoff_hours : int
             Only aggregate rows whose timestamp is older than this
-            many hours ago.  Default 2 provides a safety margin before
-            the raw purge.
+            many hours ago.
+        before : str or None
+            Aggregate the rows below this timestamp instead.  The caller
+            that purges the raw rows next passes the same cut-off to both
+            (see ``storage.base.whole_hours_before``).
 
         Returns
         -------
@@ -555,8 +562,9 @@ class BtMetadataStore:
             Number of aggregate rows written.
         """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)).isoformat()
+        )
 
         sql = """
             INSERT OR REPLACE INTO bt_devices_hourly
@@ -564,6 +572,7 @@ class BtMetadataStore:
                  manufacturer, vendor, node_id,
                  avg_rssi_dbm, min_rssi_dbm, max_rssi_dbm,
                  observation_count, service_uuids_json, tenant_id)
+            SELECT * FROM (
             SELECT
                 strftime('%Y-%m-%dT%H:00:00', timestamp) as hour,
                 device_addr,
@@ -585,6 +594,14 @@ class BtMetadataStore:
             FROM bt_devices
             WHERE timestamp < ? AND tenant_id = ?
             GROUP BY hour, device_addr, node_id
+            ) AS fresh
+            WHERE NOT EXISTS (
+                SELECT 1 FROM bt_devices_hourly AS stored
+                WHERE stored.hour = fresh.hour
+                  AND stored.device_addr = fresh.device_addr
+                  AND stored.node_id = fresh.node_id
+                  AND stored.observation_count > fresh.observation_count
+            )
         """
 
         with self._ctx.write_transaction() as conn:
@@ -599,13 +616,17 @@ class BtMetadataStore:
     # Cleanup
     # ------------------------------------------------------------------
 
-    def cleanup_bt_devices(self, max_age_hours: int = 4) -> int:
+    def cleanup_bt_devices(
+        self, max_age_hours: int = 4, *, before: str | None = None
+    ) -> int:
         """Delete Bluetooth device rows older than *max_age_hours*.
 
         Parameters
         ----------
         max_age_hours : int
             Maximum age in hours for raw device rows.
+        before : str or None
+            Delete the rows below this timestamp instead.
 
         Returns
         -------
@@ -613,8 +634,9 @@ class BtMetadataStore:
             Number of rows deleted.
         """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
+        )
 
         tf_clause, tf_params = self._ctx.tenant_filter()
         with self._ctx.write_transaction() as conn:
@@ -626,9 +648,9 @@ class BtMetadataStore:
         deleted = cursor.rowcount
         if deleted > 0:
             logger.info(
-                "Cleaned up %d bt device rows older than %d hours",
+                "Cleaned up %d bt device rows older than %s",
                 deleted,
-                max_age_hours,
+                cutoff,
             )
         return deleted
 

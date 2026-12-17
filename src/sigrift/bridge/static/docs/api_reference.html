@@ -1118,13 +1118,13 @@ pre code { background: none; padding: 0; }
 <tr><td><code>purge_detections</code></td><td>Delete raw detections older than N days</td></tr>
 <tr><td><code>purge_rf_anomalies</code></td><td>Delete RF anomalies older than N days</td></tr>
 <tr><td><code>purge_wifi_anomalies</code></td><td>Delete WiFi anomalies older than N days</td></tr>
-<tr><td><code>purge_wifi_metadata</code></td><td>Delete WiFi metadata (N days * 24 hours)</td></tr>
+<tr><td><code>purge_wifi_metadata</code></td><td>Roll up, then delete, the raw WiFi metadata of hours that ended more than <code>retention_hours</code> (or N days * 24 hours) ago</td></tr>
 <tr><td><code>purge_wifi_hourly</code></td><td>Delete hourly WiFi summaries older than N days</td></tr>
 <tr><td><code>purge_aircraft_tracks</code></td><td>Delete aircraft positions older than <code>retention_hours</code> (or N days * 24 hours), and the stored rows the aircraft reads skip, whatever their age</td></tr>
 <tr><td><code>purge_audit_log</code></td><td>Refused (409): archive with <code>POST /api/admin/audit/archive</code>, then <code>DELETE /api/admin/audit?days=N</code></td></tr>
 <tr><td><code>purge_iq_captures</code></td><td>Delete IQ capture files older than N days</td></tr>
 <tr><td><code>purge_pcap_captures</code></td><td>Delete pcap files older than N days</td></tr>
-<tr><td><code>aggregate_wifi</code></td><td>Roll up wifi_metadata into hourly summaries</td></tr>
+<tr><td><code>aggregate_wifi</code></td><td>Roll up wifi_metadata into hourly summaries, for the hours that ended more than N hours ago (N is <code>retention_days</code>, at least 2)</td></tr>
 <tr><td><code>aggregate_detections</code></td><td>Roll up raw detections into hourly aggregates</td></tr>
 <tr><td><code>reeval_dismiss_rf</code></td><td>Re-evaluate RF anomalies, dismiss resolved</td></tr>
 <tr><td><code>reeval_dismiss_wifi</code></td><td>Re-evaluate WiFi anomalies, dismiss resolved</td></tr>

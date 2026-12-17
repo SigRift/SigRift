@@ -823,20 +823,26 @@ class WiFiMetadataStore:
     # Hourly aggregation
     # ------------------------------------------------------------------
 
-    def aggregate_wifi_hourly(self, cutoff_hours: int = 2) -> int:
+    def aggregate_wifi_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
         """Roll up raw wifi_metadata into hourly summaries.
 
         Aggregates wifi_metadata rows older than *cutoff_hours* into
         ``wifi_metadata_hourly``.  Uses INSERT OR REPLACE on the
         unique ``(hour, bssid, channel, band, node_id)`` index so
-        re-runs are idempotent.
+        re-runs are idempotent.  A stored row is never replaced by one
+        computed from fewer frames: part of that hour's raw rows are gone.
 
         Parameters
         ----------
         cutoff_hours : int
             Only aggregate rows whose timestamp is older than this
-            many hours ago.  Default 2 provides a safety margin before
-            the 4-hour raw purge.
+            many hours ago.
+        before : str or None
+            Aggregate the rows below this timestamp instead.  The caller
+            that purges the raw rows next passes the same cut-off to both
+            (see ``storage.base.whole_hours_before``).
 
         Returns
         -------
@@ -844,8 +850,9 @@ class WiFiMetadataStore:
             Number of aggregate rows written.
         """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)).isoformat()
+        )
 
         sql = """
             INSERT OR REPLACE INTO wifi_metadata_hourly
@@ -853,6 +860,7 @@ class WiFiMetadataStore:
                  node_id, avg_signal_dbm, min_signal_dbm, max_signal_dbm,
                  avg_noise_dbm, frame_count, client_count,
                  avg_data_rate_mbps, retry_count, client_macs_json, vendor)
+            SELECT * FROM (
             SELECT
                 strftime('%Y-%m-%dT%H:00:00', timestamp) as hour,
                 bssid,
@@ -878,6 +886,16 @@ class WiFiMetadataStore:
             FROM wifi_metadata
             WHERE timestamp < ? AND tenant_id = ?
             GROUP BY hour, bssid, channel, band, node_id
+            ) AS fresh
+            WHERE NOT EXISTS (
+                SELECT 1 FROM wifi_metadata_hourly AS stored
+                WHERE stored.hour = fresh.hour
+                  AND stored.bssid = fresh.bssid
+                  AND stored.channel = fresh.channel
+                  AND stored.band = fresh.band
+                  AND stored.node_id = fresh.node_id
+                  AND stored.frame_count > fresh.frame_count
+            )
         """
 
         with self._ctx.write_transaction() as conn:
@@ -892,7 +910,9 @@ class WiFiMetadataStore:
     # Cleanup
     # ------------------------------------------------------------------
 
-    def cleanup_wifi_metadata(self, max_age_hours: int = 24) -> int:
+    def cleanup_wifi_metadata(
+        self, max_age_hours: int = 24, *, before: str | None = None
+    ) -> int:
         """Delete WiFi metadata rows older than *max_age_hours*.
 
         wifi_metadata grows rapidly (~400k rows/hour from edge scans).
@@ -903,6 +923,8 @@ class WiFiMetadataStore:
         ----------
         max_age_hours : int
             Maximum age in hours for WiFi metadata rows.
+        before : str or None
+            Delete the rows below this timestamp instead.
 
         Returns
         -------
@@ -910,8 +932,9 @@ class WiFiMetadataStore:
             Number of rows deleted.
         """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
+        )
 
         tf_clause, tf_params = self._ctx.tenant_filter()
         total_deleted = 0
@@ -933,9 +956,9 @@ class WiFiMetadataStore:
         if total_deleted > 0:
             self._ctx.cache.invalidate()
             logger.info(
-                "Cleaned up %d wifi metadata rows older than %d hours",
+                "Cleaned up %d wifi metadata rows older than %s",
                 total_deleted,
-                max_age_hours,
+                cutoff,
             )
         return total_deleted
 

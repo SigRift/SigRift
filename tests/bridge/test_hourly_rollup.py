@@ -1,0 +1,532 @@
+"""The hourly roll-ups of Wi-Fi, Bluetooth and Zigbee count each raw row once.
+
+The periodic cleanup rolls raw rows up into hourly totals and deletes them,
+every 30 minutes. It used to delete part of an hour, and the next pass then
+replaced the hour's total with what was left of it: from half of the rows
+down to almost none, depending on the minute at which the passes ran.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+import sigrift.bridge.detection_store as detection_store_module
+import sigrift.bridge.routers.maintenance as maintenance_module
+from sigrift.bridge.detection_store import DetectionStore
+from sigrift.bridge.storage.base import whole_hours_before
+
+from .test_app_lifespan_security import _booted, _fast_pbkdf2, data  # noqa: F401
+
+T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
+_ids = itertools.count()
+
+
+# ---------------------------------------------------------------------------
+# The three radios, through one interface
+# ---------------------------------------------------------------------------
+
+
+def _insert_wifi(store: DetectionStore, rows: list[tuple[str, datetime, float]]):
+    store.insert_wifi_metadata(
+        [
+            {
+                "detection_id": f"d{next(_ids)}",
+                "bssid": device,
+                "ssid": "Net",
+                "channel": 6,
+                "band": "2.4GHz",
+                "signal_dbm": level,
+                "client_mac": f"c-{at:%M}",
+                "retry_flag": 1,
+                "timestamp": at.isoformat(),
+                "node_id": "n1",
+            }
+            for device, at, level in rows
+        ]
+    )
+
+
+def _insert_bt(store: DetectionStore, rows: list[tuple[str, datetime, float]]):
+    store.insert_bt_devices(
+        [
+            {
+                "device_addr": device,
+                "device_type": "ble",
+                "rssi_dbm": level,
+                "timestamp": at.isoformat(),
+                "node_id": "n1",
+            }
+            for device, at, level in rows
+        ]
+    )
+
+
+def _insert_zigbee(store: DetectionStore, rows: list[tuple[str, datetime, float]]):
+    # insert_zigbee_devices stamps the rows with the current time.
+    with store._ctx.write_transaction() as conn:
+        conn.executemany(
+            "INSERT INTO zigbee_devices (ieee_addr, rssi_dbm, timestamp, node_id,"
+            " tenant_id) VALUES (?, ?, ?, 'n1', ?)",
+            [(d, level, at.isoformat(), store._ctx.tenant_id) for d, at, level in rows],
+        )
+
+
+class _Radio:
+    def __init__(self, name, raw_hours, insert, raw, hourly, device, count, level):
+        self.name, self.raw_hours, self.insert = name, raw_hours, insert
+        self.raw, self.hourly, self.device = raw, hourly, device
+        self.count, self.level = count, level
+
+    def roll_up(self, store: DetectionStore) -> tuple[int, int]:
+        return getattr(store, f"roll_up_{self.name}")(self.raw_hours)
+
+    def aggregate(self, store: DetectionStore, before: str) -> int:
+        return getattr(store, f"aggregate_{self.name}_hourly")(before=before)
+
+    def raw_rows(self, store: DetectionStore) -> list[str]:
+        sql = f"SELECT timestamp FROM {self.raw} ORDER BY timestamp"
+        return [r[0] for r in store.get_connection().execute(sql)]
+
+    def totals(self, store: DetectionStore) -> dict[tuple[str, str], tuple]:
+        sql = (
+            f"SELECT hour, {self.device}, {self.count}, avg_{self.level},"
+            f" min_{self.level}, max_{self.level} FROM {self.hourly}"
+        )
+        rows = store.get_connection().execute(sql).fetchall()
+        assert len({(r[0], r[1]) for r in rows}) == len(rows)
+        return {(r[0], r[1]): tuple(r)[2:] for r in rows}
+
+
+RADIOS = [
+    _Radio(
+        "wifi",
+        1,
+        _insert_wifi,
+        "wifi_metadata",
+        "wifi_metadata_hourly",
+        "bssid",
+        "frame_count",
+        "signal_dbm",
+    ),
+    _Radio(
+        "bt",
+        4,
+        _insert_bt,
+        "bt_devices",
+        "bt_devices_hourly",
+        "device_addr",
+        "observation_count",
+        "rssi_dbm",
+    ),
+    _Radio(
+        "zigbee",
+        4,
+        _insert_zigbee,
+        "zigbee_devices",
+        "zigbee_devices_hourly",
+        "ieee_addr",
+        "observation_count",
+        "rssi_dbm",
+    ),
+]
+each_radio = pytest.mark.parametrize("radio", RADIOS, ids=lambda r: r.name)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, datetime]:
+    """The time the roll-ups see: set ``clock["now"]``."""
+    state = {"now": T0}
+    for module in (detection_store_module, maintenance_module):
+        monkeypatch.setattr(
+            module,
+            "whole_hours_before",
+            lambda hours: whole_hours_before(hours, state["now"]),
+        )
+    return state
+
+
+# ---------------------------------------------------------------------------
+# The cut-off
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("now", "hours", "cutoff"),
+    [
+        ("2026-12-16T20:29:29+00:00", 1, "2026-12-16T19:00:00"),
+        ("2026-12-16T20:00:00+00:00", 1, "2026-12-16T19:00:00"),
+        ("2026-12-16T19:59:59.999999+00:00", 1, "2026-12-16T18:00:00"),
+        ("2026-12-16T03:10:00+00:00", 4, "2026-12-15T23:00:00"),
+        ("2027-01-01T00:30:00+00:00", 24, "2026-12-31T00:00:00"),
+        # The stored timestamps are UTC, whatever zone the clock is given in.
+        ("2026-12-16T22:29:29+05:30", 1, "2026-12-16T15:00:00"),
+    ],
+)
+def test_the_cut_off_is_the_start_of_an_hour(now, hours, cutoff):
+    assert whole_hours_before(hours, datetime.fromisoformat(now)) == cutoff
+
+
+def test_the_cut_off_reads_the_clock():
+    earliest = whole_hours_before(1, datetime.now(timezone.utc))
+    assert earliest <= whole_hours_before(1)
+    assert whole_hours_before(1) <= whole_hours_before(1, datetime.now(timezone.utc))
+
+
+@each_radio
+def test_a_row_exactly_on_the_hour_belongs_to_the_hour_it_starts(
+    detection_store, radio, clock
+):
+    last = T0 + timedelta(minutes=59, seconds=59, microseconds=999999)
+    on_the_hour = T0 + timedelta(hours=1)  # isoformat() then has no fraction
+    radio.insert(detection_store, [("a", last, -50.0), ("a", on_the_hour, -50.0)])
+    clock["now"] = T0 + timedelta(hours=1 + radio.raw_hours)
+    assert radio.roll_up(detection_store) == (1, 1)
+    assert radio.raw_rows(detection_store) == [on_the_hour.isoformat()]
+
+
+# ---------------------------------------------------------------------------
+# Every pass, whatever minute it runs at
+# ---------------------------------------------------------------------------
+
+
+def _traffic(hours: int) -> list[tuple[str, datetime, float]]:
+    """Rows of four devices: steady, early in each hour, late in it, and rare."""
+    rows = []
+    for minute in range(hours * 60):
+        at = T0 + timedelta(minutes=minute, seconds=7)
+        level = -30.0 - minute % 60
+        if minute % 2 == 0:
+            rows.append(("steady", at, level))
+        if minute % 60 < 10:
+            rows.append(("early", at, level))
+        if minute % 60 >= 50:
+            rows.append(("late", at, level))
+        if minute % 60 == 35:
+            rows.append(("rare", at, level))
+    return rows
+
+
+@each_radio
+@pytest.mark.parametrize(
+    "offset",
+    [
+        timedelta(0),
+        timedelta(minutes=1),
+        timedelta(minutes=16, seconds=30),
+        timedelta(minutes=29, seconds=22),
+        timedelta(minutes=29, seconds=59),
+    ],
+    ids=str,
+)
+def test_every_row_is_counted_once_at_every_pass(detection_store, radio, clock, offset):
+    traffic = _traffic(hours=9)
+    waiting = list(traffic)
+    sent = 0
+    for half_hour in range(1, 2 * (9 + radio.raw_hours + 2)):
+        clock["now"] = now = T0 + offset + timedelta(minutes=30 * half_hour)
+        batch = [row for row in waiting if row[1] < now]
+        waiting = waiting[len(batch) :]
+        if batch:
+            radio.insert(detection_store, batch)
+        sent += len(batch)
+
+        radio.roll_up(detection_store)
+
+        totals = radio.totals(detection_store)
+        raw = radio.raw_rows(detection_store)
+        assert len(raw) + sum(t[0] for t in totals.values()) == sent, now
+        # An hour is in one table or the other, never split between them.
+        assert not {h for h, _ in totals} & {t[:13] + ":00:00" for t in raw}, now
+        # The last raw_hours stay raw, and no more than an hour beyond them.
+        oldest = (now - timedelta(hours=radio.raw_hours + 1)).isoformat()
+        assert not raw or raw[0] > oldest, now
+    assert not waiting
+    assert radio.raw_rows(detection_store) == []
+
+    expected: dict[tuple[str, str], list[float]] = {}
+    for device, at, level in traffic:
+        hour = at.strftime("%Y-%m-%dT%H:00:00")
+        expected.setdefault((hour, device), []).append(level)
+    assert totals == {
+        key: (len(v), pytest.approx(sum(v) / len(v)), min(v), max(v))
+        for key, v in expected.items()
+    }
+
+
+def test_the_wifi_views_count_each_frame_once(detection_store, clock):
+    traffic = _traffic(hours=5)
+    sent: Counter[str] = Counter()
+    for half_hour in range(1, 17):
+        clock["now"] = now = T0 + timedelta(minutes=29 + 30 * half_hour)
+        batch = [row for row in traffic if row[1] < now]
+        traffic = traffic[len(batch) :]
+        if batch:
+            _insert_wifi(detection_store, batch)
+            detection_store._ctx.cache.invalidate()  # inserts leave it to the TTL
+        sent.update(device for device, _, _ in batch)
+
+        detection_store.roll_up_wifi(1)
+
+        networks = detection_store.get_wifi_networks()
+        assert {n["bssid"]: n["frame_count"] for n in networks} == sent
+        (channel,) = detection_store.get_wifi_channel_utilization()
+        assert channel["frame_count"] == sum(sent.values())
+        detail = detection_store.get_wifi_network_detail("steady")
+        assert detail is not None and detail["frame_count"] == sent["steady"]
+    assert RADIOS[0].raw_rows(detection_store) == []
+
+    # Clients heard only early or only late in the hour are both kept.
+    rows = detection_store.get_connection().execute(
+        "SELECT client_macs_json, client_count, retry_count, frame_count"
+        " FROM wifi_metadata_hourly WHERE bssid = 'steady'"
+    )
+    for macs, clients, retries, frames in rows:
+        assert set(json.loads(macs)) == {f"c-{m:02d}" for m in range(0, 60, 2)}
+        assert (clients, retries, frames) == (30, 30, 30)
+
+
+def test_the_bluetooth_list_counts_each_observation_once(detection_store, clock):
+    traffic = _traffic(hours=5)
+    sent: Counter[str] = Counter()
+    for half_hour in range(1, 24):
+        clock["now"] = now = T0 + timedelta(minutes=29 + 30 * half_hour)
+        batch = [row for row in traffic if row[1] < now]
+        traffic = traffic[len(batch) :]
+        if batch:
+            _insert_bt(detection_store, batch)
+        sent.update(device for device, _, _ in batch)
+
+        detection_store.roll_up_bt(4)
+
+        devices = detection_store.get_bt_devices()
+        assert {d["device_addr"]: d["observation_count"] for d in devices} == sent
+
+
+# ---------------------------------------------------------------------------
+# A backlog goes one hour at a time
+# ---------------------------------------------------------------------------
+
+
+@each_radio
+def test_a_backlog_is_rolled_up_hour_by_hour(
+    detection_store, radio, clock, monkeypatch
+):
+    # Hours 0, 1 and 5 have rows, and the hour that is still running.
+    hours = (0, 1, 5)
+    running = T0 + timedelta(hours=20)
+    minutes = (0, 20, 59)
+    radio.insert(
+        detection_store,
+        [("a", T0 + timedelta(hours=h, minutes=m), -40.0) for h in hours for m in minutes]
+        + [("a", running, -40.0)],
+    )
+    aggregate = f"aggregate_{radio.name}_hourly"
+    real = getattr(detection_store, aggregate)
+    seen: list[set[str]] = []
+
+    def spy(*, before: str) -> int:
+        seen.append({t[:13] for t in radio.raw_rows(detection_store) if t < before})
+        return real(before=before)
+
+    monkeypatch.setattr(detection_store, aggregate, spy)
+    clock["now"] = running
+
+    assert radio.roll_up(detection_store) == (3, 9)
+
+    assert seen == [{"2026-12-01T00"}, {"2026-12-01T01"}, {"2026-12-01T05"}]
+    assert radio.raw_rows(detection_store) == [running.isoformat()]
+    counts = {h: total[0] for (h, _), total in radio.totals(detection_store).items()}
+    assert counts == {f"2026-12-01T{h:02d}:00:00": 3 for h in hours}
+    assert radio.roll_up(detection_store) == (0, 0)
+
+
+# ---------------------------------------------------------------------------
+# A fuller total is never replaced
+# ---------------------------------------------------------------------------
+
+
+@each_radio
+def test_a_total_is_not_replaced_by_one_of_fewer_rows(detection_store, radio):
+    # What an interrupted purge leaves behind, and what v0.2.1 left in the
+    # hour during which it was upgraded.
+    rows = [("a", T0 + timedelta(minutes=m), -40.0) for m in range(10)]
+    radio.insert(detection_store, rows + [("b", T0, -70.0)])
+    end = "2026-12-01T01:00:00"
+    assert radio.aggregate(detection_store, end) == 2
+    full = radio.totals(detection_store)
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute(f"DELETE FROM {radio.raw} WHERE {radio.device} = 'b'")
+        conn.execute(f"DELETE FROM {radio.raw} WHERE timestamp < '2026-12-01T00:04'")
+    assert radio.aggregate(detection_store, end) == 0
+    assert radio.totals(detection_store) == full
+    assert full[("2026-12-01T00:00:00", "a")][0] == 10
+
+
+@each_radio
+def test_a_total_is_replaced_by_one_of_as_many_or_more_rows(detection_store, radio):
+    end = "2026-12-01T01:00:00"
+    radio.insert(detection_store, [("a", T0, -40.0)])
+    assert radio.aggregate(detection_store, end) == 1
+    assert radio.aggregate(detection_store, end) == 1
+    radio.insert(detection_store, [("a", T0 + timedelta(minutes=30), -60.0)])
+    assert radio.aggregate(detection_store, end) == 1
+    assert radio.totals(detection_store) == {
+        ("2026-12-01T00:00:00", "a"): (2, -50.0, -60.0, -40.0)
+    }
+
+
+@each_radio
+def test_a_busy_hour_or_device_does_not_hold_back_a_quieter_one(detection_store, radio):
+    keys = ["hour", radio.device, "node_id"]
+    if radio.name == "wifi":
+        keys += ["channel", "band"]
+    radio.insert(
+        detection_store, [("a", T0 + timedelta(minutes=m), -40.0) for m in range(10)]
+    )
+    assert radio.aggregate(detection_store, "2026-12-01T01:00:00") == 1
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute(f"DELETE FROM {radio.raw}")
+    # One row each that shares all but one part of the busy total's key.
+    radio.insert(
+        detection_store,
+        [("a", T0 + timedelta(hours=1), -50.0), ("b", T0, -50.0)]
+        + [("a", T0 + timedelta(minutes=20 + i), -50.0) for i in range(len(keys) - 2)],
+    )
+    with detection_store._ctx.write_transaction() as conn:
+        for i, column in enumerate(keys[2:]):
+            at = (T0 + timedelta(minutes=20 + i)).isoformat()
+            value = 11 if column == "channel" else f"other {column}"
+            conn.execute(
+                f"UPDATE {radio.raw} SET {column} = ? WHERE timestamp = ?", (value, at)
+            )
+    assert radio.aggregate(detection_store, "2026-12-01T02:00:00") == len(keys)
+    counts = detection_store.get_connection().execute(
+        f"SELECT {radio.count} FROM {radio.hourly} ORDER BY {radio.count} DESC"
+    )
+    assert [row[0] for row in counts] == [10] + [1] * len(keys)
+
+
+# ---------------------------------------------------------------------------
+# The callers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.timeout(120)
+def test_the_periodic_cleanup_rolls_up_and_purges_to_one_cut_off(data, clock):  # noqa: F811
+    # A fixed time, so that an hour change during the test moves no cut-off.
+    clock["now"] = now = datetime.now(timezone.utc)
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    with _booted(
+        data, BRIDGE_BACKGROUND_TASKS="true", BRIDGE_CLEANUP_INTERVAL="1"
+    ) as client:
+        state = client.app.state
+        store = state.detection_store
+        # The last minute before each radio's cut-off and the first after it.
+        # Cut-offs of their own, minutes included, would split that hour.
+        for radio in RADIOS:
+            cut = hour - timedelta(hours=radio.raw_hours)
+            radio.insert(
+                store,
+                [("a", cut - timedelta(minutes=m), -40.0) for m in (59, 1)]
+                + [("a", cut, -40.0), ("a", now, -40.0)],
+            )
+        inserted_at = datetime.now(timezone.utc).isoformat()
+        deadline = time.monotonic() + 90
+        job = None
+        while job is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+            job = next(
+                (
+                    j
+                    for j in list(state.app_state.job_log)
+                    if j["task"] == "scheduled_full_cleanup"
+                    and j["status"] != "running"
+                    and j["started_at"] > inserted_at
+                ),
+                None,
+            )
+        assert job is not None, "no periodic cleanup ran"
+        assert job["status"] == "completed", job
+        for radio in RADIOS:
+            cut = hour - timedelta(hours=radio.raw_hours)
+            rolled_up = (cut - timedelta(hours=1)).strftime("%Y-%m-%dT%H:00:00")
+            assert radio.raw_rows(store) == [cut.isoformat(), now.isoformat()]
+            assert radio.totals(store) == {(rolled_up, "a"): (2, -40.0, -40.0, -40.0)}
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        {"task": "purge_wifi_metadata", "retention_hours": 24},
+        {"task": "purge_wifi_metadata", "retention_days": 1},
+        {"task": "full_cleanup", "retention_days": 1},
+        {"task": "purge_old_data"},
+    ],
+    ids=lambda t: t["task"],
+)
+def test_a_manual_purge_rolls_the_wifi_rows_up_first(client: TestClient, clock, task):
+    store = client.app.state.detection_store
+    age = timedelta(days=91 if task["task"] == "purge_old_data" else 2)
+    clock["now"] = now = datetime.now(timezone.utc)
+    old = now.replace(minute=0, second=0, microsecond=0) - age
+    # The hour the plain cut-off (now minus the age limit) falls in.
+    limit = timedelta(days=90 if task["task"] == "purge_old_data" else 1)
+    running = now.replace(minute=0, second=0, microsecond=0) - limit
+    _insert_wifi(store, [("a", old + timedelta(minutes=m), -40.0) for m in (0, 59)])
+    _insert_wifi(store, [("b", running, -40.0)])
+
+    resp = client.post("/api/admin/maintenance", json=task)
+
+    assert resp.status_code == 200, resp.text
+    deleted = resp.json()["deleted"]
+    if isinstance(deleted, dict):
+        assert deleted["wifi_metadata"] == 2
+        assert resp.json()["aggregated_wifi_hourly"] == 1
+    else:
+        assert deleted == 2
+    raw, hourly = RADIOS[0].raw_rows(store), RADIOS[0].totals(store)
+    assert raw == [running.isoformat()]
+    if task["task"] != "purge_old_data":  # also purges totals of 90 days
+        assert {key[1]: total[0] for key, total in hourly.items()} == {"a": 2}
+
+
+def test_the_manual_wifi_roll_up_counts_no_frame_twice(client: TestClient, clock):
+    # It does not purge, and an hour that has just ended keeps its raw rows
+    # until the next periodic cleanup.
+    store = client.app.state.detection_store
+    _insert_wifi(store, [("a", T0 + timedelta(minutes=m), -40.0) for m in range(300)])
+    clock["now"] = T0 + timedelta(hours=4, minutes=59)
+    store.roll_up_wifi(1)
+    for minute in (0, 1, 14, 28):
+        clock["now"] = T0 + timedelta(hours=5, minutes=minute)
+        resp = client.post(
+            "/api/admin/maintenance",
+            json={"task": "aggregate_wifi", "retention_days": 1},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["aggregated"] == 0
+        assert resp.json()["note"].endswith("over 2h ago")
+        (network,) = store.get_wifi_networks()
+        assert network["frame_count"] == 300
+
+
+@pytest.mark.parametrize("age", [2, 5])
+def test_the_manual_wifi_roll_up_takes_whole_hours(client: TestClient, clock, age):
+    store = client.app.state.detection_store
+    clock["now"] = now = datetime.now(timezone.utc)
+    cut = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=age)
+    _insert_wifi(store, [("old", cut - timedelta(minutes=1), -40.0)])
+    _insert_wifi(store, [("split", cut, -40.0)])
+    resp = client.post(
+        "/api/admin/maintenance", json={"task": "aggregate_wifi", "retention_days": age}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["aggregated"] == 1
+    assert {device for _, device in RADIOS[0].totals(store)} == {"old"}

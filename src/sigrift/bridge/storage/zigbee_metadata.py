@@ -274,11 +274,21 @@ class ZigbeeMetadataStore:
     # Hourly aggregation
     # ------------------------------------------------------------------
 
-    def aggregate_zigbee_hourly(self, cutoff_hours: int = 2) -> int:
-        """Roll up raw zigbee_devices older than *cutoff_hours* into hourly buckets."""
+    def aggregate_zigbee_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
+        """Roll up raw zigbee_devices older than *cutoff_hours* into hourly buckets.
+
+        *before* gives the cut-off as a timestamp instead; the caller that
+        purges the raw rows next passes the same one to both (see
+        ``storage.base.whole_hours_before``). A stored row is never replaced
+        by one computed from fewer observations: part of that hour's raw rows
+        are gone.
+        """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)).isoformat()
+        )
         with self._ctx.write_transaction() as conn:
             cursor = conn.execute(
                 """INSERT OR REPLACE INTO zigbee_devices_hourly (
@@ -289,16 +299,25 @@ class ZigbeeMetadataStore:
                        stack_profile, security_enabled, parent_addr,
                        tenant_id
                    )
+                   SELECT * FROM (
                    SELECT strftime('%Y-%m-%dT%H:00:00', timestamp) as hour,
                           ieee_addr, short_addr, device_name, device_type,
                           pan_id, extended_pan_id, channel, manufacturer, node_id,
                           AVG(rssi_dbm), MIN(rssi_dbm), MAX(rssi_dbm), AVG(lqi),
-                          COUNT(*), clusters_json,
+                          COUNT(*) as observation_count, clusters_json,
                           stack_profile, MAX(security_enabled), parent_addr,
                           tenant_id
                    FROM zigbee_devices
                    WHERE tenant_id = ? AND timestamp < ?
-                   GROUP BY strftime('%Y-%m-%dT%H:00:00', timestamp), ieee_addr, node_id""",
+                   GROUP BY strftime('%Y-%m-%dT%H:00:00', timestamp), ieee_addr, node_id
+                   ) AS fresh
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM zigbee_devices_hourly AS stored
+                       WHERE stored.hour = fresh.hour
+                         AND stored.ieee_addr = fresh.ieee_addr
+                         AND stored.node_id = fresh.node_id
+                         AND stored.observation_count > fresh.observation_count
+                   )""",
                 (self._ctx.tenant_id, cutoff),
             )
         return cursor.rowcount
@@ -307,11 +326,17 @@ class ZigbeeMetadataStore:
     # Cleanup
     # ------------------------------------------------------------------
 
-    def cleanup_zigbee_devices(self, max_age_hours: int = 24) -> int:
-        """Delete raw zigbee_devices rows older than *max_age_hours*."""
+    def cleanup_zigbee_devices(
+        self, max_age_hours: int = 24, *, before: str | None = None
+    ) -> int:
+        """Delete raw zigbee_devices rows older than *max_age_hours*.
+
+        *before* gives the cut-off as a timestamp instead.
+        """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
+        )
         total_deleted = 0
         batch_size = 50_000
         while True:
@@ -330,9 +355,9 @@ class ZigbeeMetadataStore:
             self._ctx.cache.invalidate_prefix(CacheTag.GET_ZB_DEVICES.value)
             self._ctx.cache.invalidate_prefix(CacheTag.GET_ZB_STATS.value)
             logger.info(
-                "Cleaned up %d zigbee_devices rows older than %dh",
+                "Cleaned up %d zigbee_devices rows older than %s",
                 total_deleted,
-                max_age_hours,
+                cutoff,
             )
         return total_deleted
 
