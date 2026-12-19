@@ -967,7 +967,13 @@ def engine(image):
             facts["audit_chain"] = {"chain": "unreadable", "head_id": None, "head_tag": None, "at": {}}
         elif dbp and os.path.isfile(dbp):
             import sqlite3
-            conn = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True)
+            # As the engine's open_ro: without a -wal (no live writer) the
+            # file is read as immutable, so no -wal or -shm is left in the
+            # volume.
+            uri = "file:%s?mode=ro" % dbp
+            if not os.path.exists(dbp + "-wal"):
+                uri += "&immutable=1"
+            conn = sqlite3.connect(uri, uri=True)
             try:
                 facts["audit_chain"] = engine_fn("st_audit_chain")(
                     conn, [i for i in req.get("audit_at") or () if type(i) is int])
