@@ -6690,3 +6690,8 @@ mod coverage_tests {
         assert!(unbound.contains("ANY node"), "{unbound}");
     }
 }
+
+/// The page/API contract of the GET routes the gateway answers itself.
+#[cfg(test)]
+#[path = "page_contract_tests.rs"]
+mod page_contract_tests;
