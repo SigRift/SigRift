@@ -21,6 +21,22 @@ from sigrift.bridge.cache import MISSING, CacheTag
 
 logger = logging.getLogger(__name__)
 
+#: SQL condition on a raw ``zigbee_devices`` row, ``{r}`` being the table or
+#: its alias: false when the hourly total of its key (hour, device, node,
+#: tenant) is stored. A read that adds raw rows and hourly totals skips such
+#: rows, so an hour that is in both tables counts once. Rows newer than the
+#: newest stored hour need no lookup.
+ZIGBEE_RAW_NOT_ROLLED_UP = """CASE WHEN {r}.timestamp >= (
+                SELECT COALESCE(strftime('%Y-%m-%dT%H:00:00', MAX(hour), '+1 hour'), '')
+                FROM zigbee_devices_hourly)
+            THEN 1 ELSE NOT EXISTS (
+                SELECT 1 FROM zigbee_devices_hourly AS rolled
+                WHERE rolled.hour = strftime('%Y-%m-%dT%H:00:00', {r}.timestamp)
+                  AND rolled.ieee_addr = {r}.ieee_addr
+                  AND rolled.node_id = {r}.node_id
+                  AND rolled.tenant_id = {r}.tenant_id)
+            END"""
+
 
 class ZigbeeMetadataStore:
     """Zigbee device metadata storage backed by a :class:`SharedContext`.

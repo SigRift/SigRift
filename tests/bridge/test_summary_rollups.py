@@ -390,3 +390,162 @@ def test_iq_session_is_not_replaced_by_one_from_fewer_captures(iq, clock):
     iq.rollup_to_sessions(1)
     ((count, _),) = _sessions(iq).values()
     assert count == 60
+
+
+# ---------------------------------------------------------------------------
+# Daily device lifecycles
+# ---------------------------------------------------------------------------
+
+DAY = "2026-12-01"
+
+
+@pytest.fixture
+def day_clock(clock, monkeypatch):
+    """The clock of the hourly roll-ups and of the daily ones."""
+    import sigrift.bridge.detection_store as detection_store_module
+    import sigrift.bridge.storage.device_lifecycle as lifecycle_module
+    from sigrift.bridge.storage.base import whole_hours_before
+
+    for module in (detection_store_module, lifecycle_module):
+        monkeypatch.setattr(
+            module,
+            "whole_hours_before",
+            lambda hours: whole_hours_before(hours, clock.now),
+            raising=False,
+        )
+    return clock
+
+
+def _insert_sightings(store: DetectionStore, radio: str, times: list[datetime]):
+    if radio == "bt":
+        store.insert_bt_devices(
+            [
+                {
+                    "device_addr": "aa:bb:cc:00:00:01",
+                    "device_type": "ble",
+                    "rssi_dbm": -50.0,
+                    "timestamp": at.isoformat(),
+                    "node_id": "n1",
+                }
+                for at in times
+            ]
+        )
+    else:
+        with store._ctx.write_transaction() as conn:
+            conn.executemany(
+                "INSERT INTO zigbee_devices (ieee_addr, device_type, lqi, timestamp,"
+                " node_id, tenant_id) VALUES ('00:15:8d:00:00:00:00:01', 'router',"
+                " 200, ?, 'n1', 'default')",
+                [(at.isoformat(),) for at in times],
+            )
+
+
+def _days(store: DetectionStore, radio: str) -> dict[str, tuple]:
+    rows = store.get_connection().execute(
+        "SELECT date, discovery_count, first_seen, last_seen, avg_signal_dbm"
+        " FROM device_lifecycles_daily WHERE device_type = ?",
+        (radio,),
+    )
+    return {r[0]: tuple(r)[1:] for r in rows}
+
+
+def _roll_up(store: DetectionStore, radio: str):
+    getattr(store, f"roll_up_{radio}")(4)
+
+
+each_lifecycle_radio = pytest.mark.parametrize("radio", ["bt", "zigbee"])
+
+
+@each_lifecycle_radio
+def test_a_day_counts_every_sighting_after_the_roll_up(
+    detection_store, day_clock, radio
+):
+    _insert_sightings(
+        detection_store, radio, [T0 + timedelta(minutes=30 * i) for i in range(48)]
+    )
+    day_clock.now = T0 + timedelta(days=1, hours=5, minutes=10)
+    _roll_up(detection_store, radio)
+    assert getattr(detection_store._device_lifecycle, f"rollup_{radio}_daily")() == 1
+    level = -50.0 if radio == "bt" else 200.0
+    assert _days(detection_store, radio) == {
+        DAY: (48, f"{DAY}T00:00:00", f"{DAY}T23:00:00", level)
+    }
+
+
+@each_lifecycle_radio
+def test_the_passes_build_the_day_as_the_hours_roll_up(
+    detection_store, day_clock, radio
+):
+    waiting = [T0 + timedelta(minutes=10 * i, seconds=7) for i in range(144)]
+    for half_hour in range(1, 2 * 30):
+        day_clock.now = now = T0 + timedelta(minutes=30 * half_hour)
+        arrived = [at for at in waiting if at < now]
+        waiting = waiting[len(arrived) :]
+        if arrived:
+            _insert_sightings(detection_store, radio, arrived)
+        _roll_up(detection_store, radio)
+        detection_store._device_lifecycle.run_daily_rollup()
+        assert _days(detection_store, radio)[DAY][0] == 144 - len(waiting), now
+    assert not waiting
+
+
+@each_lifecycle_radio
+def test_a_day_total_is_not_replaced_by_one_from_fewer_sightings(
+    detection_store, day_clock, radio
+):
+    device = "aa:bb:cc:00:00:01" if radio == "bt" else "00:15:8d:00:00:00:00:01"
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO device_lifecycles_daily (date, node_id, device_type,"
+            " device_id, discovery_count, first_seen, last_seen) VALUES"
+            " (?, 'n1', ?, ?, 100, ?, ?)",
+            (DAY, radio, device, f"{DAY}T00:00:00", f"{DAY}T23:00:00"),
+        )
+    _insert_sightings(
+        detection_store, radio, [T0 + timedelta(minutes=30 * i) for i in range(48)]
+    )
+    day_clock.now = T0 + timedelta(hours=23, minutes=40)
+    detection_store._device_lifecycle.run_daily_rollup()
+    assert _days(detection_store, radio)[DAY][0] == 100
+
+
+@each_lifecycle_radio
+def test_a_day_keeps_its_count_when_part_of_its_hourly_totals_are_purged(
+    detection_store, day_clock, radio
+):
+    _insert_sightings(
+        detection_store, radio, [T0 + timedelta(minutes=30 * i) for i in range(48)]
+    )
+    day_clock.now = T0 + timedelta(days=1, hours=5, minutes=10)
+    _roll_up(detection_store, radio)
+    detection_store._device_lifecycle.run_daily_rollup()
+    assert _days(detection_store, radio)[DAY][0] == 48
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute(
+            f"DELETE FROM {radio if radio == 'zigbee' else 'bt'}_devices_hourly"
+            " WHERE hour < ?",
+            (f"{DAY}T12:00:00",),
+        )
+    day_clock.now = T0 + timedelta(days=2, hours=1)
+    detection_store._device_lifecycle.run_daily_rollup()
+    assert _days(detection_store, radio)[DAY][0] == 48
+
+
+@each_lifecycle_radio
+def test_a_failed_daily_roll_up_is_logged_as_a_warning(
+    detection_store, radio, monkeypatch, caplog
+):
+    import logging
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("no such table")
+
+    monkeypatch.setattr(detection_store._ctx, "write_transaction", fail)
+    with caplog.at_level(
+        logging.WARNING, logger="sigrift.bridge.storage.device_lifecycle"
+    ):
+        assert (
+            getattr(detection_store._device_lifecycle, f"rollup_{radio}_daily")() == 0
+        )
+    (record,) = caplog.records
+    assert record.levelno == logging.WARNING and "no such table" in record.getMessage()

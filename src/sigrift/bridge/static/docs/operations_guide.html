@@ -524,7 +524,7 @@ curl -X POST -H "X-Session-Token: $TOKEN" -H "Content-Type: application/json" \
 <li>Roll up raw detections into hourly summaries (for non-summarizing nodes); a stored summary is never replaced by one that counts fewer detections</li>
 <li>Roll up IQ metadata into capture sessions, for each hour once it is over; captures of that hour found later complete its session</li>
 <li>Deduplicate FHSS events into summaries</li>
-<li>Run device lifecycle daily rollup and archive stale devices</li>
+<li>Run the device lifecycle daily rollup (today and the two days before, from the hourly Bluetooth and Zigbee totals and the raw rows not rolled up yet) and archive stale devices</li>
 </ol>
 <p>Configure retention with <code>BRIDGE_RETENTION_DAYS=90</code> (default). The purges of raw detections, WiFi rows and Zigbee rows delete in batches, to avoid write lock starvation.</p>
 <p>RF detection summaries (<code>detection_summaries_hourly</code>, <code>rf_summary_components</code>) and their generation records are not purged: they are kept beyond <code>BRIDGE_RETENTION_DAYS</code>. A node that sends versioned summaries can resend an hour it has not seen acknowledged, and the bridge must still know that hour to answer it.</p>

@@ -718,6 +718,31 @@ def test_an_hour_that_v021_split_counts_its_rolled_up_part_until_v022_rolls_it_u
     assert RADIOS[1].raw_rows(detection_store) == []
 
 
+@pytest.mark.parametrize("radio", RADIOS[1:], ids=lambda r: r.name)
+def test_the_daily_lifecycles_count_an_hour_in_both_tables_once(
+    detection_store, radio, monkeypatch
+):
+    import sigrift.bridge.storage.device_lifecycle as lifecycle_module
+
+    monkeypatch.setattr(
+        lifecycle_module,
+        "whole_hours_before",
+        lambda hours: whole_hours_before(hours, T0 + timedelta(hours=23)),
+    )
+    radio.insert(
+        detection_store,
+        [("a", T0 + timedelta(minutes=30 * i), -40.0) for i in range(48)],
+    )
+    radio.aggregate(detection_store, "2026-12-01T20:00:00")
+    detection_store._device_lifecycle.run_daily_rollup()
+    (count,) = (
+        detection_store.get_connection()
+        .execute("SELECT discovery_count FROM device_lifecycles_daily")
+        .fetchone()
+    )
+    assert count == 48
+
+
 def test_read_snapshot_holds_one_snapshot_and_nests_inside_a_transaction(
     detection_store,
 ):

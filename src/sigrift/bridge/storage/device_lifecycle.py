@@ -2,6 +2,13 @@
 
 Aggregates per-scan device discoveries into daily summaries,
 reducing storage by ~6x while preserving first/last seen and signal stats.
+
+The raw device rows live only a few hours: the periodic cleanup rolls them
+up into hourly totals and deletes them. So a day is counted from its hourly
+totals plus the raw rows not rolled up yet, skipping the raw rows of an hour
+that is in both tables. Each pass recomputes today and the two days before,
+and a stored day is never replaced by one that counts fewer sightings (the
+hourly totals of an older day may have been purged since).
 """
 
 from __future__ import annotations
@@ -9,6 +16,10 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+from sigrift.bridge.storage.base import whole_hours_before
+from sigrift.bridge.storage.bt_metadata import BT_RAW_NOT_ROLLED_UP
+from sigrift.bridge.storage.zigbee_metadata import ZIGBEE_RAW_NOT_ROLLED_UP
 
 logger = logging.getLogger(__name__)
 
@@ -20,37 +31,70 @@ class DeviceLifecycleStore:
         self._ctx = ctx
 
     def rollup_bt_daily(self) -> int:
-        """Roll up bt_devices into device_lifecycles_daily."""
-        sql = """
+        """Roll up the recent days of Bluetooth sightings into device_lifecycles_daily.
+
+        first_seen and last_seen are hour starts for the hours rolled up
+        already. Only the store's tenant is counted; the table's unique key
+        has no tenant.
+        """
+        sql = f"""
             INSERT OR REPLACE INTO device_lifecycles_daily
                 (date, node_id, device_type, device_id, device_name,
                  manufacturer, discovery_count, avg_signal_dbm,
                  min_signal_dbm, max_signal_dbm, first_seen, last_seen,
                  status, tenant_id)
+            SELECT * FROM (
             SELECT
-                date(timestamp) AS date,
+                date,
                 node_id,
                 'bt' AS device_type,
-                device_addr AS device_id,
+                device_id,
                 COALESCE(MAX(device_name), '') AS device_name,
                 COALESCE(MAX(manufacturer), '') AS manufacturer,
-                COUNT(*) AS discovery_count,
-                AVG(rssi_dbm) AS avg_signal_dbm,
-                MIN(rssi_dbm) AS min_signal_dbm,
-                MAX(rssi_dbm) AS max_signal_dbm,
-                MIN(timestamp) AS first_seen,
-                MAX(timestamp) AS last_seen,
+                SUM(n) AS discovery_count,
+                SUM(signal_sum) / NULLIF(SUM(n), 0) AS avg_signal_dbm,
+                MIN(lo) AS min_signal_dbm,
+                MAX(hi) AS max_signal_dbm,
+                MIN(first_seen) AS first_seen,
+                MAX(last_seen) AS last_seen,
                 'active' AS status,
                 ? AS tenant_id
-            FROM bt_devices
-            GROUP BY date(timestamp), node_id, device_addr
+            FROM (
+                SELECT substr(hour, 1, 10) AS date, node_id,
+                       device_addr AS device_id, device_name, manufacturer,
+                       observation_count AS n,
+                       avg_rssi_dbm * observation_count AS signal_sum,
+                       min_rssi_dbm AS lo, max_rssi_dbm AS hi,
+                       hour AS first_seen, hour AS last_seen
+                FROM bt_devices_hourly
+                WHERE tenant_id = ? AND hour >= ?
+                UNION ALL
+                SELECT date(timestamp), node_id, device_addr, device_name,
+                       manufacturer, 1, rssi_dbm, rssi_dbm, rssi_dbm,
+                       timestamp, timestamp
+                FROM bt_devices
+                WHERE tenant_id = ? AND timestamp >= ?
+                  AND {BT_RAW_NOT_ROLLED_UP.format(r="bt_devices")}
+            )
+            GROUP BY date, node_id, device_id
+            ) AS fresh
+            WHERE NOT EXISTS (
+                SELECT 1 FROM device_lifecycles_daily AS stored
+                WHERE stored.date = fresh.date
+                  AND stored.node_id = fresh.node_id
+                  AND stored.device_type = fresh.device_type
+                  AND stored.device_id = fresh.device_id
+                  AND stored.discovery_count > fresh.discovery_count
+            )
         """
+        tenant = self._ctx.tenant_id
+        since = _recent_days()
         try:
             with self._ctx.write_transaction() as conn:
-                cursor = conn.execute(sql, (self._ctx.tenant_id,))
+                cursor = conn.execute(sql, (tenant, tenant, since, tenant, since))
                 count = cursor.rowcount
         except Exception as e:
-            logger.debug("BT daily rollup skipped: %s", e)
+            logger.warning("BT daily rollup failed: %s", e)
             return 0
 
         if count > 0:
@@ -58,37 +102,71 @@ class DeviceLifecycleStore:
         return count
 
     def rollup_zigbee_daily(self) -> int:
-        """Roll up zigbee_devices into device_lifecycles_daily."""
-        sql = """
+        """Roll up the recent days of Zigbee sightings into device_lifecycles_daily.
+
+        The signal columns hold LQI, and device_name the device type. The
+        hourly totals keep only an average LQI, so for the hours rolled up
+        already the minimum and maximum are those of the hourly averages.
+        first_seen and last_seen are hour starts for those hours. Only the
+        store's tenant is counted; the table's unique key has no tenant.
+        """
+        sql = f"""
             INSERT OR REPLACE INTO device_lifecycles_daily
                 (date, node_id, device_type, device_id, device_name,
                  manufacturer, discovery_count, avg_signal_dbm,
                  min_signal_dbm, max_signal_dbm, first_seen, last_seen,
                  status, tenant_id)
+            SELECT * FROM (
             SELECT
-                date(timestamp) AS date,
+                date,
                 node_id,
                 'zigbee' AS device_type,
-                ieee_addr AS device_id,
-                COALESCE(MAX(device_type), '') AS device_name,
+                device_id,
+                COALESCE(MAX(device_name), '') AS device_name,
                 COALESCE(MAX(manufacturer), '') AS manufacturer,
-                COUNT(*) AS discovery_count,
-                AVG(lqi) AS avg_signal_dbm,
-                MIN(lqi) AS min_signal_dbm,
-                MAX(lqi) AS max_signal_dbm,
-                MIN(timestamp) AS first_seen,
-                MAX(timestamp) AS last_seen,
+                SUM(n) AS discovery_count,
+                SUM(signal_sum) / NULLIF(SUM(n), 0) AS avg_signal_dbm,
+                MIN(lo) AS min_signal_dbm,
+                MAX(hi) AS max_signal_dbm,
+                MIN(first_seen) AS first_seen,
+                MAX(last_seen) AS last_seen,
                 'active' AS status,
                 ? AS tenant_id
-            FROM zigbee_devices
-            GROUP BY date(timestamp), node_id, ieee_addr
+            FROM (
+                SELECT substr(hour, 1, 10) AS date, node_id,
+                       ieee_addr AS device_id, device_type AS device_name,
+                       manufacturer, observation_count AS n,
+                       avg_lqi * observation_count AS signal_sum,
+                       avg_lqi AS lo, avg_lqi AS hi,
+                       hour AS first_seen, hour AS last_seen
+                FROM zigbee_devices_hourly
+                WHERE tenant_id = ? AND hour >= ?
+                UNION ALL
+                SELECT date(timestamp), node_id, ieee_addr, device_type,
+                       manufacturer, 1, lqi, lqi, lqi, timestamp, timestamp
+                FROM zigbee_devices
+                WHERE tenant_id = ? AND timestamp >= ?
+                  AND {ZIGBEE_RAW_NOT_ROLLED_UP.format(r="zigbee_devices")}
+            )
+            GROUP BY date, node_id, device_id
+            ) AS fresh
+            WHERE NOT EXISTS (
+                SELECT 1 FROM device_lifecycles_daily AS stored
+                WHERE stored.date = fresh.date
+                  AND stored.node_id = fresh.node_id
+                  AND stored.device_type = fresh.device_type
+                  AND stored.device_id = fresh.device_id
+                  AND stored.discovery_count > fresh.discovery_count
+            )
         """
+        tenant = self._ctx.tenant_id
+        since = _recent_days()
         try:
             with self._ctx.write_transaction() as conn:
-                cursor = conn.execute(sql, (self._ctx.tenant_id,))
+                cursor = conn.execute(sql, (tenant, tenant, since, tenant, since))
                 count = cursor.rowcount
         except Exception as e:
-            logger.debug("Zigbee daily rollup skipped: %s", e)
+            logger.warning("Zigbee daily rollup failed: %s", e)
             return 0
 
         if count > 0:
@@ -179,6 +257,11 @@ class DeviceLifecycleStore:
             "bt_lifecycles": self.rollup_bt_daily(),
             "zigbee_lifecycles": self.rollup_zigbee_daily(),
         }
+
+
+def _recent_days() -> str:
+    """The first date the daily roll-ups recompute: today and the two days before."""
+    return whole_hours_before(48)[:10]
 
 
 def _dict_factory(cursor, row):
