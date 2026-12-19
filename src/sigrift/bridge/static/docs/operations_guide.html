@@ -521,12 +521,13 @@ curl -X POST -H "X-Session-Token: $TOKEN" -H "Content-Type: application/json" \
 <li>Roll up and purge raw Zigbee device rows the same way</li>
 <li>Clean up expired config snapshots</li>
 <li>Clean up security state (rate limits, lockouts, expired OIDC/TOTP records)</li>
-<li>Roll up raw detections into hourly summaries (for non-summarizing nodes)</li>
+<li>Roll up raw detections into hourly summaries (for non-summarizing nodes); a stored summary is never replaced by one that counts fewer detections</li>
 <li>Roll up IQ metadata into capture sessions</li>
 <li>Deduplicate FHSS events into summaries</li>
 <li>Run device lifecycle daily rollup and archive stale devices</li>
 </ol>
 <p>Configure retention with <code>BRIDGE_RETENTION_DAYS=90</code> (default). The purges of raw detections, WiFi rows and Zigbee rows delete in batches, to avoid write lock starvation.</p>
+<p>RF detection summaries (<code>detection_summaries_hourly</code>, <code>rf_summary_components</code>) and their generation records are not purged: they are kept beyond <code>BRIDGE_RETENTION_DAYS</code>. A node that sends versioned summaries can resend an hour it has not seen acknowledged, and the bridge must still know that hour to answer it.</p>
 
 <h3 id="bg-materializer">Spectrum Materializer</h3>
 <p>The materializer maintains a pre-computed view of spectrum data (<code>spectrum_all</code>) for fast dashboard queries. It supports both incremental refreshes (new data since last refresh) and full rebuilds.</p>

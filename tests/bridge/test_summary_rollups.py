@@ -123,3 +123,135 @@ def test_fhss_summary_of_as_many_or_more_events_replaces_the_stored_one(
         .fetchone()
     )
     assert last_seen == (T0 + timedelta(minutes=30, seconds=4)).isoformat()
+
+
+# ---------------------------------------------------------------------------
+# RF detection summaries (server-side roll-up)
+# ---------------------------------------------------------------------------
+
+
+def _insert_detections(store: DetectionStore, times: list[datetime], node: str = "n1"):
+    with store._ctx.write_transaction() as conn:
+        conn.executemany(
+            "INSERT INTO detections (detection_id, node_id, timestamp, signal_class,"
+            " confidence, family, freq_hz, snr_db, power_dbm, anomaly_score, tenant_id)"
+            " VALUES (?, ?, ?, 'bpsk', 0.9, 'PSK', 433.925e6, 15.0, -65.0, 0.1,"
+            " 'default')",
+            [(f"d-{node}-{at.isoformat()}", node, at.isoformat()) for at in times],
+        )
+
+
+def _legacy_counts(store: DetectionStore) -> dict[tuple[str, str], int]:
+    rows = store.get_connection().execute(
+        "SELECT hour, node_id, detection_count FROM detection_summaries_hourly"
+    )
+    return {(r[0], r[1]): r[2] for r in rows}
+
+
+def _raw_rollup_counts(store: DetectionStore) -> dict[tuple[str, str], int]:
+    rows = store.get_connection().execute(
+        "SELECT hour, node_id, detection_count FROM rf_summary_components"
+        " WHERE component = 'raw_rollup'"
+    )
+    return {(r[0], r[1]): r[2] for r in rows}
+
+
+def _register_stream(store: DetectionStore, node: str) -> None:
+    with store._ctx.write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO rf_summary_streams VALUES ('default', ?, 'stream-1')", (node,)
+        )
+
+
+def test_rf_summary_boundary_hour_keeps_its_count_while_raw_detections_age_out(
+    detection_store, clock, monkeypatch
+):
+    import sigrift.bridge.storage.detection_analytics as analytics_module
+    import sigrift.bridge.storage.detection_summaries as summaries_module
+
+    for module in (analytics_module, summaries_module):
+        monkeypatch.setattr(module, "datetime", clock.datetime)
+    hour = T0 - timedelta(days=90)
+    _insert_detections(
+        detection_store, [hour + timedelta(minutes=m) for m in range(60)]
+    )
+    _insert_detections(
+        detection_store, [hour + timedelta(minutes=m) for m in range(30)], node="nv"
+    )
+    _register_stream(detection_store, "nv")
+    key = hour.strftime("%Y-%m-%dT%H:00:00Z")
+    summaries = detection_store._detection_summaries
+    # The passes of the periodic cleanup, 30 minutes apart: the raw purge
+    # first, then the roll-up, while the hour 90 days old ages out.
+    for minutes in (-40, -10, 20, 50, 80):
+        clock.now = T0 + timedelta(minutes=minutes)
+        detection_store.cleanup(90)
+        summaries.rollup_from_raw(2)
+        assert _legacy_counts(detection_store) == {(key, "n1"): 60}, clock.now
+        assert _raw_rollup_counts(detection_store) == {(key, "nv"): 30}, clock.now
+
+
+def test_legacy_summary_is_not_replaced_by_one_from_fewer_detections(detection_store):
+    # A node on the older summary protocol: its own summary of a key, and
+    # its high-anomaly detections of the same key, sent raw.
+    hour = T0.strftime("%Y-%m-%dT%H:00:00Z")
+    summary = {
+        "hour": hour,
+        "signal_class": "bpsk",
+        "family": "PSK",
+        "freq_bin_hz": 433.925e6,
+        "detection_count": 500,
+    }
+    summaries = detection_store._detection_summaries
+    summaries.insert_summaries("n1", [summary])
+    _insert_detections(detection_store, [T0 + timedelta(minutes=m) for m in range(3)])
+    assert summaries.rollup_from_raw(1) == 0
+    assert _legacy_counts(detection_store) == {(hour, "n1"): 500}
+
+
+def test_legacy_summary_is_replaced_by_one_from_as_many_or_more_detections(
+    detection_store,
+):
+    # The guard is strict, and keeps the larger of the two counts of a key
+    # (the node's own and its high-anomaly detections'), not their sum.
+    hour = T0.strftime("%Y-%m-%dT%H:00:00Z")
+    summary = {
+        "hour": hour,
+        "signal_class": "bpsk",
+        "family": "PSK",
+        "freq_bin_hz": 433.925e6,
+        "detection_count": 2,
+    }
+    summaries = detection_store._detection_summaries
+    summaries.insert_summaries("n1", [summary])
+    _insert_detections(detection_store, [T0 + timedelta(minutes=m) for m in range(3)])
+    assert summaries.rollup_from_raw(1) == 1
+    assert _legacy_counts(detection_store) == {(hour, "n1"): 3}
+    assert summaries.rollup_from_raw(1) == 1
+    assert _legacy_counts(detection_store) == {(hour, "n1"): 3}
+
+
+def test_raw_rollup_component_is_not_replaced_by_one_from_fewer_detections(
+    detection_store,
+):
+    _register_stream(detection_store, "nv")
+    _insert_detections(
+        detection_store, [T0 + timedelta(minutes=m) for m in range(60)], node="nv"
+    )
+    summaries = detection_store._detection_summaries
+    assert summaries.rollup_from_raw(1) == 1
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute(
+            "DELETE FROM detections WHERE timestamp >= ?",
+            ((T0 + timedelta(minutes=10)).isoformat(),),
+        )
+    assert summaries.rollup_from_raw(1) == 0
+    key = (T0.strftime("%Y-%m-%dT%H:00:00Z"), "nv")
+    assert _raw_rollup_counts(detection_store) == {key: 60}
+    _insert_detections(
+        detection_store,
+        [T0 + timedelta(minutes=10, seconds=s) for s in range(55)],
+        node="nv",
+    )
+    assert summaries.rollup_from_raw(1) == 1
+    assert _raw_rollup_counts(detection_store) == {key: 65}
