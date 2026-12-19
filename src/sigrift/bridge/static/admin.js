@@ -5002,7 +5002,7 @@ AdminPanel.prototype._renderMLMetrics = function(dist, anomSummary, training, no
 
     var classes = dist.classes ? Object.keys(dist.classes).length : 0;
     var totalDet = dist.total || 0;
-    var anomCount = anomSummary.total_rf || anomSummary.total || 0;
+    var anomCount = anomSummary.total || 0;
     var runs = training.runs ? training.runs.length : 0;
     var activeNodes = Array.isArray(nodes) ? nodes.filter(function(n) { return n && n.status === "active"; }).length : 0;
     var ingestRate = metrics.ingest ? (metrics.ingest.detections_per_second || 0).toFixed(1) + "/s" : "--";
@@ -5097,9 +5097,10 @@ AdminPanel.prototype._renderAnomalyAdvice = function(anomSummary, corr, nodes) {
     if (!body) return;
 
     var recs = [];
-    var totalRf = anomSummary.total_rf || 0;
-    var dismissed = anomSummary.dismissed_rf || 0;
-    var activeAnom = anomSummary.active_rf || totalRf - dismissed;
+    // Both servers' summaries count the active RF anomalies in `total`;
+    // neither counts the dismissed ones, so there is no dismissal rate to
+    // advise on.
+    var activeAnom = anomSummary.total || 0;
 
     // Check anomaly volume
     if (activeAnom > 500) {
@@ -5108,14 +5109,9 @@ AdminPanel.prototype._renderAnomalyAdvice = function(anomSummary, corr, nodes) {
             impact: "Operators will miss genuine threats in noise" });
     }
 
-    // Check dismiss ratio
-    if (totalRf > 100 && dismissed / totalRf > 0.8) {
-        recs.push({ priority: "medium", title: "80%+ anomalies dismissed — thresholds too sensitive",
-            desc: "Most anomalies are being dismissed as false positives. The anomaly scorer's baseline may need retraining, or dimension weights should be rebalanced. Consider raising the insert threshold by 0.1.",
-            impact: "Wasted analyst time reviewing false positives" });
-    } else if (totalRf > 0 && totalRf < 10) {
+    if (activeAnom > 0 && activeAnom < 10) {
         recs.push({ priority: "low", title: "Very few anomalies — thresholds may be too high",
-            desc: "Only " + totalRf + " RF anomalies detected. Verify anomaly scoring is enabled on all edge nodes (--anomaly-detection flag). Consider lowering the insert threshold.",
+            desc: "Only " + activeAnom + " active RF anomalies. Verify anomaly scoring is enabled on all edge nodes (--anomaly-detection flag). Consider lowering the insert threshold.",
             impact: "Real anomalies may go undetected" });
     }
 

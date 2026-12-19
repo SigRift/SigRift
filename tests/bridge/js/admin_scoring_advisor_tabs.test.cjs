@@ -388,7 +388,7 @@ test('class names every object inherits count like any other, and a missing coun
 test('Analyze Platform reads the platform data once asked and summarises it', async () => {
     const page = await advisor({
         '/api/detections/distribution?hours=24': dist(classes(500, 500)),
-        '/api/detections/anomalies/summary': { total_rf: 1500 },
+        '/api/detections/anomalies/summary': { total: 1500, by_priority: { critical: 1500 }, by_family: [], by_node: [] },
         '/api/training/runs': { runs: [{}, {}] },
         '/api/nodes/': [{ node_id: 'a', status: 'active' }],
         '/api/metrics': { ingest: { detections_per_second: 4.26 } },
@@ -432,18 +432,19 @@ test('classification advice: imbalance, taxonomy size, accuracy, hardware data a
     }
 });
 
-test('anomaly advice: alert volume, dismissal rate and cross-node correlation', async () => {
+test('anomaly advice: alert volume and cross-node correlation, from the summary both servers send', async () => {
     const nodes = n => Array.from({ length: n }, (_, i) => ({ node_id: 'n' + i, status: 'active' }));
-    for (const [name, summary, corr, nodeList, expected] of [
-        // 400 still active (3000 - 2600) is under the volume limit.
-        ['mostly dismissed', { total_rf: 3000, dismissed_rf: 2600 }, {}, nodes(1),
-            ['MEDIUM 80%+ anomalies dismissed — thresholds too sensitive']],
-        ['a high active count from the server', { total_rf: 900, active_rf: 900 }, {}, [], ['HIGH High anomaly volume (900 active)']],
-        ['very few anomalies on a correlated fleet', { total_rf: 4 }, { total_correlations_24h: 12, avg_nodes_per_correlation: 2.5 }, nodes(3),
+    // GET /api/detections/anomalies/summary counts the active anomalies in total.
+    const summary = total => ({ total, by_priority: {}, by_family: [], by_node: [], unique_families: [], unique_nodes: [] });
+    for (const [name, answer, corr, nodeList, expected] of [
+        ['a high active count', summary(900), {}, [], ['HIGH High anomaly volume (900 active)']],
+        ['at the volume limit', summary(500), {}, [], []],
+        ['very few anomalies on a correlated fleet', summary(4), { total_correlations_24h: 12, avg_nodes_per_correlation: 2.5 }, nodes(3),
             ['LOW Multi-node correlation active', 'LOW Very few anomalies — thresholds may be too high']],
-        ['a fleet that never correlates', { total_rf: 50 }, { total_correlations_24h: 0 }, nodes(2), ['MEDIUM No cross-node correlations detected']],
+        ['no anomalies at all', summary(0), {}, nodes(1), []],
+        ['a fleet that never correlates', summary(50), { total_correlations_24h: 0 }, nodes(2), ['MEDIUM No cross-node correlations detected']],
     ]) {
-        const page = await advisor({ '/api/detections/anomalies/summary': summary, '/api/detections/correlations/summary?hours=24': corr, '/api/nodes/': nodeList });
+        const page = await advisor({ '/api/detections/anomalies/summary': answer, '/api/detections/correlations/summary?hours=24': corr, '/api/nodes/': nodeList });
         const recs = advice(page, 'anom').recs.filter(r => r !== 'LOW Review 7-dimension anomaly scoring weights');
         assert.deepEqual(sorted(recs), sorted(expected), name);
         assert.equal(advice(page, 'anom').badge, String(expected.length + 1), name);
