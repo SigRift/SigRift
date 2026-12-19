@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sigrift.bridge.cache import MISSING, TTLCache
+from sigrift.bridge.storage.base import recent_window
 
 logger = logging.getLogger(__name__)
 
@@ -825,7 +826,10 @@ class WiFiMetadataStore:
     # ------------------------------------------------------------------
 
     def get_wifi_stats(self) -> dict[str, Any]:
-        """Summary WiFi statistics (bounded to recent data).
+        """Summary WiFi statistics over the last 24 hours (raw + hourly).
+
+        See ``storage.base.recent_window`` for the window. The active node
+        IDs are those of the last hour.
 
         Returns
         -------
@@ -839,34 +843,67 @@ class WiFiMetadataStore:
 
         tf_clause, tf_params = self._ctx.tenant_filter()
         conn = self._ctx.get_conn()
-        # Bound all queries to recent data -- wifi_metadata grows ~200k rows/hour
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        ts_clause = "timestamp >= ?"
+        since, hour_since = recent_window(24)
+        raw = f"FROM wifi_metadata WHERE {tf_clause} AND timestamp >= ?"
+        hourly = f"FROM wifi_metadata_hourly WHERE {tf_clause} AND hour >= ?"
+        both = [*tf_params, since, *tf_params, hour_since]
+        # Distinct counts read both tables whole; the frame counts skip the
+        # raw rows of an hour whose total is stored. One statement each.
+        skip = WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")
 
-        # Single combined query: networks, clients, busiest channel, band breakdown
         row = conn.execute(
-            f"SELECT COUNT(DISTINCT bssid) as net, "
-            f"COUNT(DISTINCT CASE WHEN client_mac != '' THEN client_mac END) as cli "
-            f"FROM wifi_metadata WHERE {tf_clause} AND bssid != '' AND {ts_clause}",
-            tf_params + [cutoff],
+            f"""
+            SELECT
+                (SELECT COUNT(DISTINCT bssid) FROM (
+                    SELECT bssid {raw} AND bssid != ''
+                    UNION ALL
+                    SELECT bssid {hourly} AND bssid != '')) AS net,
+                (SELECT COUNT(DISTINCT mac) FROM (
+                    SELECT client_mac AS mac {raw} AND client_mac != ''
+                    UNION ALL
+                    SELECT j.value
+                    FROM wifi_metadata_hourly AS h,
+                         json_each(CASE WHEN json_valid(h.client_macs_json)
+                                        THEN h.client_macs_json ELSE '[]' END) AS j
+                    WHERE {tf_clause} AND hour >= ? AND h.client_count > 0
+                      AND j.value != '')) AS cli
+            """,
+            both + both,
         ).fetchone()
         total_networks = row["net"] if row else 0
         total_clients = row["cli"] if row else 0
 
         # Busiest channel
         row = conn.execute(
-            f"SELECT channel, COUNT(*) as cnt FROM wifi_metadata "
-            f"WHERE {tf_clause} AND channel > 0 AND {ts_clause} "
-            f"GROUP BY channel ORDER BY cnt DESC LIMIT 1",
-            tf_params + [cutoff],
+            f"""
+            SELECT channel, SUM(frames) AS cnt FROM (
+                SELECT channel, COUNT(*) AS frames {raw} AND {skip}
+                GROUP BY channel
+                UNION ALL
+                SELECT channel, SUM(frame_count) {hourly} GROUP BY channel)
+            WHERE channel > 0
+            GROUP BY channel ORDER BY cnt DESC LIMIT 1
+            """,
+            both,
         ).fetchone()
         busiest_channel = row["channel"] if row else 0
 
         # Band breakdown
         band_rows = conn.execute(
-            f"SELECT band, COUNT(DISTINCT bssid) as network_count, COUNT(*) as frame_count "
-            f"FROM wifi_metadata WHERE {tf_clause} AND bssid != '' AND {ts_clause} GROUP BY band",
-            tf_params + [cutoff],
+            f"""
+            SELECT band, COUNT(DISTINCT bssid) AS network_count,
+                   SUM(frames) AS frame_count
+            FROM (
+                SELECT COALESCE(band, '2.4GHz') AS band, bssid, COUNT(*) AS frames
+                {raw} AND bssid != '' AND {skip}
+                GROUP BY 1, bssid
+                UNION ALL
+                SELECT band, bssid, SUM(frame_count)
+                {hourly} AND bssid != ''
+                GROUP BY band, bssid)
+            GROUP BY band
+            """,
+            both,
         ).fetchall()
         band_breakdown = {
             r["band"]: {

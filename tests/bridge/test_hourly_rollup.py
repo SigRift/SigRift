@@ -857,6 +857,161 @@ def test_read_snapshot_holds_one_snapshot_and_nests_inside_a_transaction(
 
 
 # ---------------------------------------------------------------------------
+# The stats count the last 24 hours, rolled-up hours included
+# ---------------------------------------------------------------------------
+
+
+def _ago(hours: float) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(hours=hours)
+
+
+def test_the_wifi_stats_count_the_last_24_hours(detection_store):
+    # Five networks with a client each, heard 4 hours ago and rolled up;
+    # one heard now, without a client.
+    _insert_wifi_frames(
+        detection_store,
+        [(n, _ago(4) + timedelta(seconds=s), "n1") for n in "abcde" for s in range(3)],
+    )
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute(
+            "UPDATE wifi_metadata SET channel = 11, client_mac = 'c-' || bssid"
+        )
+    detection_store.roll_up_wifi(1)
+    assert RADIOS[0].raw_rows(detection_store) == []
+    detection_store.insert_wifi_metadata(
+        [
+            {
+                "bssid": "f",
+                "channel": 6,
+                "band": "2.4GHz",
+                "timestamp": _ago(0).isoformat(),
+                "node_id": "n1",
+            }
+            for _ in range(2)
+        ]
+    )
+    detection_store._ctx.cache.invalidate()
+    stats = detection_store.get_wifi_stats()
+    assert (stats["total_networks"], stats["total_clients"]) == (6, 5)
+    assert stats["busiest_channel"] == 11
+    assert stats["band_breakdown"] == {
+        "2.4GHz": {"network_count": 6, "frame_count": 17}
+    }
+
+
+def test_the_wifi_stats_count_an_hour_in_both_tables_once(detection_store):
+    _insert_wifi_frames(detection_store, [("a", _ago(3), "n1") for _ in range(4)])
+    detection_store.aggregate_wifi_hourly(before=whole_hours_before(1))
+    assert len(RADIOS[0].raw_rows(detection_store)) == 4
+    stats = detection_store.get_wifi_stats()
+    assert stats["band_breakdown"] == {"2.4GHz": {"network_count": 1, "frame_count": 4}}
+    assert (stats["total_networks"], stats["total_clients"]) == (1, 1)
+
+
+def test_the_bluetooth_stats_count_the_last_24_hours(detection_store):
+    detection_store.insert_bt_devices(
+        [
+            {
+                "device_addr": f"aa:bb:cc:00:00:0{i}",
+                "device_type": "ble" if i % 2 else "classic",
+                "manufacturer": "Acme" if i < 3 else "",
+                "rssi_dbm": -60.0,
+                "timestamp": _ago(6).isoformat(),
+                "node_id": "n1",
+            }
+            for i in range(4)
+        ]
+    )
+    detection_store.roll_up_bt(4)
+    assert RADIOS[1].raw_rows(detection_store) == []
+    detection_store.insert_bt_devices(
+        [
+            {
+                "device_addr": "aa:bb:cc:00:00:09",
+                "device_type": "ble",
+                "manufacturer": "Acme",
+                "timestamp": _ago(0).isoformat(),
+                "node_id": "n1",
+            }
+        ]
+    )
+    detection_store._ctx.cache.invalidate()
+    stats = detection_store.get_bt_stats()
+    assert stats["total_devices"] == 5
+    assert stats["type_breakdown"] == {"ble": 3, "classic": 2}
+    assert stats["top_manufacturers"] == [{"manufacturer": "Acme", "device_count": 4}]
+
+
+def test_the_zigbee_stats_count_the_last_24_hours(detection_store):
+    with detection_store._ctx.write_transaction() as conn:
+        conn.executemany(
+            "INSERT INTO zigbee_devices (ieee_addr, pan_id, device_type, timestamp,"
+            " node_id, tenant_id) VALUES (?, ?, ?, ?, ?, 'default')",
+            [
+                (
+                    "00:15:8d:00:00:00:00:01",
+                    "0x1a62",
+                    "router",
+                    _ago(6).isoformat(),
+                    "n1",
+                ),
+                (
+                    "00:15:8d:00:00:00:00:02",
+                    "0x1a62",
+                    "end_device",
+                    _ago(6).isoformat(),
+                    "n2",
+                ),
+                (
+                    "00:15:8d:00:00:00:00:03",
+                    "0x2b73",
+                    "router",
+                    _ago(0).isoformat(),
+                    "n1",
+                ),
+            ],
+        )
+    detection_store.roll_up_zigbee(4)
+    assert len(RADIOS[2].raw_rows(detection_store)) == 1
+    detection_store._ctx.cache.invalidate()
+    stats = detection_store.get_zigbee_stats()
+    assert stats == {
+        "total_devices": 3,
+        "total_pan_ids": 2,
+        "active_nodes": 2,
+        "type_breakdown": {"router": 2, "end_device": 1},
+    }
+
+
+@each_radio
+def test_the_stats_leave_out_hours_older_than_24_hours(detection_store, radio):
+    radio.insert(detection_store, [("old", _ago(30), -40.0)])
+    radio.roll_up(detection_store)
+    assert radio.raw_rows(detection_store) == []
+    assert len(radio.totals(detection_store)) == 1
+    stats = getattr(detection_store, f"get_{radio.name}_stats")()
+    total = {"wifi": "total_networks", "bt": "total_devices", "zigbee": "total_devices"}
+    assert stats[total[radio.name]] == 0
+
+
+def test_the_window_starts_at_the_start_of_an_hour():
+    from sigrift.bridge.storage.base import recent_window
+
+    now = datetime(2026, 12, 19, 18, 25, 7, tzinfo=timezone.utc)
+    assert recent_window(24, now) == (
+        "2026-12-18T18:25:07+00:00",
+        "2026-12-18T18:00:00",
+    )
+    local = datetime(
+        2026, 12, 19, 23, 55, tzinfo=timezone(timedelta(hours=5, minutes=30))
+    )
+    assert recent_window(1, local) == (
+        "2026-12-19T17:25:00+00:00",
+        "2026-12-19T17:00:00",
+    )
+
+
+# ---------------------------------------------------------------------------
 # The callers
 # ---------------------------------------------------------------------------
 

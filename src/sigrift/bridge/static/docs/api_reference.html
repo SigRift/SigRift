@@ -950,7 +950,7 @@ pre code { background: none; padding: 0; }
 <tr><td>GET</td><td>/clients</td><td>VIEWER</td><td>All observed WiFi client associations</td></tr>
 <tr id="wifi-channels"><td>GET</td><td>/channels</td><td>VIEWER</td><td>Channel utilization heatmap data</td></tr>
 <tr><td>GET</td><td>/timeline</td><td>VIEWER</td><td>Signal strength timeline</td></tr>
-<tr><td>GET</td><td>/stats</td><td>VIEWER</td><td>WiFi summary statistics</td></tr>
+<tr><td>GET</td><td>/stats</td><td>VIEWER</td><td>WiFi summary statistics over the last 24 hours (rolled-up hours count whole); <code>wifi_node_ids</code> are the nodes of the last hour</td></tr>
 <tr><td>PUT</td><td>/anomalies/{id}/dismiss</td><td>ANALYST</td><td>Dismiss single WiFi anomaly</td></tr>
 <tr><td>PUT</td><td>/anomalies/{id}/snooze</td><td>ANALYST</td><td>Snooze single WiFi anomaly</td></tr>
 <tr><td>PUT</td><td>/anomalies/bulk/dismiss</td><td>ANALYST</td><td>Bulk dismiss up to 100</td></tr>

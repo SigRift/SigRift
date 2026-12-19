@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sigrift.bridge.cache import MISSING, CacheTag
+from sigrift.bridge.storage.base import recent_window
 
 logger = logging.getLogger(__name__)
 
@@ -256,30 +257,41 @@ class ZigbeeMetadataStore:
     # ------------------------------------------------------------------
 
     def get_zigbee_stats(self) -> dict[str, Any]:
-        """Summary statistics for Zigbee devices."""
+        """Summary statistics for Zigbee devices over the last 24 hours.
+
+        Raw rows and hourly totals together; see
+        ``storage.base.recent_window`` for the window.
+        """
         cache_key = f"{CacheTag.GET_ZB_STATS.value}:{self._ctx.tenant_id}"
         cached = self._ctx.cache.get(cache_key)
         if cached is not MISSING:
             return cached
 
         conn = self._ctx.get_conn()
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        since, hour_since = recent_window(24)
+        # Each device of the window once, whether its rows are raw, rolled
+        # up, or both.
+        devices = """(
+            SELECT ieee_addr, pan_id, node_id, device_type FROM zigbee_devices
+            WHERE tenant_id = ? AND timestamp >= ?
+            UNION ALL
+            SELECT ieee_addr, pan_id, node_id, device_type FROM zigbee_devices_hourly
+            WHERE tenant_id = ? AND hour >= ?)"""
+        both = (self._ctx.tenant_id, since, self._ctx.tenant_id, hour_since)
 
         row = conn.execute(
-            """SELECT COUNT(DISTINCT ieee_addr) as total_devices,
+            f"""SELECT COUNT(DISTINCT ieee_addr) as total_devices,
                       COUNT(DISTINCT pan_id) as total_pan_ids,
                       COUNT(DISTINCT node_id) as active_nodes
-               FROM zigbee_devices
-               WHERE tenant_id = ? AND timestamp >= ?""",
-            (self._ctx.tenant_id, cutoff),
+               FROM {devices}""",
+            both,
         ).fetchone()
 
         type_rows = conn.execute(
-            """SELECT device_type, COUNT(DISTINCT ieee_addr) as count
-               FROM zigbee_devices
-               WHERE tenant_id = ? AND timestamp >= ?
+            f"""SELECT device_type, COUNT(DISTINCT ieee_addr) as count
+               FROM {devices}
                GROUP BY device_type""",
-            (self._ctx.tenant_id, cutoff),
+            both,
         ).fetchall()
 
         stats = {

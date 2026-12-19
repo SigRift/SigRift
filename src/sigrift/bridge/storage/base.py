@@ -2024,6 +2024,37 @@ def whole_hours_before(hours: int, now: datetime | None = None) -> str:
     return (at - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:00:00")
 
 
+def recent_window(hours: int = 24, now: datetime | None = None) -> tuple[str, str]:
+    """Return the cut-offs of a read that covers the last *hours* hours.
+
+    The raw radio rows of the last hours and the hourly totals of the
+    hours before are read together: count the raw rows with ``timestamp >=``
+    the first value and the hourly rows with ``hour >=`` the second. The
+    second is the start of the UTC hour the window starts in, so that hour
+    counts whole once it is rolled up: a raw row in the window always finds
+    its hour's total in the window too, which the reads that skip the raw
+    rows of a stored total (``WIFI_RAW_NOT_ROLLED_UP`` and the Bluetooth and
+    Zigbee conditions) rely on.
+
+    Parameters
+    ----------
+    hours : int
+        Length of the window.
+    now : datetime or None
+        The current time (timezone-aware). Read from the clock if omitted.
+
+    Returns
+    -------
+    tuple[str, str]
+        ``(raw_since, hourly_since)``: an ISO timestamp in UTC, and
+        ``YYYY-MM-DDTHH:00:00``.
+    """
+    start = ((now or datetime.now(timezone.utc)) - timedelta(hours=hours)).astimezone(
+        timezone.utc
+    )
+    return start.isoformat(), whole_hours_before(0, start)
+
+
 class SharedContext:
     """Shared infrastructure passed to every sub-store.
 

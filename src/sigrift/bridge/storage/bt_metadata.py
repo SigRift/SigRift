@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sigrift.bridge.cache import MISSING, CacheTag, TTLCache
+from sigrift.bridge.storage.base import recent_window
 
 logger = logging.getLogger(__name__)
 
@@ -381,7 +382,10 @@ class BtMetadataStore:
     # ------------------------------------------------------------------
 
     def get_bt_stats(self) -> dict[str, Any]:
-        """Summary Bluetooth statistics (bounded to recent data).
+        """Summary Bluetooth statistics over the last 24 hours (raw + hourly).
+
+        See ``storage.base.recent_window`` for the window. The active node
+        IDs are those of the last hour.
 
         Returns
         -------
@@ -395,32 +399,37 @@ class BtMetadataStore:
 
         tf_clause, tf_params = self._ctx.tenant_filter()
         conn = self._ctx.get_conn()
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        ts_clause = "timestamp >= ?"
+        since, hour_since = recent_window(24)
+        # Each device of the window once, whether its rows are raw, rolled
+        # up, or both.
+        devices = f"""(
+            SELECT device_addr, device_type, manufacturer FROM bt_devices
+            WHERE {tf_clause} AND device_addr != '' AND timestamp >= ?
+            UNION ALL
+            SELECT device_addr, device_type, manufacturer FROM bt_devices_hourly
+            WHERE {tf_clause} AND device_addr != '' AND hour >= ?)"""
+        both = [*tf_params, since, *tf_params, hour_since]
 
         # Total unique devices
         row = conn.execute(
-            f"SELECT COUNT(DISTINCT device_addr) as cnt "
-            f"FROM bt_devices WHERE {tf_clause} AND device_addr != '' AND {ts_clause}",
-            tf_params + [cutoff],
+            f"SELECT COUNT(DISTINCT device_addr) as cnt FROM {devices}", both
         ).fetchone()
         total_devices = row["cnt"] if row else 0
 
         # Type breakdown
         type_rows = conn.execute(
             f"SELECT device_type, COUNT(DISTINCT device_addr) as device_count "
-            f"FROM bt_devices WHERE {tf_clause} AND device_addr != '' AND {ts_clause} "
-            f"GROUP BY device_type",
-            tf_params + [cutoff],
+            f"FROM {devices} GROUP BY device_type",
+            both,
         ).fetchall()
         type_breakdown = {r["device_type"]: r["device_count"] for r in type_rows}
 
         # Top manufacturers
         mfr_rows = conn.execute(
             f"SELECT manufacturer, COUNT(DISTINCT device_addr) as device_count "
-            f"FROM bt_devices WHERE {tf_clause} AND manufacturer != '' AND {ts_clause} "
+            f"FROM {devices} WHERE manufacturer != '' "
             f"GROUP BY manufacturer ORDER BY device_count DESC LIMIT 10",
-            tf_params + [cutoff],
+            both,
         ).fetchall()
         top_manufacturers = [
             {"manufacturer": r["manufacturer"], "device_count": r["device_count"]}
