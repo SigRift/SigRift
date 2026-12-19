@@ -1,4 +1,6 @@
-//! Read-only protocol query endpoints — Bluetooth and alerts.
+//! Read-only protocol query endpoint — alerts.
+//!
+//! Bluetooth devices and stats are answered by the bridge (see `builder.rs`).
 //!
 //! Pattern mirrors `query::handler` — check auth, spawn_blocking, return Json.
 
@@ -25,14 +27,6 @@ fn check_query_auth(state: &AppState, req: &Request<Body>) -> Result<(), StatusC
 
 // ── Query param structs ─────────────────────────────────────────────────
 
-#[derive(Deserialize)]
-pub struct PaginationParams {
-    #[serde(default = "default_50")]
-    pub limit: i64,
-    #[serde(default)]
-    pub offset: i64,
-}
-
 fn default_50() -> i64 {
     50
 }
@@ -41,58 +35,6 @@ fn default_50() -> i64 {
 pub struct AlertParams {
     #[serde(default = "default_50")]
     pub limit: i64,
-}
-
-// ── GET /api/bluetooth/stats ────────────────────────────────────────────
-
-pub async fn get_bt_stats_handler(
-    State(state): State<Arc<AppState>>,
-    req: Request<Body>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
-    check_query_auth(&state, &req)?;
-
-    let conn = state
-        .db_pool
-        .get()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let stats =
-        tokio::task::spawn_blocking(move || protocol_queries::get_bt_stats(&conn, "default"))
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(stats))
-}
-
-// ── GET /api/bluetooth/devices ──────────────────────────────────────────
-
-pub async fn get_bt_devices_handler(
-    State(state): State<Arc<AppState>>,
-    Query(params): Query<PaginationParams>,
-    req: Request<Body>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
-    check_query_auth(&state, &req)?;
-
-    let limit = params.limit.clamp(1, 500);
-    let offset = params.offset.max(0);
-
-    let conn = state
-        .db_pool
-        .get()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    let devices = tokio::task::spawn_blocking(move || {
-        protocol_queries::get_bt_devices(&conn, "default", limit, offset)
-    })
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(serde_json::json!({
-        "count": devices.len(),
-        "limit": limit,
-        "offset": offset,
-        "devices": devices,
-    })))
 }
 
 // ── GET /api/alerts ─────────────────────────────────────────────────────

@@ -994,6 +994,50 @@ def test_the_stats_leave_out_hours_older_than_24_hours(detection_store, radio):
     assert stats[total[radio.name]] == 0
 
 
+def _bt_device_list_plans(store: DetectionStore, **kwargs) -> dict[str, list[str]]:
+    """The SELECTs of one get_bt_devices call, with their plan steps."""
+    store._ctx.cache.invalidate()
+    conn = store.get_connection()
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    try:
+        store.get_bt_devices(**kwargs)
+    finally:
+        conn.set_trace_callback(None)
+    return {
+        statement: [
+            step for (_, _, _, step) in conn.execute("EXPLAIN QUERY PLAN " + statement)
+        ]
+        for statement in statements
+        if statement.lstrip().startswith("SELECT")
+    }
+
+
+def test_the_windowed_device_list_finds_rows_by_their_time(detection_store):
+    # A day of rows read through the tenant or device index reads every row
+    # kept, raw and hourly (no ANALYZE: the plan must not depend on it).
+    _insert_bt(detection_store, [("a", _ago(0), -40.0)])
+    plans = _bt_device_list_plans(detection_store, hours=24)
+    assert len(plans) == 2, list(plans)
+    raw, hourly = (
+        [step for step in steps if f" {table} " in step]
+        for table, steps in zip(("bt_devices", "bt_devices_hourly"), plans.values())
+    )
+    assert len(raw) == 1 and raw[0].endswith("(timestamp>?)"), raw
+    assert len(hourly) == 1 and hourly[0].endswith("(hour>?)"), hourly
+
+
+def test_the_unwindowed_device_list_keeps_its_statements(detection_store):
+    # The vulnerability report reads every stored device: the window's
+    # index hints would make SQLite scan both tables for it.
+    _insert_bt(detection_store, [("a", _ago(0), -40.0)])
+    plans = _bt_device_list_plans(detection_store)
+    assert len(plans) == 2, list(plans)
+    for statement in plans:
+        assert "+" not in statement.replace("'+1 hour'", ""), statement
+        assert "GROUP BY device_addr" in statement
+
+
 def test_the_window_starts_at_the_start_of_an_hour():
     from sigrift.bridge.storage.base import recent_window
 

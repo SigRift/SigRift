@@ -591,18 +591,28 @@ class DetectionStore:
         limit: int = 100,
         device_type: str | None = None,
         node_id: str | None = None,
+        *,
+        hours: int | None = None,
+        with_services: bool = False,
     ) -> list[dict[str, Any]]:
         return self._bt_meta.get_bt_devices(
             limit=limit,
             device_type=device_type,
             node_id=node_id,
+            hours=hours,
+            with_services=with_services,
         )
 
     def get_bt_device_detail(self, device_addr: str) -> dict[str, Any] | None:
         return self._bt_meta.get_bt_device_detail(device_addr)
 
     def get_bt_stats(self) -> dict[str, Any]:
-        return self._bt_meta.get_bt_stats()
+        # The Bluetooth tab's anomaly queue asks for the active anomalies
+        # scored 0.3 and up; count the same ones. Keep the count outside the
+        # metadata cache so that dismissals appear on the next refresh.
+        stats = dict(self._bt_meta.get_bt_stats())
+        stats["anomaly_count"] = self.count_bt_anomalies(min_score=0.3)
+        return stats
 
     def get_bt_timeline(
         self,

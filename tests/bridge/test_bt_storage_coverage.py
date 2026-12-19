@@ -584,6 +584,175 @@ class TestBtMetadataStore:
         # Stats window is 24h -> stale device not counted
         assert store.get_bt_stats()["total_devices"] == 0
 
+    def test_get_bt_stats_counts_ble_and_classic_devices(self, store):
+        empty = store.get_bt_stats()
+        assert (empty["ble_count"], empty["classic_count"]) == (0, 0)
+        store._ctx.cache.invalidate()
+        store.insert_bt_devices(
+            [
+                _make_device(device_addr="aa:bb:cc:00:00:01", device_type="ble"),
+                _make_device(device_addr="aa:bb:cc:00:00:02", device_type="ble"),
+                _make_device(device_addr="aa:bb:cc:00:00:03", device_type="classic"),
+                _make_device(device_addr="aa:bb:cc:00:00:04", device_type="dual"),
+            ]
+        )
+        stats = store.get_bt_stats()
+        assert stats["total_devices"] == 4
+        assert (stats["ble_count"], stats["classic_count"]) == (2, 1)
+
+    def test_each_device_counts_once_under_the_type_it_is_listed_with(self, store):
+        # One device was heard as BLE and as unknown: it counted under both
+        # types, so the type counts added up to more than the total.
+        store.insert_bt_devices(
+            [
+                _make_device(device_addr="aa:bb:cc:00:00:01", device_type="ble"),
+                _make_device(device_addr="aa:bb:cc:00:00:01", device_type="unknown"),
+                _make_device(device_addr="aa:bb:cc:00:00:02", device_type="ble"),
+            ]
+        )
+        stats = store.get_bt_stats()
+        listed = store.get_bt_devices(limit=500, hours=24)
+        labels = {d["device_addr"]: d["device_type"] for d in listed}
+        assert stats["total_devices"] == 2
+        assert sum(stats["type_breakdown"].values()) == 2
+        assert stats["type_breakdown"] == {
+            t: list(labels.values()).count(t) for t in set(labels.values())
+        }
+        assert stats["ble_count"] == 1
+        for kind in ("ble", "unknown"):
+            assert [
+                d["device_addr"]
+                for d in store.get_bt_devices(limit=500, hours=24, device_type=kind)
+            ] == [a for a, t in labels.items() if t == kind]
+
+    def test_the_stats_and_the_24_hour_list_count_the_same_devices(self, ctx, store):
+        # A device heard 10 hours ago has only its hourly total left.
+        now = datetime.now(timezone.utc)
+        hour = (now - timedelta(hours=10)).strftime("%Y-%m-%dT%H:00:00")
+        with ctx.write_transaction() as conn:
+            conn.execute(
+                "INSERT INTO bt_devices_hourly (hour, device_addr, device_type,"
+                " node_id, avg_rssi_dbm, observation_count, tenant_id)"
+                " VALUES (?, 'aa:bb:cc:00:00:0d', 'classic', 'n1', -70.0, 4,"
+                " 'default')",
+                (hour,),
+            )
+        store.insert_bt_devices(
+            [_make_device(device_addr="aa:bb:cc:00:00:0a", device_type="ble")]
+        )
+        listed = store.get_bt_devices(limit=500, hours=24)
+        stats = store.get_bt_stats()
+        assert {d["device_addr"] for d in listed} == {
+            "aa:bb:cc:00:00:0a",
+            "aa:bb:cc:00:00:0d",
+        }
+        assert stats["total_devices"] == len(listed) == 2
+        assert (stats["ble_count"], stats["classic_count"]) == (1, 1)
+
+    def test_the_windowed_device_list_shows_devices_heard_within_hours_newest_first(
+        self, ctx, store
+    ):
+        now = datetime.now(timezone.utc)
+
+        def ago(**delta) -> str:
+            return (now - timedelta(**delta)).isoformat()
+
+        def hour_of(**delta) -> str:
+            return (now - timedelta(**delta)).strftime("%Y-%m-%dT%H:00:00")
+
+        a, b, c = "aa:bb:cc:00:00:0a", "aa:bb:cc:00:00:0b", "aa:bb:cc:00:00:0c"
+        d, e = "aa:bb:cc:00:00:0d", "aa:bb:cc:00:00:0e"
+        store.insert_bt_devices(
+            [_make_device(device_addr=a, timestamp=ago(minutes=10))] * 3
+            + [_make_device(device_addr=b, device_type="ble", timestamp=ago(hours=2))]
+            * 2
+            + [_make_device(device_addr=c, timestamp=ago(hours=30))]
+        )
+        with ctx.write_transaction() as conn:
+            conn.executemany(
+                "INSERT INTO bt_devices_hourly (hour, device_addr, device_type,"
+                " node_id, avg_rssi_dbm, observation_count, tenant_id)"
+                " VALUES (?, ?, ?, 'n1', -60.0, ?, 'default')",
+                [
+                    (hour_of(hours=10), d, "ble", 1),
+                    (hour_of(hours=48), e, "phone", 1),
+                    (hour_of(hours=6), b, "ble", 5),
+                ],
+            )
+
+        listed = store.get_bt_devices(limit=200, hours=24)
+        assert [x["device_addr"] for x in listed] == [a, b, d]
+        by_addr = {x["device_addr"]: x for x in listed}
+        assert by_addr[b]["observation_count"] == 7
+        assert by_addr[d]["last_seen"] == hour_of(hours=10) + "+00:00"
+        assert "service_uuids" not in by_addr[a]
+        assert [
+            x["device_addr"] for x in store.get_bt_devices(hours=24, device_type="ble")
+        ] == [b, d]
+        assert len(store.get_bt_devices(limit=1, hours=24)) == 1
+        # Without a window: every stored device, the most often heard first.
+        unwindowed = store.get_bt_devices()
+        assert [x["device_addr"] for x in unwindowed][:2] == [b, a]
+        assert {x["device_addr"] for x in unwindowed} == {a, b, c, d, e}
+
+    def test_the_device_list_merges_service_uuids_only_when_asked(self, ctx, store):
+        addr = "aa:bb:cc:00:00:01"
+        store.insert_bt_devices(
+            [
+                _make_device(device_addr=addr, service_uuids=["180d", "180f"]),
+                _make_device(device_addr=addr, service_uuids=["180a"]),
+                _make_device(device_addr=addr, service_uuids=[]),
+            ]
+        )
+        hour = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime(
+            "%Y-%m-%dT%H:00:00"
+        )
+        with ctx.write_transaction() as conn:
+            conn.executemany(
+                "INSERT INTO bt_devices_hourly (hour, device_addr, node_id,"
+                " observation_count, service_uuids_json, tenant_id)"
+                " VALUES (?, ?, ?, 1, ?, 'default')",
+                [
+                    (hour, addr, "n1", '[["180f", "1812"]]'),
+                    # A bare string is one UUID; null and bad JSON are skipped.
+                    (hour, addr, "n2", '"fe9f"'),
+                    (hour, addr, "n3", "null"),
+                    (hour, addr, "n4", "[not json"),
+                ],
+            )
+        (device,) = store.get_bt_devices(hours=24, with_services=True)
+        assert device["service_uuids"] == ["180a", "180d", "180f", "1812", "fe9f"]
+        (plain,) = store.get_bt_devices()
+        assert "service_uuids" not in plain
+        (unwindowed,) = store.get_bt_devices(with_services=True)
+        assert unwindowed["service_uuids"] == device["service_uuids"]
+
+    def test_a_new_device_is_listed_at_once_and_a_new_sighting_within_15_s(
+        self, ctx, store
+    ):
+        a, b = "aa:bb:cc:00:00:01", "aa:bb:cc:00:00:02"
+        store.insert_bt_devices([_make_device(device_addr=a)])
+        assert [x["observation_count"] for x in store.get_bt_devices(hours=24)] == [1]
+        conn = ctx.get_conn()
+        selects: list[str] = []
+        conn.set_trace_callback(selects.append)
+        try:
+            # Another sighting of a listed device waits for the cached list,
+            store.insert_bt_devices([_make_device(device_addr=a)])
+            assert store.get_bt_devices(hours=24)[0]["observation_count"] == 1
+            assert store.get_bt_stats()["total_devices"] == 1
+            assert not [s for s in selects if "FROM bt_devices\n" in s]
+            # but a new device is listed at once.
+            store.insert_bt_devices([_make_device(device_addr=b)])
+            listed = store.get_bt_devices(hours=24)
+        finally:
+            conn.set_trace_callback(None)
+        assert {x["device_addr"]: x["observation_count"] for x in listed} == {
+            a: 2,
+            b: 1,
+        }
+        assert store.get_bt_stats()["total_devices"] == 2
+
     # -- Timeline -----------------------------------------------------------
 
     def test_get_bt_timeline_empty(self, store):

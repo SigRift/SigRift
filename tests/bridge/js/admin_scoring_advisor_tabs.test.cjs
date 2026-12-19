@@ -429,11 +429,15 @@ test('anomaly advice: alert volume, dismissal rate and cross-node correlation', 
     }
 });
 
+/* The bridge's answer to GET /api/bluetooth/stats for `total` BLE devices. */
+const btStats = total => ({ total_devices: total, type_breakdown: { ble: total }, top_manufacturers: [], active_bt_nodes: ['n1'],
+    ble_count: total, classic_count: 0, anomaly_count: 0 });
+
 test('data advice: node count, spectrum sweeps, Bluetooth, database size and band coverage', async () => {
     const page = await advisor({
         '/api/nodes/': [{ node_id: 'solo', status: 'active' }],
         '/api/spectrum/monitor/peaks?hours=24': { count: 7 },
-        '/api/bluetooth/stats': { total_devices: 3 },
+        '/api/bluetooth/stats': btStats(3),
         '/api/metrics': { database: { db_size_mb: 2048.4 } },
         '/api/detections/distribution?hours=24': { classes: { 'lora-css': 5 }, total: 5 },
     });
@@ -441,7 +445,7 @@ test('data advice: node count, spectrum sweeps, Bluetooth, database size and ban
         'MEDIUM Large database (2048 MB)']);
     for (const [name, dist, expected] of [['Zigbee alone', { zigbee: 1 }, false], ['WiFi OFDM alone', { 'wifi-ofdm': 1 }, false], ['neither', { bpsk: 1 }, true]]) {
         const other = await advisor({ '/api/detections/distribution?hours=24': { classes: dist, total: 1 }, '/api/spectrum/monitor/peaks?hours=24': { count: 50 },
-            '/api/bluetooth/stats': { total_devices: 1 } });
+            '/api/bluetooth/stats': btStats(1) });
         assert.equal(advice(other, 'data').recs.includes('MEDIUM Limited frequency band coverage'), expected, name);
         assert.ok(!advice(other, 'data').recs.some(r => /spectrum|Bluetooth/.test(r)), name);
     }

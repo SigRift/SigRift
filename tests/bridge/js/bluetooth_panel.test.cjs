@@ -9,6 +9,7 @@ const { bootDashboard, response, injected, settle } = require('./untrusted_dom.c
 const MARKUP = '<img src=x onerror=alert(1)><script>alert(2)</script>';
 const NOT_JSON = () => response(503, '<html>unavailable</html>', 'text/html');
 const T1 = new Date(2026, 10, 10, 9, 0).toISOString();
+const T2 = new Date(2026, 10, 10, 8, 30).toISOString(), T3 = new Date(2026, 10, 10, 8, 0).toISOString();
 const A1 = 'AA:00:00:00:00:01', A2 = 'AA:00:00:00:00:02', A3 = 'AA:00:00:00:00:03', A4 = 'AA:00:00:00:00:04';
 
 function panel({ devices = [], anomalies = [], whitelist = { whitelist: [] }, routes = () => undefined, activate = true,
@@ -38,23 +39,25 @@ const short = iso => new Date(iso).toLocaleString(undefined, { hour12: false, mo
 const btEvents = f => JSON.parse(JSON.stringify(f.db._tlEvents)).filter(event => ['bt', 'bluetooth'].includes(event.protocol))
     .map(event => [event.severity, event.label]);
 
+/* The bridge's per-device rows (GET /api/bluetooth/devices), newest first. */
 const DEVICES = [
-    { device_addr: A1, device_name: 'Watch', manufacturer: 'Acme', device_type: 'ble', rssi_dbm: -45.4, node_ids: ['n1', 'n2'],
-        service_uuids: ['180d', '180f'], last_seen: T1 },
-    { device_addr: A2, device_name: 'Speaker', manufacturer: 'Sonic', device_type: 'classic', rssi_dbm: -65, node_id: 'n3', timestamp: T1 },
-    { device_addr: A3, device_type: 'dual', rssi_dbm: -80 },
-    { device_addr: A4, device_name: MARKUP, device_type: 'weird' }];
+    { device_addr: A1, device_name: 'Watch', manufacturer: 'Acme', device_type: 'ble', avg_rssi_dbm: -45.4, observation_count: 12,
+        node_ids: ['n1', 'n2'], service_uuids: ['180d', '180f'], last_seen: T1 },
+    { device_addr: A2, device_name: 'Speaker', manufacturer: 'Sonic', device_type: 'classic', avg_rssi_dbm: -65, observation_count: 3,
+        node_ids: ['n3'], service_uuids: [], last_seen: T2 },
+    { device_addr: A3, device_type: 'dual', avg_rssi_dbm: -80, observation_count: 1, node_ids: [], service_uuids: [], last_seen: T3 },
+    { device_addr: A4, device_name: MARKUP, device_type: 'weird', observation_count: 1, node_ids: [] }];
 
 test('device rows show type, signal strength, nodes and services, with placeholders for what was not advertised', async () => {
-    const f = panel({ devices: DEVICES, whitelist: {} });
+    const f = panel({ devices: [DEVICES[2], DEVICES[3], DEVICES[0], DEVICES[1]], whitelist: {} });
     await settle();
     assert.equal(f.el('bt-device-count-badge').textContent, '4');
     assert.equal(f.el('bt-device-empty').style.display, 'none');
     assert.deepEqual(rows(f).map(cells), [
         [A1, 'Watch', 'BLE', 'Acme', '-45.4 dBm', 'n1 n2 ', '2 svc', short(T1), 'Whitelist'],
-        [A2, 'Speaker', 'Classic', 'Sonic', '-65.0 dBm', 'n3 ', '--', short(T1), 'Whitelist'],
-        [A3, '(unnamed)', 'Dual', '--', '-80.0 dBm', '--', '--', '--', 'Whitelist'],
-        [A4, MARKUP, 'Unknown', '--', '-- dBm', '--', '--', '--', 'Whitelist']], 'strongest first; an unknown RSSI sorts last');
+        [A2, 'Speaker', 'Classic', 'Sonic', '-65.0 dBm', 'n3 ', '--', short(T2), 'Whitelist'],
+        [A3, '(unnamed)', 'Dual', '--', '-80.0 dBm', '--', '--', short(T3), 'Whitelist'],
+        [A4, MARKUP, 'Unknown', '--', '-- dBm', '--', '--', '--', 'Whitelist']], 'newest first; a device with no time sorts last');
     assert.deepEqual(rows(f).map(row => row.querySelectorAll('td')[4].style.color),
         ['var(--accent-green)', 'var(--accent-yellow)', 'var(--accent-red)', 'var(--accent-red)']);
     assert.deepEqual(injected(f.el('bt-device-tbody')), []);
@@ -66,10 +69,20 @@ test('device rows show type, signal strength, nodes and services, with placehold
 });
 
 test('the signal colour turns from green to yellow at -50 dBm and to red at -70 dBm', async () => {
-    const f = panel({ devices: [-49.9, -50, -69.9, -70].map((rssi_dbm, i) => ({ device_addr: 'CC:00:00:00:00:0' + i, rssi_dbm })) });
+    const f = panel({ devices: [-49.9, -50, -69.9, -70].map((avg_rssi_dbm, i) => ({ device_addr: 'CC:00:00:00:00:0' + i, avg_rssi_dbm })) });
     await settle();
     assert.deepEqual(rows(f).map(row => [cells(row)[4], row.querySelectorAll('td')[4].style.color]), [['-49.9 dBm', 'var(--accent-green)'],
         ['-50.0 dBm', 'var(--accent-yellow)'], ['-69.9 dBm', 'var(--accent-yellow)'], ['-70.0 dBm', 'var(--accent-red)']]);
+});
+
+test('a sighting row from an older gateway still shows its level, colour and time', async () => {
+    // After a rollback to v0.2.1 the gateway answers with raw sightings
+    // until the page is reloaded.
+    const f = panel({ devices: [{ device_addr: A1, device_type: 'ble', rssi_dbm: -45, node_id: 'n1', timestamp: T2 },
+        { device_addr: A2, device_type: 'ble', rssi_dbm: -75, node_id: 'n2', timestamp: T1 }] });
+    await settle();
+    assert.deepEqual(rows(f).map(row => [cells(row)[0], cells(row)[4], row.querySelectorAll('td')[4].style.color, cells(row)[5], cells(row)[7]]),
+        [[A2, '-75.0 dBm', 'var(--accent-red)', 'n2 ', short(T1)], [A1, '-45.0 dBm', 'var(--accent-green)', 'n1 ', short(T2)]]);
 });
 
 test('whitelisting a named device sends and announces its name', async () => {
@@ -176,11 +189,11 @@ test('device type buttons ask the server for that type, and failures show a retr
     const button = type => f.el('bt-type-toggle').querySelectorAll('[data-bt-type]').find(b => b.getAttribute('data-bt-type') === type);
     button('ble').click();
     assert.ok(button('ble').classList.contains('active') && !button('all').classList.contains('active'));
-    assert.equal(urls(f, '/api/bluetooth/devices').at(-1), '/api/bluetooth/devices?limit=200&device_type=ble');
+    assert.equal(urls(f, '/api/bluetooth/devices').at(-1), '/api/bluetooth/devices?limit=200&hours=24&device_type=ble');
     devices = NOT_JSON();
     button('all').click();
     await settle();
-    assert.equal(urls(f, '/api/bluetooth/devices').at(-1), '/api/bluetooth/devices?limit=200');
+    assert.equal(urls(f, '/api/bluetooth/devices').at(-1), '/api/bluetooth/devices?limit=200&hours=24');
     assert.ok(f.el('bt-device-tbody').textContent.includes('Failed to load Bluetooth devices'));
     devices = {};
     f.el('bt-device-tbody').querySelector('.retry-btn').click();
@@ -191,7 +204,9 @@ test('device type buttons ask the server for that type, and failures show a retr
 });
 
 test('Bluetooth stats fill the panel and Summary, with placeholders for missing counts', async () => {
-    let stats = { total_devices: 9, ble_count: 6, classic_count: 3, anomaly_count: 2 };
+    // The bridge's whole answer (GET /api/bluetooth/stats).
+    let stats = { total_devices: 9, type_breakdown: { ble: 6, classic: 3 }, top_manufacturers: [{ manufacturer: 'Acme', device_count: 4 }],
+        active_bt_nodes: ['n1'], ble_count: 6, classic_count: 3, anomaly_count: 2 };
     const f = panel({ routes: url => (url.startsWith('/api/bluetooth/stats') ? stats : undefined) });
     await f.tick(500);
     const shown = () => ['total', 'ble', 'classic', 'anomalies'].map(name => f.el('bt-stat-' + name).textContent);

@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import logging
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -41,6 +42,73 @@ BT_RAW_NOT_ROLLED_UP = """CASE WHEN {r}.timestamp >= (
                   AND rolled.tenant_id = {r}.tenant_id)
             END"""
 
+#: Seconds a windowed device list is kept. A busy database takes a while to
+#: read a whole day of raw rows, and the Bluetooth tab asks every 15 s. New
+#: sightings of listed devices wait for it; a new device clears it.
+_WINDOW_TTL = 15.0
+_WINDOW_KEY = "bt_window_devices"
+
+
+def _as_utc(stamp: str | None) -> str | None:
+    """Give a stored time without an offset (an hourly total's hour) +00:00.
+
+    Every stored time is UTC; without the offset a browser reads it as local
+    time.
+    """
+    if not stamp or len(stamp) < 19:
+        return stamp
+    rest = stamp[19:]
+    if "+" in rest or "-" in rest or rest.endswith("Z"):
+        return stamp
+    return stamp + "+00:00"
+
+
+def _flatten_uuids(value: Any, into: set[str]) -> None:
+    """Add the service UUID strings of a decoded JSON value to *into*.
+
+    A raw row stores a list of UUIDs, an hourly total a list of such lists. A
+    bare string is one UUID (never its characters); null and other values
+    are skipped.
+    """
+    if isinstance(value, str):
+        if value:
+            into.add(value)
+    elif isinstance(value, list):
+        for item in value:
+            _flatten_uuids(item, into)
+
+
+def _service_uuids(concat: str | None) -> set[str]:
+    """Decode a ``GROUP_CONCAT`` of stored JSON service lists.
+
+    The values are joined with commas, so together they read as one JSON
+    array. If one of them is not valid JSON, the valid ones still count.
+    """
+    found: set[str] = set()
+    if not concat:
+        return found
+    try:
+        _flatten_uuids(json.loads("[" + concat + "]"), found)
+        return found
+    except ValueError:
+        pass
+    decoder = json.JSONDecoder()
+    at = 0
+    while at < len(concat):
+        try:
+            value, at = decoder.raw_decode(concat, at)
+        except ValueError:
+            # Skip to the next value: the next comma that starts a list.
+            nxt = concat.find(",[", at + 1)
+            if nxt < 0:
+                break
+            at = nxt + 1
+            continue
+        _flatten_uuids(value, found)
+        if concat.startswith(",", at):
+            at += 1
+    return found
+
 
 class BtMetadataStore:
     """Bluetooth device metadata storage backed by a :class:`SharedContext`.
@@ -55,6 +123,8 @@ class BtMetadataStore:
         from sigrift.bridge.storage.base import SharedContext
 
         self._ctx: SharedContext = ctx
+        # The addresses of the last windowed read (see _window_devices).
+        self._window_addrs: frozenset[str] = frozenset()
 
     # ------------------------------------------------------------------
     # MAC anonymization
@@ -153,6 +223,9 @@ class BtMetadataStore:
             CacheTag.GET_BT_STATS,
             CacheTag.GET_BT_TIMELINE,
         )
+        if any(row[0] and row[0] not in self._window_addrs for row in rows):
+            # A device the windowed reads do not list yet: list it now.
+            self._ctx.cache.invalidate_prefix(_WINDOW_KEY)
         inserted = cursor.rowcount
         logger.debug("Inserted %d bt device records", inserted)
         return inserted
@@ -166,37 +239,126 @@ class BtMetadataStore:
         limit: int = 100,
         device_type: str | None = None,
         node_id: str | None = None,
+        *,
+        hours: int | None = None,
+        with_services: bool = False,
     ) -> list[dict[str, Any]]:
         """Aggregate Bluetooth devices by device_addr (raw + hourly).
+
+        Parameters
+        ----------
+        limit : int
+            Most devices returned.
+        device_type : str or None
+            Only devices of this type. In a window, the type is the one each
+            device is listed with.
+        node_id : str or None
+            Only what this node heard.
+        hours : int or None
+            Only devices heard in the last *hours* hours (see
+            ``storage.base.recent_window``), newest first. Without it, every
+            stored device, the most often heard first.
+        with_services : bool
+            Add each device's service UUIDs (``service_uuids``, sorted).
 
         Returns
         -------
         list[dict]
             Each entry: device_addr, device_name, device_type, avg RSSI,
-            observation count, last seen, node IDs.
+            observation count, last seen (with its UTC offset), node IDs.
         """
         cache_key = TTLCache.make_key(
             "get_bt_devices",
             limit=limit,
             device_type=device_type,
             node_id=node_id,
+            hours=hours,
+            with_services=with_services or None,
         )
         cached = self._ctx.cache.get(cache_key)
         if cached is not MISSING:
             return cached
 
-        tf_clause, tf_params = self._ctx.tenant_filter()
-        clauses: list[str] = [tf_clause, "device_addr != ''"]
-        params: list[Any] = list(tf_params)
+        if hours is not None:
+            # Every device of the window with the type it is listed with, so
+            # the type buttons split exactly the devices of "All".
+            entries = [
+                entry
+                for entry in self._window_devices(hours, node_id).values()
+                if device_type is None or entry["device_type"] == device_type
+            ]
+            entries.sort(
+                key=lambda e: (e["last_seen"] or "", e["device_addr"]), reverse=True
+            )
+            ttl = _WINDOW_TTL
+        else:
+            raw_sql, hourly_sql, raw_params, hourly_params = self._device_queries(
+                device_type=device_type, node_id=node_id, services=with_services
+            )
+            with self._ctx.read_snapshot() as conn:
+                raw_rows = conn.execute(raw_sql, raw_params).fetchall()
+                hourly_rows = conn.execute(hourly_sql, hourly_params).fetchall()
+            entries = sorted(
+                self._merge_devices(raw_rows, hourly_rows).values(),
+                key=lambda x: x["observation_count"],
+                reverse=True,
+            )
+            ttl = 4.0
 
+        results = []
+        for entry in entries[:limit]:
+            out = dict(entry)
+            out["node_ids"] = sorted(out["node_ids"])
+            services = out.pop("service_uuids", set())
+            if with_services:
+                out["service_uuids"] = sorted(services)
+            results.append(out)
+        self._ctx.cache.put(cache_key, results, ttl=ttl)
+        return results
+
+    def _device_queries(
+        self,
+        *,
+        since: tuple[str, str] | None = None,
+        device_type: str | None = None,
+        node_id: str | None = None,
+        services: bool = False,
+    ) -> tuple[str, str, list[Any], list[Any]]:
+        """Build the per-device raw and hourly SELECTs and their parameters.
+
+        With *since* (``recent_window``'s pair) the rows are read through the
+        time indexes: the other terms are written with a unary plus, which
+        keeps SQLite off the tenant, type and device indexes. Without it the
+        statements are the unwindowed ones, with no such hints.
+        """
+        tf_clause, tf_params = self._ctx.tenant_filter()
+        hint = "+" if since is not None else ""
+        clauses = [f"{hint}{tf_clause}", f"{hint}device_addr != ''"]
+        params: list[Any] = list(tf_params)
         if device_type is not None:
-            clauses.append("device_type = ?")
+            clauses.append(f"{hint}device_type = ?")
             params.append(device_type)
         if node_id is not None:
-            clauses.append("node_id = ?")
+            clauses.append(f"{hint}node_id = ?")
             params.append(node_id)
-
         where = " AND ".join(clauses)
+        raw_where = hourly_where = where
+        raw_params = hourly_params = params
+        if since is not None:
+            raw_where = f"{where} AND timestamp >= ?"
+            hourly_where = f"{where} AND hour >= ?"
+            raw_params = [*params, since[0]]
+            hourly_params = [*params, since[1]]
+        raw_services = hourly_services = ""
+        if services:
+            raw_services = (
+                ",\n                GROUP_CONCAT(DISTINCT CASE WHEN service_uuids"
+                " != '[]' THEN service_uuids END) as service_uuids"
+            )
+            hourly_services = (
+                ",\n                GROUP_CONCAT(DISTINCT CASE WHEN service_uuids_json"
+                " != '[]' THEN service_uuids_json END) as service_uuids"
+            )
 
         # -- Raw query (recent data) --
         raw_sql = f"""
@@ -211,10 +373,10 @@ class BtMetadataStore:
                 AVG(rssi_dbm) as avg_rssi_dbm,
                 COUNT(*) as observation_count,
                 MAX(timestamp) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
+                GROUP_CONCAT(DISTINCT node_id) as node_ids{raw_services}
             FROM bt_devices
-            WHERE {where} AND {BT_RAW_NOT_ROLLED_UP.format(r="bt_devices")}
-            GROUP BY device_addr
+            WHERE {raw_where} AND {BT_RAW_NOT_ROLLED_UP.format(r="bt_devices")}
+            GROUP BY {hint}device_addr
         """
 
         # -- Hourly aggregate query (historical) --
@@ -229,24 +391,28 @@ class BtMetadataStore:
                 SUM(observation_count * avg_rssi_dbm) / SUM(observation_count) as avg_rssi_dbm,
                 SUM(observation_count) as observation_count,
                 MAX(hour) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
+                GROUP_CONCAT(DISTINCT node_id) as node_ids{hourly_services}
             FROM bt_devices_hourly
-            WHERE {where}
-            GROUP BY device_addr
+            WHERE {hourly_where}
+            GROUP BY {hint}device_addr
         """
+        return raw_sql, hourly_sql, raw_params, hourly_params
 
-        with self._ctx.read_snapshot() as conn:
-            raw_rows = conn.execute(raw_sql, params).fetchall()
-            hourly_rows = conn.execute(hourly_sql, params).fetchall()
+    @staticmethod
+    def _merge_devices(raw_rows, hourly_rows) -> dict[str, dict[str, Any]]:
+        """Merge the per-device raw and hourly rows by device_addr.
 
-        # -- Merge by device_addr --
+        Raw rows give the attributes; the counts add up and the levels are
+        averaged by count. ``node_ids`` and ``service_uuids`` are sets.
+        """
         merged: dict[str, dict[str, Any]] = {}
         for r in raw_rows:
             d = dict(r)
             d["_raw_obs"] = d["observation_count"]
             d["_raw_rssi_sum"] = (d.get("avg_rssi_dbm") or 0.0) * d["observation_count"]
-            node_str = d.get("node_ids", "")
-            d["node_ids"] = {n for n in (node_str or "").split(",") if n}
+            d["node_ids"] = {n for n in (d.get("node_ids") or "").split(",") if n}
+            d["service_uuids"] = _service_uuids(d.get("service_uuids"))
+            d["last_seen"] = _as_utc(d.get("last_seen"))
             merged[d["device_addr"]] = d
 
         for r in hourly_rows:
@@ -255,6 +421,8 @@ class BtMetadataStore:
             h_obs = h["observation_count"] or 0
             h_rssi_sum = (h.get("avg_rssi_dbm") or 0.0) * h_obs
             h_nodes = {n for n in (h.get("node_ids") or "").split(",") if n}
+            h_services = _service_uuids(h.get("service_uuids"))
+            h_seen = _as_utc(h.get("last_seen"))
 
             if addr in merged:
                 m = merged[addr]
@@ -263,30 +431,46 @@ class BtMetadataStore:
                 if total_obs > 0:
                     m["avg_rssi_dbm"] = (m["_raw_rssi_sum"] + h_rssi_sum) / total_obs
                 m["node_ids"] |= h_nodes
+                m["service_uuids"] |= h_services
+                if h_seen and (not m["last_seen"] or h_seen > m["last_seen"]):
+                    m["last_seen"] = h_seen
             else:
                 h["_raw_obs"] = 0
-                h["_raw_rssi_sum"] = 0.0
                 h["avg_rssi_dbm"] = h.get("avg_rssi_dbm") or 0.0
                 h["node_ids"] = h_nodes
+                h["service_uuids"] = h_services
+                h["last_seen"] = h_seen
                 merged[addr] = h
 
-        # Sort by observation_count DESC, apply limit
-        sorted_entries = sorted(
-            merged.values(), key=lambda x: x["observation_count"], reverse=True
-        )[:limit]
-        results = []
-        for entry in sorted_entries:
+        for entry in merged.values():
             entry.pop("_raw_obs", None)
             entry.pop("_raw_rssi_sum", None)
             entry["avg_rssi_dbm"] = round(entry.get("avg_rssi_dbm") or 0.0, 1)
-            entry["node_ids"] = (
-                sorted(entry["node_ids"])
-                if isinstance(entry["node_ids"], set)
-                else entry["node_ids"]
-            )
-            results.append(entry)
-        self._ctx.cache.put(cache_key, results, ttl=4.0)
-        return results
+        return merged
+
+    def _window_devices(
+        self, hours: int, node_id: str | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Every device heard in the last *hours* hours, merged, by address.
+
+        The device list and the stats both count from this, so they agree.
+        Each entry has the merged attributes, ``node_ids`` and
+        ``service_uuids`` (sets). Do not change the result: it is cached.
+        """
+        cache_key = TTLCache.make_key(_WINDOW_KEY, hours=hours, node_id=node_id)
+        cached = self._ctx.cache.get(cache_key)
+        if cached is not MISSING:
+            return cached
+        raw_sql, hourly_sql, raw_params, hourly_params = self._device_queries(
+            since=recent_window(hours), node_id=node_id, services=True
+        )
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, raw_params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, hourly_params).fetchall()
+        merged = self._merge_devices(raw_rows, hourly_rows)
+        self._window_addrs = frozenset(merged)
+        self._ctx.cache.put(cache_key, merged, ttl=_WINDOW_TTL)
+        return merged
 
     def get_bt_device_detail(self, device_addr: str) -> dict[str, Any] | None:
         """Return aggregated detail for a single Bluetooth device (raw + hourly).
@@ -384,13 +568,16 @@ class BtMetadataStore:
     def get_bt_stats(self) -> dict[str, Any]:
         """Summary Bluetooth statistics over the last 24 hours (raw + hourly).
 
-        See ``storage.base.recent_window`` for the window. The active node
-        IDs are those of the last hour.
+        The devices are those of the 24 h device list
+        (``get_bt_devices(hours=24)``), each counted once under the type
+        and manufacturer it is listed with, so the type counts add up to
+        the total. The active node IDs are those of the last hour.
 
         Returns
         -------
         dict
-            total_devices, type_breakdown, top_manufacturers, active_bt_nodes.
+            total_devices, type_breakdown, top_manufacturers, active_bt_nodes,
+            ble_count, classic_count.
         """
         cache_key = TTLCache.make_key("get_bt_stats")
         cached = self._ctx.cache.get(cache_key)
@@ -398,49 +585,21 @@ class BtMetadataStore:
             return cached
 
         tf_clause, tf_params = self._ctx.tenant_filter()
-        conn = self._ctx.get_conn()
-        since, hour_since = recent_window(24)
-        # Each device of the window once, whether its rows are raw, rolled
-        # up, or both.
-        devices = f"""(
-            SELECT device_addr, device_type, manufacturer FROM bt_devices
-            WHERE {tf_clause} AND device_addr != '' AND timestamp >= ?
-            UNION ALL
-            SELECT device_addr, device_type, manufacturer FROM bt_devices_hourly
-            WHERE {tf_clause} AND device_addr != '' AND hour >= ?)"""
-        both = [*tf_params, since, *tf_params, hour_since]
-
-        # Total unique devices
-        row = conn.execute(
-            f"SELECT COUNT(DISTINCT device_addr) as cnt FROM {devices}", both
-        ).fetchone()
-        total_devices = row["cnt"] if row else 0
-
-        # Type breakdown
-        type_rows = conn.execute(
-            f"SELECT device_type, COUNT(DISTINCT device_addr) as device_count "
-            f"FROM {devices} GROUP BY device_type",
-            both,
-        ).fetchall()
-        type_breakdown = {r["device_type"]: r["device_count"] for r in type_rows}
-
-        # Top manufacturers
-        mfr_rows = conn.execute(
-            f"SELECT manufacturer, COUNT(DISTINCT device_addr) as device_count "
-            f"FROM {devices} WHERE manufacturer != '' "
-            f"GROUP BY manufacturer ORDER BY device_count DESC LIMIT 10",
-            both,
-        ).fetchall()
+        devices = self._window_devices(24).values()
+        total_devices = len(devices)
+        type_breakdown = dict(Counter(d["device_type"] for d in devices))
+        makers = Counter(d["manufacturer"] for d in devices if d["manufacturer"])
         top_manufacturers = [
-            {"manufacturer": r["manufacturer"], "device_count": r["device_count"]}
-            for r in mfr_rows
+            {"manufacturer": name, "device_count": count}
+            for name, count in sorted(makers.items(), key=lambda m: (-m[1], m[0]))[:10]
         ]
 
-        # Active BT node IDs (last 1 hour)
+        # Active BT node IDs (last 1 hour), through the time index
         node_cutoff = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+        conn = self._ctx.get_conn()
         bt_nodes = conn.execute(
             f"SELECT DISTINCT node_id FROM bt_devices "
-            f"WHERE {tf_clause} AND node_id != '' AND timestamp >= ?",
+            f"WHERE +{tf_clause} AND +node_id != '' AND timestamp >= ?",
             tf_params + [node_cutoff],
         ).fetchall()
         active_bt_nodes = [r["node_id"] for r in bt_nodes]
@@ -450,6 +609,10 @@ class BtMetadataStore:
             "type_breakdown": type_breakdown,
             "top_manufacturers": top_manufacturers,
             "active_bt_nodes": active_bt_nodes,
+            # The Bluetooth tab's BLE and Classic cards. Dual and unknown
+            # devices count in the total only.
+            "ble_count": type_breakdown.get("ble", 0),
+            "classic_count": type_breakdown.get("classic", 0),
         }
         self._ctx.cache.put(cache_key, result, ttl=18.0)
         return result

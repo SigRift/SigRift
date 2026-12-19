@@ -914,18 +914,11 @@ fn build_router(state: Arc<AppState>, config: &Config) -> Router<Arc<AppState>> 
             "/api/admin/settings/security",
             get(audit::handler::get_security_settings).put(audit::handler::set_security_settings),
         )
-        // WiFi networks/stats use the Python fallback, which owns the
-        // dashboard aggregation contract (including hourly data and filters).
-        // Raw observations are not interchangeable with network summaries.
-        // Other native protocol query endpoints:
-        .route(
-            "/api/bluetooth/stats",
-            get(query::protocol_handler::get_bt_stats_handler),
-        )
-        .route(
-            "/api/bluetooth/devices",
-            get(query::protocol_handler::get_bt_devices_handler),
-        )
+        // Wi-Fi networks/stats and Bluetooth devices/stats use the Python
+        // fallback, which owns the dashboard aggregation contract (one row
+        // per network or device over raw and hourly data, filters, windows
+        // and the anomaly counts). Raw observations are not interchangeable
+        // with those summaries. Other native protocol query endpoints:
         .route(
             "/api/alerts",
             get(query::protocol_handler::get_alerts_handler),
@@ -2264,6 +2257,41 @@ mod path_tests {
                 "GET /api/wifi/stats",
                 "GET /api/wifi/networks?band=5GHz&node_id=node%20one&limit=17",
                 "GET /api/wifi/networks?band=2.4GHz",
+            ]
+        );
+    }
+
+    /// Regression: the gateway answered the Bluetooth stats and device list
+    /// itself, from raw sightings, in a shape the dashboard does not read:
+    /// every Bluetooth card showed "--" and the device table listed each
+    /// sighting as a device, ignoring the type filter. The bridge owns both
+    /// summaries, as it does for Wi-Fi.
+    #[tokio::test]
+    async fn bluetooth_dashboard_queries_reach_the_aggregation_backend() {
+        let (url, seen) = recording_bridge().await;
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::ws::test_harness::state(
+            &dir,
+            &url,
+            &crate::ws::test_harness::keys_file(&[]),
+            None,
+        );
+        let app = gateway(&state);
+        let paths = [
+            "/api/bluetooth/stats",
+            "/api/bluetooth/devices?limit=200&hours=24&device_type=ble",
+            "/api/%62luetooth/stats",
+        ];
+        for path in paths {
+            let (status, body) = send(&app, "GET", path).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "from-bridge"));
+        }
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            [
+                "GET /api/bluetooth/stats",
+                "GET /api/bluetooth/devices?limit=200&hours=24&device_type=ble",
+                "GET /api/bluetooth/stats",
             ]
         );
     }

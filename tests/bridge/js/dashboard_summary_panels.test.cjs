@@ -247,7 +247,9 @@ test('Bluetooth and Zigbee summary counts show placeholders for missing fields a
     const counts = () => ['sum-bt-devices', 'sum-bt-anomalies', 'sum-zb-devices', 'sum-zb-pan-ids'].map(id => text(f, id));
     assert.deepEqual(counts(), ['--', '--', '0', '3'], 'a PAN ID list counts its entries');
     assert.equal(f.el('tab-badge-bluetooth').className, 'tab-badge');
-    bluetooth = { total_devices: 5, anomaly_count: 2 };
+    // The bridge's whole answer (GET /api/bluetooth/stats).
+    bluetooth = { total_devices: 5, type_breakdown: { ble: 3, classic: 1, dual: 1 }, top_manufacturers: [], active_bt_nodes: ['n1'],
+        ble_count: 3, classic_count: 1, anomaly_count: 2 };
     zigbee = { total_devices: 4, pan_ids: 2 };
     await f.tick(30000);
     assert.deepEqual(counts(), ['5', '2', '4', '2'], 'a PAN ID count is shown as is');
