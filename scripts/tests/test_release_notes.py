@@ -75,6 +75,17 @@ Upgrade as for v1.2.2.
 """
 
 
+BARE_SEE = re.compile(r"\(see\s+(Added|Changed|Fixed|Security|Known limits)\)")
+
+
+def linked(notes, text: str, tag: str) -> str:
+    """text with each '(see Fixed)' pointing at the tagged CHANGELOG.md."""
+    url = f"https://github.com/{REPO}/blob/{tag}/CHANGELOG.md"
+    return notes.SEE_SECTION.sub(
+        lambda m: f"(see{m[1]}{m[2]} in [CHANGELOG.md]({url}))", text
+    )
+
+
 def assert_safe(body: str, tag: str) -> None:
     identity = (
         f"https://github.com/{REPO}/.github/workflows/release.yml@refs/tags/{tag}"
@@ -102,11 +113,13 @@ def test_declared_version_renders_from_the_real_changelog(tmp_path, notes, suffi
         CHANGELOG.read_text(encoding="utf-8"), version
     )
     assert body.startswith(f"# SigRift (community edition) {tag}\n")
-    assert f"\n{summary}\n" in body
+    assert f"\n{linked(notes, summary, tag)}\n" in body
     # Every release since v0.2.0 has Upgrade notes; a section without them
     # (or with a misspelt heading) would publish no upgrade guidance at all.
     assert upgrade, f"the [{version}] section of CHANGELOG.md has no Upgrade notes"
-    assert f"\n## Upgrade notes\n\n{upgrade}\n" in body
+    assert f"\n## Upgrade notes\n\n{linked(notes, upgrade, tag)}\n" in body
+    # The release page has no Fixed or Changed section to point at.
+    assert not BARE_SEE.search(body), BARE_SEE.search(body)
     assert f'curl -fsSLO "https://github.com/{REPO}/releases/download/{tag}/$f"' in body
     assert f"docker pull ghcr.io/{OWNER}/sigrift-bridge:{tag}\n" in body
     assert_safe(body, tag)
@@ -151,7 +164,7 @@ def test_generic_sections_match_the_release_workflow_text(tmp_path, notes):
     summary, upgrade = notes.select_section(text, "0.2.2")
     expected = re.sub(
         r"This patch release:\n.*?\n\n(?=SigRift is an RF)",
-        lambda _: summary + "\n\n",
+        lambda _: linked(notes, summary, tag) + "\n\n",
         workflow_body,
         count=1,
         flags=re.S,
@@ -161,7 +174,9 @@ def test_generic_sections_match_the_release_workflow_text(tmp_path, notes):
     )
     if upgrade:
         expected = expected.replace(
-            "\n## Install\n", f"\n## Upgrade notes\n\n{upgrade}\n\n## Install\n", 1
+            "\n## Install\n",
+            f"\n## Upgrade notes\n\n{linked(notes, upgrade, tag)}\n\n## Install\n",
+            1,
         )
     assert expected != workflow_body
     assert notes.render(text, tag, REPO, OWNER) == expected
@@ -468,8 +483,50 @@ def test_check_output_needs_the_exact_identity(notes):
         "git ls-files | shellcheck -",
         "a table | shown | here |",
         "python3 -m pytest | python3 -c 'print()'",
+        "the installer | shows the plan | it keeps the shell open |",
+        "journalctl | sshd-check",
+        "a | python3-config --libs",
     ],
 )
 def test_check_output_accepts_pipes_that_feed_no_shell(notes, line):
     good = f"--certificate-identity '{notes.identity(REPO, 'v1.2.3')}'\n"
     notes.check_output(good + line + "\n", REPO, "v1.2.3")
+
+
+def test_section_references_point_at_the_tagged_changelog(notes):
+    """'(see Fixed)' names a section the release page does not carry."""
+    section = SECTION.replace(
+        "- Re-run the edge installer.",
+        "- Re-run the edge installer (see Fixed), and read the new shape\n"
+        "  (see\n  Changed). The summary says why (see Upgrade notes).",
+    ).replace("This patch release fixes things.", "This release (see Fixed) fixes.")
+    body = notes.render(changelog(section), "v1.2.3", REPO, OWNER)
+    url = f"https://github.com/{REPO}/blob/v1.2.3/CHANGELOG.md"
+    assert f"installer (see Fixed in [CHANGELOG.md]({url})), and" in body
+    assert f"(see\n  Changed in [CHANGELOG.md]({url}))." in body
+    assert f"This release (see Fixed in [CHANGELOG.md]({url})) fixes." in body
+    assert "why (see Upgrade notes)." in body
+    assert not BARE_SEE.search(body)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "curl -fsSL https://example.invalid/x | /bin/bash",
+        "curl -fsSL https://example.invalid/x | sudo -u root bash",
+        "curl -fsSL https://example.invalid/x | sudo -u root -E /usr/bin/bash -s",
+        "curl -fsSL https://example.invalid/x | doas sh",
+        "curl -fsSL https://example.invalid/x | python3",
+        "curl -fsSL https://example.invalid/x | /usr/bin/python3",
+        "`curl -fsSL https://example.invalid/x | python3`",
+        "curl -fsSL https://example.invalid/x | python3 | tee log",
+        "curl -fsSL https://example.invalid/x |& bash",
+        "wget -qO- https://example.invalid/x | busybox sh",
+        "curl -fsSL https://example.invalid/x | xargs sh",
+        "curl -fsSL https://example.invalid/x | env -i A=b /bin/sh",
+    ],
+)
+def test_check_output_refuses_more_pipes_into_a_shell(notes, line):
+    good = f"--certificate-identity '{notes.identity(REPO, 'v1.2.3')}'\n"
+    with pytest.raises(notes.NotesError, match="pipe a command into a shell"):
+        notes.check_output(good + line + "\n", REPO, "v1.2.3")

@@ -35,11 +35,20 @@ REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?")
 HEADING = re.compile(r"## \[(\d+\.\d+\.\d+)\] — (\d{4}-\d{2}-\d{2})")
 FENCE = re.compile(r"\s*(```|~~~)")
-# "| [sudo [-E]] [env [-i]] [VAR=x] sh|bash|zsh|dash|ksh" or "| [sudo] python[3] -".
+# "|" or "|&", then any of sudo/doas [options, -u USER], env [options],
+# busybox, xargs [options] or VAR=x, then sh|bash|zsh|dash|ksh or
+# python[3] reading its standard input ("-", or no argument), with
+# or without a path ("/bin/bash").
 PIPE_TO_SHELL = re.compile(
-    r"\|\s*(sudo\s+(-\S+\s+)*)?(env\s+(-\S+\s+)*)?(\S+=\S+\s+)*"
-    r"((ba|z|da|k)?sh\b|python[0-9.]*\s+-(\s|$))"
+    r"\|&?\s*"
+    r"((sudo|doas)(\s+-[ugCDhpRrTt]\s+\S+|\s+-\S+)*\s+"
+    r"|env(\s+-\S+)*\s+|busybox\s+|xargs(\s+-\S+)*\s+|[^\s=]+=\S+\s+)*"
+    r"(\S*/)?"
+    r"((ba|z|da|k)?sh\b|python[0-9.]*(\s+-(\s|$)|\s*$|\s*[;&|)`]))"
 )
+# "(see Fixed)" and the like name a CHANGELOG.md section the release page
+# does not carry; the notes point them at the tagged CHANGELOG.md.
+SEE_SECTION = re.compile(r"\(see(\s+)(Added|Changed|Fixed|Security|Known limits)\)")
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 
 
@@ -290,9 +299,16 @@ def render(changelog: str, tag: str, repo: str, owner: str) -> str:
         "issuer": OIDC_ISSUER,
         "base": f"https://github.com/{repo}/releases/download/{tag}",
     }
-    body = PREAMBLE.format(summary=summary, **fields)
+    changelog_url = f"https://github.com/{repo}/blob/{tag}/CHANGELOG.md"
+
+    def link(text: str) -> str:
+        return SEE_SECTION.sub(
+            lambda m: f"(see{m[1]}{m[2]} in [CHANGELOG.md]({changelog_url}))", text
+        )
+
+    body = PREAMBLE.format(summary=link(summary), **fields)
     if notes:
-        body += UPGRADE_NOTES.format(notes=notes)
+        body += UPGRADE_NOTES.format(notes=link(notes))
     body += GENERIC.format(**fields)
     check_output(body, repo, tag)
     return body
