@@ -27,6 +27,7 @@ function DetectionDashboard(dashboard) {
     // Debounce timers for WS-triggered renders
     this._feedRenderTimer = null;
     this._kpiThrottleTimer = null;
+    this._feedRefetchTimer = null;
     this._kpiThrottleMs = 3000;    // max 1 KPI fetch per 3s from WS events
 
     this.reevalSummary = null;
@@ -1487,8 +1488,22 @@ DetectionDashboard.prototype._connectWS = function() {
     if (!s.db || !s.db._connectWS) return;
 
     s.db._connectWS("detections", "/api/detections/ws/feed", function(d) {
-        if (s.paused || !s._active) return;
+        if (s.paused || !s._active || !d) return;
+        // The gateway's feed sends each stored detection as a bare record.
+        if (d.type == null && d.detection_id && d.signal_class) d = { type: "detection", detection: d };
+        // The bridge's feed says a batch was stored: read the feed again,
+        // once per burst.
+        if (d.type === "batch") {
+            if (!s._feedRefetchTimer) {
+                s._feedRefetchTimer = setTimeout(function() {
+                    s._feedRefetchTimer = null;
+                    if (s._active && !s.paused) { s._fetchFeed(); s._fetchKPIs(); }
+                }, 1000);
+            }
+            return;
+        }
         if (d.type === "detection" && d.detection) {
+            if (!d.detection.freq_band && d.detection.freq_hz) d.detection.freq_band = ChartUtils.formatFreq(d.detection.freq_hz);
             s.feed.unshift(d.detection);
             if (s.feed.length > 200) s.feed.length = 200;
             // Debounce feed renders — batch rapid WS events into one render
@@ -1704,9 +1719,9 @@ DetectionDashboard.prototype._renderDeepDiveContext = function(det) {
         { label: "Class", value: det.signal_class || "--" },
         { label: "Confidence", value: det.confidence != null ? (det.confidence * 100).toFixed(1) + "%" : "--" },
         { label: "SNR", value: det.snr_db != null ? det.snr_db.toFixed(1) + " dB" : "--" },
-        { label: "Power", value: det.power_db != null ? det.power_db.toFixed(1) + " dB" : "--" },
+        { label: "Power", value: det.power_dbm != null ? det.power_dbm.toFixed(1) + " dBm" : "--" },
         { label: "Family", value: det.family || "--" },
-        { label: "Super-Family", value: det.super_family || "--" },
+        { label: "Super-Family", value: det.super_family || _familyToSuperFamily(det.family) || "--" },
         { label: "Frequency", value: det.freq_band || (det.center_freq_hz ? ChartUtils.formatFreq(det.center_freq_hz) : "--") },
         { label: "Node", value: det.node_id || "--" },
         { label: "Time", value: ChartUtils.formatTime(det.timestamp || det.detected_at) },

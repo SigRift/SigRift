@@ -289,6 +289,30 @@ test('a group label names the radio band of its frequency', async () => {
     assert.deepEqual(bands.map(([mhz], i) => [mhz, shown['c' + i]]), bands);
 });
 
+test('a live frame reaches the feed in the shape each server sends it', async () => {
+    let recent = [];
+    const f = panel({ routes: url => (url.startsWith('/api/detections/recent?') ? { detections: recent } : undefined) });
+    await f.tick(2000);
+    const socket = f.sockets.find(s => s.url === 'wss://bridge.test/api/detections/ws/feed');
+    socket.open();
+    const feedRows = () => f.el('det-feed-tbody').querySelectorAll('.det-feed-row').map(row => row.getAttribute('data-dd-class'));
+    const recentCalls = () => f.requests.filter(call => call.url.startsWith('/api/detections/recent?')).length;
+    // The gateway sends each stored detection as a bare record.
+    socket.message({ detection_id: 'd-9', node_id: 'edge-1', timestamp: '2026-11-10T09:00:00+00:00', signal_class: 'p25',
+        confidence: 0.9, family: 'psk', freq_hz: 851e6, anomaly_score: 0.1 });
+    await f.tick(600);
+    assert.deepEqual(feedRows(), ['p25']);
+    assert.equal(f.el('det-feed-tbody').querySelector('.det-feed-row').getAttribute('data-dd-freq'), '851.00 MHz');
+    // The bridge says a batch was stored: the page reads the feed again, once per burst.
+    const before = recentCalls();
+    recent = [{ detection_id: 'd-10', signal_class: 'dmr', node_id: 'edge-2', freq_hz: 446e6 }];
+    socket.message({ type: 'batch', node_id: 'edge-2', batch_id: 'b1', count: 1, timestamp: '2026-11-10T09:00:01+00:00' });
+    socket.message({ type: 'batch', node_id: 'edge-2', batch_id: 'b2', count: 1, timestamp: '2026-11-10T09:00:02+00:00' });
+    await f.tick(1100);
+    assert.equal(recentCalls(), before + 1);
+    assert.deepEqual(feedRows(), ['dmr']);
+});
+
 test('live frames are capped: the feed keeps 200 detections and the queue 50 anomalies', async () => {
     const f = panel();
     await f.tick(2000);
@@ -641,7 +665,7 @@ const fields = f => Object.fromEntries(f.el('dd-context').querySelectorAll('.dd-
 
 test('the deep dive shows receiver fields and captured IQ quality, or says it is a synthetic reference', async () => {
     const feed = [
-        { detection_id: 'd-1', signal_class: 'lora', center_freq_hz: 915e6, power_db: -40.4, gain_db: 12, lna_state: 'high',
+        { detection_id: 'd-1', signal_class: 'lora', center_freq_hz: 915e6, power_dbm: -40.4, gain_db: 12, lna_state: 'high', family: 'fsk',
             has_iq_capture: true, node_id: 'edge-1', snr_db: 12, confidence: 0.9 },
         { signal_class: 'fm', snr_db: null }];
     let quality = { score: 0.6, clipped: true, dc_offset: true, phase_coherent: false };
@@ -660,8 +684,9 @@ test('the deep dive shows receiver fields and captured IQ quality, or says it is
     const drawn = Object.fromEntries(['constellation', 'psd', 'features', 'timedomain'].map(name => [name, canvasText(f.el('dd-' + name))]));
     const source = () => f.el('dd-iq-source');
     await openFromFeed(f, 'lora');
-    assert.deepEqual([fields(f).Power, fields(f).Gain, fields(f).LNA, fields(f).Frequency, fields(f).Node],
-        ['-40.4 dB', '12.0 dB', 'high', '915.00 MHz', 'edge-1']);
+    // Both servers send power_dbm and family; the super-family is the page's own mapping.
+    assert.deepEqual([fields(f).Power, fields(f).Gain, fields(f).LNA, fields(f).Frequency, fields(f).Node, fields(f)['Super-Family']],
+        ['-40.4 dBm', '12.0 dB', 'high', '915.00 MHz', 'edge-1', 'CONSTANT_ENVELOPE']);
     assert.equal(source().querySelector('.iq-source-badge').textContent, 'Uploaded IQ capture (node edge-1)',
         'uploaded IQ is not claimed to be a real capture');
     assert.ok(source().querySelector('.iq-quality-badge').classList.contains('iq-quality-fair'));
