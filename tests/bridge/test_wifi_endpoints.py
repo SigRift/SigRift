@@ -305,6 +305,19 @@ class TestWifiDeauthFlood:
         assert anomaly["dimensions"]["deauth_indicator"] == pytest.approx(7 / 10, abs=1e-3)
         assert _flood_alerts(persistence) == []  # 7 is below the default 50
 
+    def test_summary_frame_and_client_counts_reach_the_stored_anomaly(
+        self, client: TestClient, registered_node: str, clock
+    ):
+        resp = client.put("/api/admin/detection-config",
+                          json={"wifi_anomaly_insert_threshold": 0.0})
+        assert resp.status_code == 200, resp.text
+        resp = client.post("/api/wifi/ingest-summary", json=_summary(
+            registered_node, _network(FLOODED, "Synthetic AP")))
+        assert resp.status_code == 201, resp.text
+        [anomaly] = client.get("/api/wifi/anomalies?min_score=0").json()["anomalies"]
+        assert anomaly["frame_count"] == 80
+        assert anomaly["client_count"] == 2
+
     def test_summary_flood_alerts_once_per_cooldown_to_webhooks_and_syslog(
         self, client: TestClient, registered_node: str, bridge_app, persistence, clock
     ):

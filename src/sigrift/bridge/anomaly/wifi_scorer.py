@@ -476,6 +476,38 @@ def deauth_frames(record: dict[str, Any]) -> int:
     return count
 
 
+#: Upper bound on an edge summary's frame or client count, so an absurd
+#: value cannot overflow an SQLite integer.
+_SUMMARY_COUNT_CAP = 1_000_000
+
+
+def _summary_hint(record: dict[str, Any], key: str) -> int:
+    """A positive integer count *key* carried by a summary record, else 0."""
+    if record.get("frame_type", "") != "summary":
+        return 0
+    hint = record.get(key, 0)
+    if isinstance(hint, int) and not isinstance(hint, bool) and hint > 0:
+        return min(hint, _SUMMARY_COUNT_CAP)
+    return 0
+
+
+def summary_frames(record: dict[str, Any]) -> int:
+    """How many frames *record* stands for.
+
+    A raw record is one frame.  A summary record (``frame_type`` "summary")
+    carries the edge's frame count for its network as ``_frame_count``.
+    """
+    return _summary_hint(record, "_frame_count") or 1
+
+
+def summary_clients(record: dict[str, Any]) -> int:
+    """The edge's client count carried by a summary record (``_client_count``).
+
+    Raw records name their client in ``client_mac`` instead: 0.
+    """
+    return _summary_hint(record, "_client_count")
+
+
 def deauth_counts_by_bssid(records: list[dict[str, Any]]) -> dict[str, int]:
     """Deauthentication/disassociation frames per BSSID (none: left out)."""
     counts: dict[str, int] = {}
@@ -607,8 +639,9 @@ class WifiAnomalyScorer:
             # Aggregate
             signals = [r.get("signal_dbm", 0.0) for r in recs]
             mean_signal = sum(signals) / len(signals) if signals else 0.0
-            unique_clients = len(
-                {r.get("client_mac", "") for r in recs if r.get("client_mac")}
+            unique_clients = max(
+                len({r.get("client_mac", "") for r in recs if r.get("client_mac")}),
+                max(summary_clients(r) for r in recs),
             )
             retry_flags = [r.get("retry_flag", 0) for r in recs]
             retry_rate = sum(retry_flags) / len(retry_flags) if retry_flags else 0.0
@@ -636,7 +669,7 @@ class WifiAnomalyScorer:
                 r.get("channel_width", 0) for r in recs if r.get("channel_width", 0) > 0
             ]
             max_channel_width = max(ch_widths) if ch_widths else 0
-            frame_count = len(recs)
+            frame_count = sum(summary_frames(r) for r in recs)
             deauth_count = sum(deauth_frames(r) for r in recs)
             frame_type_counts = dict(
                 Counter(

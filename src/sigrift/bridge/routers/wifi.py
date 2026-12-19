@@ -907,11 +907,17 @@ async def ingest_wifi_summary(
     # for the scorer and the flood alert. An edge older than v0.2.0 sends
     # only the window-wide body.deauth_count: never spread over every
     # network (it would flag all of them), so it raises no flood alert.
+    # The edge's frame and client counts go with it, so the scorer does
+    # not treat a whole window as one frame from no clients.
     summary_hints = []
     for rec, net in zip(records, body.networks):
         rec_copy = dict(rec)
         if net.deauth_count > 0:
             rec_copy["_deauth_count"] = net.deauth_count
+        if net.frame_count > 0:
+            rec_copy["_frame_count"] = net.frame_count
+        if net.client_count > 0:
+            rec_copy["_client_count"] = net.client_count
         summary_hints.append(rec_copy)
 
     # -- Anomaly scoring on summary data ------------------------------------

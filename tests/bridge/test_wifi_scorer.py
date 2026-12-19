@@ -536,6 +536,96 @@ class TestEnrichment:
         assert result.dimensions["deauth_indicator"] == pytest.approx(30 / 33, abs=1e-3)
         assert "Deauth/disruption: 30 deauth frames" in result.reasons
 
+    def test_summary_record_carries_the_edges_frame_and_client_counts(self):
+        """A summary stands for the edge's frames and clients, not one frame."""
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [rec] = self._make_records(
+            n=1, frame_type="summary", _frame_count=80, _client_count=3
+        )
+        rec["client_mac"] = ""  # a summary names no client
+        [result] = scorer.score_batch([rec], "node-01")
+        assert result.frame_count == 80
+        assert result.client_count == 3
+        baseline = scorer.baseline_manager.baselines[rec["bssid"]]
+        assert baseline.client_count_ewma == pytest.approx(0.06)
+
+    @staticmethod
+    def _summary(**fields):
+        rec = {
+            "bssid": "aa:bb:cc:11:22:33", "ssid": "Synthetic", "channel": 6,
+            "band": "2.4GHz", "security": "WPA2", "signal_dbm": -50.0,
+            "frame_type": "summary", "client_mac": "", "retry_flag": 0,
+            "_frame_count": 80, "_client_count": 2,
+        }
+        rec.update(fields)
+        return rec
+
+    def test_a_summary_is_not_damped_as_one_frame(self):
+        """A known network's summary is scored on the edge's frame count."""
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        for i in range(60):
+            signal = -49.0 if i % 2 else -51.0
+            scorer.score_batch([self._summary(signal_dbm=signal)], "node-01")
+        [result] = scorer.score_batch(
+            [self._summary(security="Open", signal_dbm=-20.0, _deauth_count=30)],
+            "node-01",
+        )
+        assert result.baseline_status == "stable"
+        assert result.score >= 0.4
+
+    def test_a_summary_can_reach_the_alert_threshold(self):
+        """Pins what the docs say: a summary alone can alert (0.7 or more).
+
+        A learned BSSID that starts advertising an SSID known on another
+        BSSID (evil twin), with a downgrade, a signal jump and deauths.
+        """
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        for i in range(60):
+            signal = -49.0 if i % 2 else -51.0
+            scorer.score_batch(
+                [
+                    self._summary(bssid="aa:bb:cc:00:00:01", ssid="Synthetic A",
+                                  signal_dbm=signal),
+                    self._summary(bssid="aa:bb:cc:00:00:02", ssid="Synthetic B",
+                                  signal_dbm=signal),
+                ],
+                "node-01",
+            )
+        [result] = scorer.score_batch(
+            [self._summary(bssid="aa:bb:cc:00:00:02", ssid="Synthetic A",
+                           security="Open", signal_dbm=-20.0, _deauth_count=30)],
+            "node-01",
+        )
+        assert result.dimensions["evil_twin"] == 1.0
+        assert result.score >= 0.7
+        assert result.priority == "critical"
+
+    @pytest.mark.parametrize("hint", [0, -5, True, "80", None])
+    def test_summary_count_hints_are_ignored_unless_positive_ints(self, hint):
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [result] = scorer.score_batch(
+            [self._summary(_frame_count=hint, _client_count=hint)], "node-01"
+        )
+        assert result.frame_count == 1
+        assert result.client_count == 0
+
+    def test_summary_counts_are_capped(self):
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [result] = scorer.score_batch(
+            [self._summary(_frame_count=10**30, _client_count=10**30)], "node-01"
+        )
+        assert result.frame_count == 1_000_000
+        assert result.client_count == 1_000_000
+
+    def test_count_hints_on_a_raw_record_are_ignored(self):
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [result] = scorer.score_batch(
+            [self._summary(frame_type="beacon", _frame_count=500, _client_count=9)],
+            "node-01",
+        )
+        assert result.frame_count == 1
+        assert result.client_count == 0
+
     def test_noise_excludes_zeros(self):
         """noise_dbm_max should ignore zero values."""
         mgr = WifiBaselineManager()
