@@ -1557,15 +1557,18 @@ def test_a_fresh_install_signs_in_with_the_password_typed(tmp_path, tls_pair):
 # ── recheck fix C: a source install names its commits ───────────────────
 
 
-def test_points_listing_and_history_name_the_commits(w):
+@needs_curl
+def test_points_listing_and_history_name_the_commits(w, tls_pair):
     """Files-only points, full points, the listing, --status and the
     host record name a source install's commits by their 12 characters:
-    no "<ts>-unknown-files", no "-> main", no rerun "unknown" -> "main"."""
+    no "<ts>-unknown-files", no "-> main", no rerun "unknown" -> "main".
+    (A re-run is recorded once its closing check passed.)"""
     w.upgrade_to(A)
     with open(w.d / ".env", "a") as f:
         f.write("# a change before a re-run\n")
-    r = w.run()
-    assert "Guarded upgrade" not in r.stdout, r.stdout + r.stderr
+    w.host.update(config_bridge_env=True)
+    r, out, _ = run_behind(w.host, tls_pair, w.run)
+    assert r.returncode == 0 and "Guarded upgrade" not in out, out
     names = sorted(p.name for p in (w.sd / "snapshots").iterdir())
     assert [n.split("-", 1)[1] for n in names] == [
         "cccccccccccc-files", "cccccccccccc-full", "aaaaaaaaaaaa-files"], names
@@ -1609,20 +1612,54 @@ def test_points_listing_and_history_name_the_commits(w):
         assert re.fullmatch(r"[0-9a-f]{12}", m["to_version"]), (n, m["to_version"])
 
 
-def test_rerun_files_points_are_bounded_by_retention(w):
+@needs_curl
+def test_rerun_files_points_are_bounded_by_retention(w, tls_pair):
     """Each re-run whose files changed takes a files-only point; retention
-    keeps the 10 newest (the full point is not one of them)."""
+    (with the record, once the closing check passed) keeps the 10 newest
+    (the full point is not one of them)."""
     if w.store == "containerd":
         pytest.skip("the image store plays no part in files-only points")
     w.upgrade_to(A)
+    w.host.update(config_bridge_env=True)
     for i in range(11):
         with open(w.d / ".env", "a") as f:
             f.write("# re-run %d\n" % i)
-        r = w.run()
-        assert "Guarded upgrade" not in r.stdout, r.stdout + r.stderr
+        r, out, _ = run_behind(w.host, tls_pair, w.run)
+        assert r.returncode == 0 and "Guarded upgrade" not in out, out
     files = sorted(p.name for p in (w.sd / "snapshots").iterdir() if p.name.endswith("-files"))
     # The 10 newest, and the one the last journal (the upgrade's) names.
     assert len(files) == 11, files
     assert files[0] == w.journal()["snapshot"] and files[0].endswith("-cccccccccccc-files")
     assert all(n.endswith("-aaaaaaaaaaaa-files") for n in files[1:]), files
     assert len(w.full_points()) == 1
+
+
+@needs_curl
+def test_a_rerun_that_fails_its_checks_records_nothing(w, tls_pair):
+    """A re-run is recorded (a host-record history entry with result ok,
+    the volume record, files-only retention) only once its closing check
+    passed: it was recorded right after docker compose up, so a re-run
+    whose startup verification failed still said ok. A scanner start that
+    fails after a passing check keeps the record (the stack is up and
+    verified)."""
+    if w.store == "containerd":
+        pytest.skip("the image store plays no part in the record")
+    w.upgrade_to(A)
+    w.host.update(config_bridge_env=True)
+    history = w.record()["history"]
+    with open(w.d / ".env", "a") as f:
+        f.write("# a change before a re-run\n")
+    r, out, _ = run_behind(w.host, tls_pair, w.run, unknown_session=503)
+    assert r.returncode == 1 and "startup verification failed" in out, out
+    assert w.record()["history"] == history
+    r, out, _ = run_behind(w.host, tls_pair, w.run)
+    assert r.returncode == 0, out
+    last = w.record()["history"][-1]
+    assert (last["op"], last["from"], last["to"], last["result"]) == (
+        "rerun", A[:12], A[:12], "ok"), last
+    # The scanners fail to start after a passing check: recorded anyway.
+    n = len(w.record()["history"])
+    calls = scanner_stub(w.d, w.tmp, fail=True)
+    r, out, _ = run_behind(w.host, tls_pair, w.run)
+    assert r.returncode != 0 and scanner_starts(calls) == ["start"], out
+    assert len(w.record()["history"]) == n + 1

@@ -28095,7 +28095,6 @@ docker compose ${SCANNER_COMPOSE_ARGS[@]+"${SCANNER_COMPOSE_ARGS[@]}"} build ${Q
 trap - ERR
 # 8.2 step 3: a changed commit or image is a guarded upgrade (detached,
 # journaled, with a full restore point); a re-run goes on below.
-QS_GUARDED_DONE=0
 if [ -n "${LC_QS_HEAD:-}" ]; then
     lc_qs_upgrade_main
 fi
@@ -28201,11 +28200,6 @@ if [ "${SCANNER_MANAGED:-0}" -eq 1 ]; then
 else
     docker compose "${up_args[@]}" || true
 fi
-# A re-run with data in a git checkout records its commit (8.2).
-if [ -n "${LC_QS_HEAD:-}" ] && [ "${QS_GUARDED_DONE:-0}" = 0 ]; then
-    lc_record_success rerun || true
-fi
-
 # ── Wait for health ──────────────────────────────────────────────────
 # Generous deadline — first-boot SQLite contention on Pi-class arm64
 # pushes gateway-healthy past 2 minutes routinely. 240s gives margin.
@@ -28586,6 +28580,13 @@ if [ "$smoke_ok" -ne 1 ]; then
     echo "    docker compose logs --tail=60 gateway bridge" >&2
     echo "After correcting the problem, retry: scripts/quickstart.sh" >&2
     exit 1
+fi
+# A re-run with data in a git checkout records its commit (8.2), and
+# prunes its files-only points, only once its checks passed: a re-run
+# whose startup failed records nothing. A scanner start that fails after
+# this keeps the record: the stack it records is up and verified.
+if [ -n "${LC_QS_HEAD:-}" ]; then
+    lc_record_success rerun || true
 fi
 
 # Only now start the chosen workers. A successful dashboard smoke alone is
