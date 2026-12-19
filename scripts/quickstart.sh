@@ -6059,7 +6059,9 @@ def cmd_status(argv):
                 markers[v] = {"unparsed": True}
     lifecycle = (facts or {}).get("lifecycle") or {}
     replaced = [lifecycle_entry(r) for r in lifecycle.get("replaced") or []]
-    replaced_more = lifecycle_more(lifecycle)
+    # The entries past the facts' cap, counted per volume and kind
+    # (staging too); rp-list's "replaced_more" is the replaced total only.
+    lifecycle_counts = lifecycle_more(lifecycle)
     rpl = read_json_file(a["rp_list"]) if a.get("rp_list") else None
     rpl = rpl if isinstance(rpl, dict) else {}
     points = rpl.get("restore_points") or []
@@ -6148,7 +6150,7 @@ def cmd_status(argv):
                "schema": schema, "health": health, "journal": jinfo, "next": nxt,
                "held": held, "markers": markers, "last_auto_rollback": last_auto_rollback(j),
                "restore_points": points, "incomplete_restore_points": incomplete,
-               "replaced": replaced, "replaced_more": replaced_more, "finish_pending": fp,
+               "replaced": replaced, "lifecycle_more": lifecycle_counts, "finish_pending": fp,
                "rollback_cmd": rollback_cmd,
                "tls": tls, "missing_roots": rpl.get("missing_roots") or [],
                "others": [{"project": p.name, "kind": p.kind, "state": p.state,
@@ -6246,7 +6248,7 @@ def cmd_status(argv):
                                                     "" if r.get("phase") == "done" else
                                                     ", phase %s" % esc(r.get("phase")))
                                    for r in rs)))
-    for vol, m in sorted(replaced_more.items()):
+    for vol, m in sorted(lifecycle_counts.items()):
         n = m["replaced_done"] + m["replaced_none"] + m["replaced_other"]
         if n:
             say("  kept      and %d more .sigrift-replaced-* in %s; remove with --rollback "

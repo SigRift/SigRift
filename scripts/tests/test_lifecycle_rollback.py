@@ -991,7 +991,8 @@ def test_finish_removes_orphan_staging_and_the_copies_past_the_listing_cap(upgra
         p_.mkdir()
         (p_ / ".sigrift-phase").write_text(done)
     s = json.loads(w.run("--status", "--json").stdout)
-    assert len(s["replaced"]) == 32 and s["replaced_more"] == {"bridge_data": {
+    assert "replaced_more" not in s  # rp-list's key, with another shape
+    assert len(s["replaced"]) == 32 and s["lifecycle_more"] == {"bridge_data": {
         "staging": 0, "replaced_done": 8, "replaced_none": 0, "replaced_other": 0}}, s
     r = w.run("--status")
     assert r.stdout.count("  kept      .sigrift-replaced-") == 32, r.stdout
