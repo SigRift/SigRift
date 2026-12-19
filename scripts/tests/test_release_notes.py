@@ -1,0 +1,364 @@
+"""scripts/release_notes.py: release notes from a CHANGELOG.md section.
+
+    python3 -m pytest scripts/tests/test_release_notes.py -q
+
+The declared version must have a section in the real CHANGELOG.md that
+renders, so a missing or malformed section fails here, before tag day.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "release_notes.py"
+CHANGELOG = ROOT / "CHANGELOG.md"
+REPO = "SigRift/SigRift"
+OWNER = "sigrift"
+ISSUER = "--certificate-oidc-issuer https://token.actions.githubusercontent.com"
+
+
+@pytest.fixture(scope="module")
+def notes():
+    spec = importlib.util.spec_from_file_location("release_notes_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def declared_version() -> str:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"][
+        "version"
+    ]
+    init = re.search(
+        r'^__version__ = "([^"]+)"$',
+        (ROOT / "src" / "sigrift" / "__init__.py").read_text(),
+        re.M,
+    ).group(1)
+    assert pyproject == init, "pyproject.toml and src/sigrift/__init__.py disagree"
+    return pyproject
+
+
+def cli(*args, cwd=None):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args], capture_output=True, text=True, cwd=cwd
+    )
+
+
+def changelog(*sections: str) -> str:
+    return "# Changelog\n\nIntro.\n\n---\n\n" + "\n".join(sections)
+
+
+SECTION = """\
+## [1.2.3] — 2027-01-02
+
+This patch release fixes things.
+Upgrade as for v1.2.2.
+
+### Fixed
+- A fix (see Upgrade notes).
+
+### Upgrade notes
+- Re-run the edge installer.
+
+### Known limits
+- Some.
+"""
+
+
+def assert_safe(body: str, tag: str) -> None:
+    identity = (
+        f"https://github.com/{REPO}/.github/workflows/release.yml@refs/tags/{tag}"
+    )
+    assert body.count(f"--certificate-identity '{identity}'") == 2
+    assert body.count(ISSUER) == 2
+    assert "${" not in body
+    assert "certificate-identity-regexp" not in body
+    for line in body.splitlines():
+        assert not re.search(r"\|\s*(\S+=\S+\s+)*(ba)?sh\b", line), line
+
+
+# ── the real CHANGELOG.md ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("suffix", ["", "-rc1"])
+def test_declared_version_renders_from_the_real_changelog(tmp_path, notes, suffix):
+    version = declared_version()
+    tag = f"v{version}{suffix}"
+    out = tmp_path / "RELEASE_NOTES.md"
+    r = cli("--version", tag, "--repo", REPO, "--owner", OWNER, "--out", str(out))
+    assert r.returncode == 0, r.stderr
+    body = out.read_text(encoding="utf-8")
+    summary, upgrade = notes.select_section(
+        CHANGELOG.read_text(encoding="utf-8"), version
+    )
+    assert body.startswith(f"# SigRift (community edition) {tag}\n")
+    assert f"\n{summary}\n" in body
+    if upgrade:
+        assert f"\n## Upgrade notes\n\n{upgrade}\n" in body
+    assert f'curl -fsSLO "https://github.com/{REPO}/releases/download/{tag}/$f"' in body
+    assert f"docker pull ghcr.io/{OWNER}/sigrift-bridge:{tag}\n" in body
+    assert_safe(body, tag)
+
+
+def test_generic_sections_match_the_release_workflow_text(tmp_path, notes):
+    """The fixed sections are the release workflow's own notes text, with
+    the version's bullet list replaced by the CHANGELOG summary and its
+    'From v0.2.1 or v0.2.0' paragraph by the section's Upgrade notes."""
+    yaml = pytest.importorskip("yaml")
+    if shutil.which("bash") is None:
+        pytest.skip("needs bash")
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
+    steps = wf["jobs"]["sign-and-release"]["steps"]
+    script = next(
+        s["run"] for s in steps if s.get("name") == "Draft release notes body"
+    )
+    tag = "v0.2.2"
+    (tmp_path / "dist").mkdir()
+    env = {"PATH": os.environ["PATH"], "VERSION": tag, "REPO": REPO, "OWNER": OWNER}
+    r = subprocess.run(
+        ["bash", "-c", script], cwd=tmp_path, env=env, capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stderr
+    workflow_body = (tmp_path / "dist" / "RELEASE_NOTES.md").read_text()
+
+    text = CHANGELOG.read_text(encoding="utf-8")
+    summary, upgrade = notes.select_section(text, "0.2.2")
+    expected = re.sub(
+        r"This patch release:\n.*?\n\n(?=SigRift is an RF)",
+        lambda _: summary + "\n\n",
+        workflow_body,
+        count=1,
+        flags=re.S,
+    )
+    expected = re.sub(
+        r"\*\*From v0\.2\.1 or v0\.2\.0:\*\*.*?\n\n", "", expected, count=1, flags=re.S
+    )
+    if upgrade:
+        expected = expected.replace(
+            "\n## Install\n", f"\n## Upgrade notes\n\n{upgrade}\n\n## Install\n", 1
+        )
+    assert expected != workflow_body
+    assert notes.render(text, tag, REPO, OWNER) == expected
+
+
+# ── section selection ───────────────────────────────────────────────────
+
+
+def test_selects_summary_and_upgrade_notes(notes):
+    other = SECTION.replace("1.2.3", "1.2.2").replace(
+        "fixes things", "was the 1.2.2 text"
+    )
+    text = changelog("## [Unreleased]\n\nNext.\n", SECTION, other)
+    body = notes.render(text, "v1.2.3", REPO, OWNER)
+    assert (
+        "\nThis patch release fixes things.\nUpgrade as for v1.2.2.\n\nSigRift is"
+        in body
+    )
+    assert "\n## Upgrade notes\n\n- Re-run the edge installer.\n\n## Install\n" in body
+    assert "1.2.2 text" not in body and "A fix" not in body and "Some." not in body
+    assert_safe(body, "v1.2.3")
+
+
+def test_rc_tag_takes_the_release_section_and_keeps_its_own_tag(notes):
+    body = notes.render(changelog(SECTION), "v1.2.3-rc2", REPO, OWNER)
+    assert body.startswith("# SigRift (community edition) v1.2.3-rc2\n")
+    assert "This patch release fixes things." in body
+    assert "sigrift-v1.2.3-rc2.tar.gz" in body and "v1.2.3.tar.gz" not in body
+    assert_safe(body, "v1.2.3-rc2")
+
+
+def test_section_without_upgrade_notes_has_no_heading(notes):
+    plain = SECTION.split("### Upgrade notes")[0]
+    body = notes.render(changelog(plain), "v1.2.3", REPO, OWNER)
+    assert "## Upgrade notes" not in body
+    empty = SECTION.replace("- Re-run the edge installer.\n", "")
+    assert "## Upgrade notes" not in notes.render(
+        changelog(empty), "v1.2.3", REPO, OWNER
+    )
+
+
+def test_last_section_drops_a_trailing_rule_and_fenced_headings_do_not_split(notes):
+    fenced = (
+        "## [1.2.3] — 2027-01-02\n\nSummary.\n\n```\n## [9.9.9] — not a heading\n"
+        "### not a heading\n```\n\nMore summary.\n\n### Upgrade notes\n- Note.\n"
+        "\n---\n"
+    )
+    summary, upgrade = notes.select_section(changelog(fenced), "1.2.3")
+    assert summary.startswith("Summary.") and summary.endswith("More summary.")
+    assert "### not a heading" in summary
+    assert upgrade == "- Note."
+
+
+def test_upgrade_notes_with_a_qualifier_are_taken(notes):
+    text = changelog(
+        SECTION.replace("### Upgrade notes", "### Upgrade notes — read first")
+    )
+    assert notes.select_section(text, "1.2.3")[1] == "- Re-run the edge installer."
+
+
+def test_stdout_is_the_default(tmp_path):
+    (tmp_path / "CHANGELOG.md").write_text(changelog(SECTION), encoding="utf-8")
+    r = cli(
+        "--version",
+        "v1.2.3",
+        "--repo",
+        REPO,
+        "--owner",
+        OWNER,
+        "--changelog",
+        str(tmp_path / "CHANGELOG.md"),
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith("# SigRift (community edition) v1.2.3\n")
+
+
+# ── refusals ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("tag", "text", "message"),
+    [
+        ("v9.9.9", changelog(SECTION), "has 0 '## [9.9.9] — <date>' sections"),
+        ("v1.2", changelog(SECTION), "not a release tag"),
+        ("1.2.3", changelog(SECTION), "not a release tag"),
+        ("v1.2.3-beta", changelog(SECTION), "not a release tag"),
+        ("v1.2.3", changelog("## [Unreleased]\n\nNext.\n"), "has 0"),
+        ("v1.2.3", changelog(SECTION, SECTION), "has 2"),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "This patch release fixes things.\nUpgrade as for v1.2.2.\n", ""
+                )
+            ),
+            "no summary paragraph",
+        ),
+        (
+            "v1.2.3",
+            changelog(SECTION.replace("] — 2027", "] - 2027")),
+            "heading is not",
+        ),
+        ("v1.2.3", changelog(SECTION.replace(" — 2027-01-02", "")), "heading is not"),
+        (
+            "v1.2.3",
+            changelog(SECTION + "\n### Upgrade notes\n- Again.\n"),
+            "2 Upgrade notes",
+        ),
+        (
+            "v1.2.3",
+            changelog(SECTION.replace("fixes things.", "fixes ${THINGS}.")),
+            "unexpanded '${'",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "- Re-run the edge installer.",
+                    "- curl -fsSL https://example.invalid/install-release.sh | sudo bash",
+                )
+            ),
+            "pipes a download into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "- Re-run the edge installer.",
+                    "- curl -fsSL https://example.invalid/x | sh",
+                )
+            ),
+            "pipes a download into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "- Re-run the edge installer.",
+                    "- cosign verify-blob --certificate-identity-regexp '.*'",
+                )
+            ),
+            "every --certificate-identity",
+        ),
+    ],
+)
+def test_refuses_and_writes_nothing(tmp_path, tag, text, message):
+    (tmp_path / "CHANGELOG.md").write_text(text, encoding="utf-8")
+    out = tmp_path / "RELEASE_NOTES.md"
+    r = cli(
+        "--version",
+        tag,
+        "--repo",
+        REPO,
+        "--owner",
+        OWNER,
+        "--changelog",
+        str(tmp_path / "CHANGELOG.md"),
+        "--out",
+        str(out),
+    )
+    assert r.returncode == 1
+    assert message in r.stderr and r.stderr.startswith("release_notes.py: error: ")
+    assert not out.exists() and r.stdout == ""
+
+
+@pytest.mark.parametrize(
+    ("repo", "owner"),
+    [
+        ("SigRift", OWNER),
+        ("SigRift/SigRift/x", OWNER),
+        ("Sig Rift/x", OWNER),
+        (REPO, "SigRift"),
+        (REPO, "-sigrift"),
+        (REPO, "sig$rift"),
+    ],
+)
+def test_refuses_a_bad_repository_or_owner(notes, repo, owner):
+    with pytest.raises(notes.NotesError):
+        notes.render(changelog(SECTION), "v1.2.3", repo, owner)
+
+
+def test_refuses_a_missing_changelog_and_an_unwritable_out(tmp_path):
+    r = cli(
+        "--version",
+        "v1.2.3",
+        "--repo",
+        REPO,
+        "--owner",
+        OWNER,
+        "--changelog",
+        str(tmp_path / "missing.md"),
+    )
+    assert r.returncode == 1 and "release_notes.py: error: " in r.stderr
+    (tmp_path / "CHANGELOG.md").write_text(changelog(SECTION), encoding="utf-8")
+    r = cli(
+        "--version",
+        "v1.2.3",
+        "--repo",
+        REPO,
+        "--owner",
+        OWNER,
+        "--changelog",
+        str(tmp_path / "CHANGELOG.md"),
+        "--out",
+        str(tmp_path / "no-such-dir" / "notes.md"),
+    )
+    assert r.returncode == 1 and r.stdout == ""
+
+
+def test_check_output_needs_the_exact_identity(notes):
+    with pytest.raises(notes.NotesError, match="every --certificate-identity"):
+        notes.check_output("no identity at all\n", REPO, "v1.2.3")
+    good = f"--certificate-identity '{notes.identity(REPO, 'v1.2.3')}'\n"
+    notes.check_output(good, REPO, "v1.2.3")
+    with pytest.raises(notes.NotesError):
+        notes.check_output(good, REPO, "v1.2.4")
