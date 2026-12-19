@@ -22,6 +22,25 @@ from sigrift.bridge.cache import MISSING, TTLCache
 
 logger = logging.getLogger(__name__)
 
+#: SQL condition on a raw ``wifi_metadata`` row, ``{r}`` being the table or
+#: its alias: false when the hourly total of its key (hour, network, channel,
+#: band, node, tenant) is stored. A read that adds raw rows and hourly totals
+#: skips such rows, so an hour that is in both tables (between its roll-up
+#: and its purge, after a failed purge, or after the aggregate_wifi task)
+#: counts once. Rows newer than the newest stored hour need no lookup.
+WIFI_RAW_NOT_ROLLED_UP = """CASE WHEN {r}.timestamp >= (
+                SELECT COALESCE(strftime('%Y-%m-%dT%H:00:00', MAX(hour), '+1 hour'), '')
+                FROM wifi_metadata_hourly)
+            THEN 1 ELSE NOT EXISTS (
+                SELECT 1 FROM wifi_metadata_hourly AS rolled
+                WHERE rolled.hour = strftime('%Y-%m-%dT%H:00:00', {r}.timestamp)
+                  AND rolled.bssid = {r}.bssid
+                  AND rolled.channel = COALESCE({r}.channel, 0)
+                  AND rolled.band = COALESCE({r}.band, '2.4GHz')
+                  AND rolled.node_id = {r}.node_id
+                  AND rolled.tenant_id = {r}.tenant_id)
+            END"""
+
 
 class WiFiMetadataStore:
     """WiFi metadata storage and queries backed by a :class:`SharedContext`.
@@ -205,7 +224,7 @@ class WiFiMetadataStore:
                 GROUP_CONCAT(DISTINCT node_id) as node_ids,
                 MAX(vendor) as vendor
             FROM wifi_metadata
-            WHERE {where}
+            WHERE {where} AND {WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")}
             GROUP BY bssid
         """
 
@@ -231,9 +250,9 @@ class WiFiMetadataStore:
             GROUP BY bssid
         """
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, params).fetchall()
 
         # -- Merge by bssid --
         merged: dict[str, dict[str, Any]] = {}
@@ -303,49 +322,50 @@ class WiFiMetadataStore:
             Network info dict, or None if not found in either source.
         """
         tf_clause, tf_params = self._ctx.tenant_filter()
-        conn = self._ctx.get_conn()
+        skip = WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")
 
-        raw_row = conn.execute(
-            f"""
-            SELECT
-                bssid,
-                MAX(ssid) as ssid,
-                MAX(channel) as channel,
-                MAX(channel_width) as channel_width,
-                MAX(band) as band,
-                MAX(security) as security,
-                AVG(signal_dbm) as avg_signal_dbm,
-                COUNT(DISTINCT CASE WHEN client_mac != '' THEN client_mac END) as client_count,
-                COUNT(*) as frame_count,
-                MAX(timestamp) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
-            FROM wifi_metadata
-            WHERE {tf_clause} AND bssid = ?
-            GROUP BY bssid
-            """,
-            tf_params + [bssid],
-        ).fetchone()
+        with self._ctx.read_snapshot() as conn:
+            raw_row = conn.execute(
+                f"""
+                SELECT
+                    bssid,
+                    MAX(ssid) as ssid,
+                    MAX(channel) as channel,
+                    MAX(channel_width) as channel_width,
+                    MAX(band) as band,
+                    MAX(security) as security,
+                    AVG(signal_dbm) as avg_signal_dbm,
+                    COUNT(DISTINCT CASE WHEN client_mac != '' THEN client_mac END) as client_count,
+                    COUNT(*) as frame_count,
+                    MAX(timestamp) as last_seen,
+                    GROUP_CONCAT(DISTINCT node_id) as node_ids
+                FROM wifi_metadata
+                WHERE {tf_clause} AND bssid = ? AND {skip}
+                GROUP BY bssid
+                """,
+                tf_params + [bssid],
+            ).fetchone()
 
-        hourly_row = conn.execute(
-            f"""
-            SELECT
-                bssid,
-                MAX(ssid) as ssid,
-                MAX(channel) as channel,
-                MAX(channel_width) as channel_width,
-                MAX(band) as band,
-                MAX(security) as security,
-                SUM(frame_count * avg_signal_dbm) / SUM(frame_count) as avg_signal_dbm,
-                SUM(client_count) as client_count,
-                SUM(frame_count) as frame_count,
-                MAX(hour) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
-            FROM wifi_metadata_hourly
-            WHERE {tf_clause} AND bssid = ?
-            GROUP BY bssid
-            """,
-            tf_params + [bssid],
-        ).fetchone()
+            hourly_row = conn.execute(
+                f"""
+                SELECT
+                    bssid,
+                    MAX(ssid) as ssid,
+                    MAX(channel) as channel,
+                    MAX(channel_width) as channel_width,
+                    MAX(band) as band,
+                    MAX(security) as security,
+                    SUM(frame_count * avg_signal_dbm) / SUM(frame_count) as avg_signal_dbm,
+                    SUM(client_count) as client_count,
+                    SUM(frame_count) as frame_count,
+                    MAX(hour) as last_seen,
+                    GROUP_CONCAT(DISTINCT node_id) as node_ids
+                FROM wifi_metadata_hourly
+                WHERE {tf_clause} AND bssid = ?
+                GROUP BY bssid
+                """,
+                tf_params + [bssid],
+            ).fetchone()
 
         if raw_row is None and hourly_row is None:
             return None
@@ -438,7 +458,7 @@ class WiFiMetadataStore:
                 WHERE {tf_clause} AND ssid != '' AND ssid IS NOT NULL
                 GROUP BY bssid
             ) n ON c.bssid = n.bssid
-            WHERE {where}
+            WHERE {where} AND {WIFI_RAW_NOT_ROLLED_UP.format(r="c")}
             GROUP BY c.client_mac, c.bssid
         """
 
@@ -465,10 +485,10 @@ class WiFiMetadataStore:
             GROUP BY j.value, h.bssid
         """
 
-        conn = self._ctx.get_conn()
-        # raw_sql has tf_params for subquery + params for main WHERE
-        raw_rows = conn.execute(raw_sql, list(tf_params) + params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            # raw_sql has tf_params for subquery + params for main WHERE
+            raw_rows = conn.execute(raw_sql, list(tf_params) + params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
 
         # -- Merge by (client_mac, bssid) --
         merged: dict[tuple[str, str], dict[str, Any]] = {}
@@ -564,7 +584,7 @@ class WiFiMetadataStore:
                 AVG(signal_dbm) as avg_signal_dbm,
                 COUNT(DISTINCT bssid) as network_count
             FROM wifi_metadata
-            WHERE {where}
+            WHERE {where} AND {WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")}
             GROUP BY channel
         """
 
@@ -580,9 +600,9 @@ class WiFiMetadataStore:
             GROUP BY channel
         """
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, params).fetchall()
 
         # Merge by channel
         merged: dict[int, dict[str, Any]] = {}
@@ -654,7 +674,11 @@ class WiFiMetadataStore:
         tf_clause, tf_params = self._ctx.tenant_filter()
 
         # -- Raw query --
-        raw_clauses = [tf_clause, "timestamp >= ?"]
+        raw_clauses = [
+            tf_clause,
+            "timestamp >= ?",
+            WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata"),
+        ]
         raw_params: list[Any] = list(tf_params) + [cutoff]
         if bssid is not None:
             raw_clauses.append("bssid = ?")
@@ -691,9 +715,9 @@ class WiFiMetadataStore:
             GROUP BY hour
         """
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, raw_params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, raw_params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
 
         # Merge by hour -- raw takes precedence for overlapping hours
         merged: dict[str, dict[str, Any]] = {}

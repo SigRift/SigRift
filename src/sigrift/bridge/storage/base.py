@@ -2000,10 +2000,11 @@ def whole_hours_before(hours: int, now: datetime | None = None) -> str:
     of the hour is still there. So ``DetectionStore.roll_up_wifi`` and its
     Bluetooth and Zigbee counterparts roll an hour up once it is over, and
     then delete its raw rows as a whole, up to this one cut-off. After a
-    pass a raw row is in one of the two tables, not in both, and the reads
-    that add raw rows and hourly totals count it once. Only a read between
-    the two steps of one hour, which are separate transactions, counts that
-    hour twice.
+    pass a raw row is in one of the two tables, not in both. The two steps
+    of one hour are separate transactions, and the purge can fail, so the
+    reads that add raw rows and hourly totals also skip the raw rows of a
+    key whose hourly total is stored, and run their SELECTs in one
+    snapshot (``SharedContext.read_snapshot``): they count each row once.
 
     Parameters
     ----------
@@ -3000,6 +3001,27 @@ class SharedContext:
         :meth:`write_transaction`.
         """
         return sqlite_transaction(self.get_conn(), immediate=immediate)
+
+    @contextlib.contextmanager
+    def read_snapshot(self) -> Iterator[sqlite3.Connection]:
+        """Run the enclosed SELECTs on one snapshot of the database.
+
+        A read that adds raw rows and hourly totals runs two SELECTs, and
+        the periodic roll-up can commit an hour's total between them: the
+        second would then count rows the first has counted. Inside this
+        block every SELECT sees the database as it was at the first one.
+        The block ends with a rollback, so it must not write. Inside a
+        transaction of this thread it adds nothing.
+        """
+        conn = self.get_conn()
+        if self.transaction_active:
+            yield conn
+            return
+        conn.execute("BEGIN")
+        try:
+            yield conn
+        finally:
+            _rollback_quietly(conn)
 
     @contextlib.contextmanager
     def write_transaction(

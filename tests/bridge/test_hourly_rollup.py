@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import sqlite3
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -476,6 +477,272 @@ def test_a_wifi_row_without_channel_or_band_is_rolled_up_once(detection_store):
         "SELECT channel, band, frame_count FROM wifi_metadata_hourly"
     )
     assert [tuple(r) for r in rows] == [(0, "2.4GHz", 10)]
+
+
+# ---------------------------------------------------------------------------
+# The reads count an hour once while it is in both tables
+# ---------------------------------------------------------------------------
+
+HOUR0 = "2026-12-01T00:00:00"
+
+
+def _since_t0() -> int:
+    """A look-back in hours that reaches T0 from the real clock."""
+    return int((datetime.now(timezone.utc) - T0).total_seconds() // 3600) + 2
+
+
+def _insert_wifi_frames(store: DetectionStore, rows: list[tuple[str, datetime, str]]):
+    # (network, time, node), all frames from client c1.
+    store.insert_wifi_metadata(
+        [
+            {
+                "detection_id": f"d{next(_ids)}",
+                "bssid": device,
+                "ssid": "Net",
+                "channel": 6,
+                "band": "2.4GHz",
+                "signal_dbm": -40.0,
+                "client_mac": "c1",
+                "timestamp": at.isoformat(),
+                "node_id": node,
+            }
+            for device, at, node in rows
+        ]
+    )
+
+
+def _wifi_reads(store: DetectionStore) -> dict:
+    store._ctx.cache.invalidate()
+    detail = store.get_wifi_network_detail("a")
+    return {
+        "networks": {n["bssid"]: n["frame_count"] for n in store.get_wifi_networks()},
+        "detail": detail and detail["frame_count"],
+        "channels": sum(c["frame_count"] for c in store.get_wifi_channel_utilization()),
+        "clients": {
+            c["client_mac"]: c["frame_count"] for c in store.get_wifi_clients()
+        },
+        "timeline": {
+            h["hour"]: h["frame_count"]
+            for h in store.get_wifi_timeline("a", hours=_since_t0())
+        },
+    }
+
+
+def _bt_reads(store: DetectionStore) -> dict:
+    store._ctx.cache.invalidate()
+    detail = store.get_bt_device_detail("a")
+    return {
+        "devices": {
+            d["device_addr"]: d["observation_count"] for d in store.get_bt_devices()
+        },
+        "detail": detail and detail["observation_count"],
+        "timeline": {
+            h["hour"]: h["observation_count"]
+            for h in store.get_bt_timeline("a", hours=_since_t0())
+        },
+    }
+
+
+def _expected(radio: str, count: int) -> dict:
+    if radio == "wifi":
+        return {
+            "networks": {"a": count},
+            "detail": count,
+            "channels": count,
+            "clients": {"c1": count},
+            "timeline": {HOUR0: count},
+        }
+    return {"devices": {"a": count}, "detail": count, "timeline": {HOUR0: count}}
+
+
+def _one_hour(store: DetectionStore, radio: str, minutes: range, node: str = "n1"):
+    times = [T0 + timedelta(minutes=m) for m in minutes]
+    if radio == "wifi":
+        _insert_wifi_frames(store, [("a", at, node) for at in times])
+    else:
+        store.insert_bt_devices(
+            [
+                {
+                    "device_addr": "a",
+                    "device_type": "ble",
+                    "rssi_dbm": -40.0,
+                    "timestamp": at.isoformat(),
+                    "node_id": node,
+                }
+                for at in times
+            ]
+        )
+
+
+def _reads(store: DetectionStore, radio: str) -> dict:
+    return _wifi_reads(store) if radio == "wifi" else _bt_reads(store)
+
+
+each_merged_radio = pytest.mark.parametrize("radio", ["wifi", "bt"])
+
+
+@each_merged_radio
+def test_the_reads_count_an_hour_once_between_its_roll_up_and_its_purge(
+    detection_store, radio
+):
+    _one_hour(detection_store, radio, range(30))
+    assert _reads(detection_store, radio) == _expected(radio, 30)
+    # The first step of a roll-up: the hour's total, its raw rows still there.
+    getattr(detection_store, f"aggregate_{radio}_hourly")(
+        before=f"{HOUR0[:11]}01:00:00"
+    )
+    assert _reads(detection_store, radio) == _expected(radio, 30)
+
+
+@each_merged_radio
+def test_the_reads_count_an_hour_once_after_a_failed_purge(
+    detection_store, radio, clock, monkeypatch
+):
+    _one_hour(detection_store, radio, range(30))
+    sub_store = (
+        detection_store._wifi_meta if radio == "wifi" else detection_store._bt_meta
+    )
+    purge = "cleanup_wifi_metadata" if radio == "wifi" else "cleanup_bt_devices"
+
+    def fail(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sub_store, purge, fail)
+    clock["now"] = T0 + timedelta(hours=6)
+    with pytest.raises(sqlite3.OperationalError):
+        getattr(detection_store, f"roll_up_{radio}")(1 if radio == "wifi" else 4)
+    assert _reads(detection_store, radio) == _expected(radio, 30)
+
+
+@each_merged_radio
+def test_a_read_sees_raw_rows_and_totals_at_one_moment(detection_store, radio):
+    # The roll-up commits the hour's total from another connection between
+    # the read's raw SELECT and its hourly SELECT.
+    _one_hour(detection_store, radio, range(30))
+    if radio == "wifi":
+        total = (
+            "INSERT INTO wifi_metadata_hourly (hour, bssid, ssid, channel, band,"
+            " node_id, avg_signal_dbm, frame_count, client_count, client_macs_json,"
+            " tenant_id) VALUES (?, 'a', 'Net', 6, '2.4GHz', 'n1', -40.0, 30, 1,"
+            " '[\"c1\"]', 'default')"
+        )
+        read = detection_store.get_wifi_networks
+    else:
+        total = (
+            "INSERT INTO bt_devices_hourly (hour, device_addr, device_type, node_id,"
+            " avg_rssi_dbm, observation_count, tenant_id) VALUES (?, 'a', 'ble', 'n1',"
+            " -40.0, 30, 'default')"
+        )
+        read = detection_store.get_bt_devices
+    conn = detection_store.get_connection()
+    selects: list[str] = []
+
+    def commit_the_total_at_the_second_select(statement: str) -> None:
+        if not statement.lstrip().upper().startswith("SELECT"):
+            return
+        selects.append(statement)
+        if len(selects) == 2:
+            other = sqlite3.connect(detection_store._ctx.db_path)
+            try:
+                other.execute(total, (HOUR0,))
+                other.commit()
+            finally:
+                other.close()
+
+    detection_store._ctx.cache.invalidate()
+    conn.set_trace_callback(commit_the_total_at_the_second_select)
+    try:
+        (entry,) = read()
+    finally:
+        conn.set_trace_callback(None)
+    assert len(selects) == 2, selects
+    assert "_hourly\n" in selects[1] and "_hourly AS rolled" not in selects[1]
+    assert entry["frame_count" if radio == "wifi" else "observation_count"] == 30
+    assert _reads(detection_store, radio) == _expected(radio, 30)
+
+
+@each_merged_radio
+def test_raw_rows_of_another_node_still_count_next_to_a_stored_total(
+    detection_store, radio
+):
+    _one_hour(detection_store, radio, range(30))
+    getattr(detection_store, f"aggregate_{radio}_hourly")(
+        before=f"{HOUR0[:11]}01:00:00"
+    )
+    _one_hour(detection_store, radio, range(30, 35), node="n2")
+    assert _reads(detection_store, radio) == _expected(radio, 35)
+
+
+@pytest.mark.parametrize("minute", [0, 1, 14, 28])
+def test_an_hour_that_v021_split_counts_its_rolled_up_part_until_v022_rolls_it_up(
+    detection_store, clock, minute
+):
+    # v0.2.1 rolled Wi-Fi rows up and purged them at the same cut-off, an
+    # hour ago to the minute, and Bluetooth rows at 2 h and 4 h. Its last
+    # pass left part of an hour stored and the rest raw: a Wi-Fi hour's
+    # remainder is not in the total, a Bluetooth hour's raw rows all are.
+    _one_hour(detection_store, "wifi", range(60))
+    _one_hour(detection_store, "bt", range(60))
+    split = (T0 + timedelta(minutes=20)).isoformat()
+    detection_store.aggregate_wifi_hourly(before=split)
+    detection_store.cleanup_wifi_metadata(before=split)
+    detection_store.aggregate_bt_hourly(before=split)
+
+    # Until v0.2.2 rolls the hour up, it counts its rolled-up part.
+    for now in (
+        T0 + timedelta(hours=1, minutes=30),
+        T0 + timedelta(hours=1, minutes=59, seconds=59),
+    ):
+        clock["now"] = now
+        detection_store.roll_up_wifi(1)
+        detection_store.roll_up_bt(4)
+        assert _wifi_reads(detection_store) == _expected("wifi", 20), now
+        assert _bt_reads(detection_store) == _expected("bt", 20), now
+
+    # Wi-Fi: the first pass of the next hour rolls it up, and the larger of
+    # the two parts stays.
+    clock["now"] = T0 + timedelta(hours=2, minutes=minute)
+    detection_store.roll_up_wifi(1)
+    detection_store.roll_up_bt(4)
+    assert _wifi_reads(detection_store) == _expected("wifi", 40)
+    assert _bt_reads(detection_store) == _expected("bt", 20)
+
+    # Bluetooth: rolled up once the hour has been over for 4 hours, from
+    # all of its rows.
+    clock["now"] = T0 + timedelta(hours=4, minutes=59)
+    detection_store.roll_up_bt(4)
+    assert _bt_reads(detection_store) == _expected("bt", 20)
+    clock["now"] = T0 + timedelta(hours=5, minutes=minute)
+    detection_store.roll_up_bt(4)
+    assert _bt_reads(detection_store) == _expected("bt", 60)
+    assert RADIOS[1].raw_rows(detection_store) == []
+
+
+def test_read_snapshot_holds_one_snapshot_and_nests_inside_a_transaction(
+    detection_store,
+):
+    ctx = detection_store._ctx
+    conn = ctx.get_conn()
+    with ctx.read_snapshot() as snap:
+        assert snap is conn and conn.in_transaction
+    assert not conn.in_transaction
+
+    insert = "INSERT INTO bt_devices (device_addr, timestamp) VALUES (?, ?)"
+    with ctx.write_transaction() as tx:
+        # Before the first write: the scope is open, SQLite's is not yet.
+        with ctx.read_snapshot() as snap:
+            assert snap is tx and not tx.in_transaction
+        tx.execute(insert, ("a", T0.isoformat()))
+        with ctx.read_snapshot() as snap:
+            assert snap is tx and tx.in_transaction
+        assert tx.in_transaction
+    assert not conn.in_transaction
+    (count,) = conn.execute("SELECT COUNT(*) FROM bt_devices").fetchone()
+    assert count == 1
+
+    with pytest.raises(RuntimeError), ctx.read_snapshot():
+        raise RuntimeError
+    assert not conn.in_transaction
 
 
 # ---------------------------------------------------------------------------

@@ -23,6 +23,23 @@ from sigrift.bridge.cache import MISSING, CacheTag, TTLCache
 
 logger = logging.getLogger(__name__)
 
+#: SQL condition on a raw ``bt_devices`` row, ``{r}`` being the table or its
+#: alias: false when the hourly total of its key (hour, device, node,
+#: tenant) is stored. A read that adds raw rows and hourly totals skips such
+#: rows, so an hour that is in both tables (between its roll-up and its
+#: purge, or after a failed purge) counts once. Rows newer than the newest
+#: stored hour need no lookup.
+BT_RAW_NOT_ROLLED_UP = """CASE WHEN {r}.timestamp >= (
+                SELECT COALESCE(strftime('%Y-%m-%dT%H:00:00', MAX(hour), '+1 hour'), '')
+                FROM bt_devices_hourly)
+            THEN 1 ELSE NOT EXISTS (
+                SELECT 1 FROM bt_devices_hourly AS rolled
+                WHERE rolled.hour = strftime('%Y-%m-%dT%H:00:00', {r}.timestamp)
+                  AND rolled.device_addr = {r}.device_addr
+                  AND rolled.node_id = {r}.node_id
+                  AND rolled.tenant_id = {r}.tenant_id)
+            END"""
+
 
 class BtMetadataStore:
     """Bluetooth device metadata storage backed by a :class:`SharedContext`.
@@ -195,7 +212,7 @@ class BtMetadataStore:
                 MAX(timestamp) as last_seen,
                 GROUP_CONCAT(DISTINCT node_id) as node_ids
             FROM bt_devices
-            WHERE {where}
+            WHERE {where} AND {BT_RAW_NOT_ROLLED_UP.format(r="bt_devices")}
             GROUP BY device_addr
         """
 
@@ -217,9 +234,9 @@ class BtMetadataStore:
             GROUP BY device_addr
         """
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, params).fetchall()
 
         # -- Merge by device_addr --
         merged: dict[str, dict[str, Any]] = {}
@@ -284,48 +301,49 @@ class BtMetadataStore:
             Device info dict, or None if not found in either source.
         """
         tf_clause, tf_params = self._ctx.tenant_filter()
-        conn = self._ctx.get_conn()
+        skip = BT_RAW_NOT_ROLLED_UP.format(r="bt_devices")
 
-        raw_row = conn.execute(
-            f"""
-            SELECT
-                device_addr,
-                MAX(device_name) as device_name,
-                MAX(device_type) as device_type,
-                MAX(device_class) as device_class,
-                MAX(device_class_name) as device_class_name,
-                MAX(manufacturer) as manufacturer,
-                MAX(vendor) as vendor,
-                AVG(rssi_dbm) as avg_rssi_dbm,
-                COUNT(*) as observation_count,
-                MAX(timestamp) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
-            FROM bt_devices
-            WHERE {tf_clause} AND device_addr = ?
-            GROUP BY device_addr
-            """,
-            tf_params + [device_addr],
-        ).fetchone()
+        with self._ctx.read_snapshot() as conn:
+            raw_row = conn.execute(
+                f"""
+                SELECT
+                    device_addr,
+                    MAX(device_name) as device_name,
+                    MAX(device_type) as device_type,
+                    MAX(device_class) as device_class,
+                    MAX(device_class_name) as device_class_name,
+                    MAX(manufacturer) as manufacturer,
+                    MAX(vendor) as vendor,
+                    AVG(rssi_dbm) as avg_rssi_dbm,
+                    COUNT(*) as observation_count,
+                    MAX(timestamp) as last_seen,
+                    GROUP_CONCAT(DISTINCT node_id) as node_ids
+                FROM bt_devices
+                WHERE {tf_clause} AND device_addr = ? AND {skip}
+                GROUP BY device_addr
+                """,
+                tf_params + [device_addr],
+            ).fetchone()
 
-        hourly_row = conn.execute(
-            f"""
-            SELECT
-                device_addr,
-                MAX(device_name) as device_name,
-                MAX(device_type) as device_type,
-                MAX(device_class) as device_class,
-                MAX(manufacturer) as manufacturer,
-                MAX(vendor) as vendor,
-                SUM(observation_count * avg_rssi_dbm) / SUM(observation_count) as avg_rssi_dbm,
-                SUM(observation_count) as observation_count,
-                MAX(hour) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
-            FROM bt_devices_hourly
-            WHERE {tf_clause} AND device_addr = ?
-            GROUP BY device_addr
-            """,
-            tf_params + [device_addr],
-        ).fetchone()
+            hourly_row = conn.execute(
+                f"""
+                SELECT
+                    device_addr,
+                    MAX(device_name) as device_name,
+                    MAX(device_type) as device_type,
+                    MAX(device_class) as device_class,
+                    MAX(manufacturer) as manufacturer,
+                    MAX(vendor) as vendor,
+                    SUM(observation_count * avg_rssi_dbm) / SUM(observation_count) as avg_rssi_dbm,
+                    SUM(observation_count) as observation_count,
+                    MAX(hour) as last_seen,
+                    GROUP_CONCAT(DISTINCT node_id) as node_ids
+                FROM bt_devices_hourly
+                WHERE {tf_clause} AND device_addr = ?
+                GROUP BY device_addr
+                """,
+                tf_params + [device_addr],
+            ).fetchone()
 
         if raw_row is None and hourly_row is None:
             return None
@@ -467,6 +485,7 @@ class BtMetadataStore:
                 COUNT(*) as observation_count
             FROM bt_devices
             WHERE {tf_clause} AND timestamp >= ? AND device_addr = ?
+              AND {BT_RAW_NOT_ROLLED_UP.format(r="bt_devices")}
             GROUP BY hour
         """
         raw_params: list[Any] = list(tf_params) + [cutoff, device_addr]
@@ -483,9 +502,9 @@ class BtMetadataStore:
         """
         h_params: list[Any] = list(tf_params) + [cutoff_hour, device_addr]
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, raw_params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, raw_params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
 
         # Merge by hour -- hourly first so raw can override
         merged: dict[str, dict[str, Any]] = {}

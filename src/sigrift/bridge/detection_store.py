@@ -450,6 +450,10 @@ class DetectionStore:
         some of these tables, which reads every raw row for each hour, so
         the statements write ``+tenant_id``: an index cannot serve that.
 
+        Each hour's total and its purge are separate transactions, and the
+        purge can fail. The reads skip the raw rows of a key whose total is
+        stored, so an hour in both tables still counts once.
+
         Returns the number of hourly rows written and of raw rows deleted.
         """
         before = whole_hours_before(raw_hours)
