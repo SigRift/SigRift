@@ -211,11 +211,13 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
 - **The bridge now answers `GET /api/bluetooth/stats` and `GET
   /api/bluetooth/devices`**, as it already did for Wi-Fi; the gateway
   answered them with fields the dashboard does not read (see Fixed). The
-  stats count the devices heard in the last 24 hours (`total_devices`,
-  `type_breakdown`, `top_manufacturers`, `active_bt_nodes`) and add
-  `ble_count`, `classic_count` and `anomaly_count` (the active anomaly
-  queue, score 0.3 and up). The device list has one row per device heard
-  in the last `hours` (new, 1 to 2160, default 24), newest first, with
+  bridge's stats replace the gateway's `total`, `by_type`, `recent_1h`
+  and `unique_addrs`: they count the devices heard in the last 24 hours
+  (`total_devices`, `type_breakdown`, `top_manufacturers`; the nodes in
+  `active_bt_nodes` are those of the last hour) and give `ble_count`,
+  `classic_count` and `anomaly_count` (the active anomaly queue, score
+  0.3 and up). The device list has one row per device heard in the last
+  `hours` (new, 1 to 2160, default 24), newest first, with
   `avg_rssi_dbm`, `observation_count`, `node_ids`, `service_uuids` and
   `last_seen` in UTC. `offset` is no longer read, the default `limit` is
   100, and a `limit` above 500 is refused (422).
@@ -583,8 +585,9 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   frame. A batch that began with a data frame on an adjacent channel
   missed a security downgrade, scored a channel change that did not
   happen and added that channel to the network's learned channels. The
-  edge's Wi-Fi summaries take a network's channel, band and width the
-  same way, once `edge-install.sh` is re-run.
+  edge's Wi-Fi scanner takes a network's channel, band and width the
+  same way in its summaries, once it runs this release (see Upgrade
+  notes).
 - Bluetooth raw-upload scoring (`MLRF_SUMMARIZE=0`) reported a spoofed
   identity when BlueZ resolved the real name of a device it first listed
   under its address alias (the address with `-` for `:`), or the other
@@ -593,8 +596,10 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
 - The bridge's proxy to upperCrust returned a 500 with a traceback when
   a forwarded header (`X-API-Key`, `Content-Type`, `Content-Encoding`,
   `Authorization`) or the query string held bytes that are not UTF-8.
-  They are now forwarded as latin-1, and a value upperCrust refuses
-  falls back to the bridge's own route.
+  They are now forwarded as latin-1. A request the proxy cannot send
+  (such as one with a non-ASCII query string) falls back to the bridge's
+  own route, as does a query that upperCrust refuses; upperCrust's
+  answer to a batch upload is passed back as before.
 - With raw Wi-Fi uploads (`MLRF_SUMMARIZE=0`), a network's client count
   in the network list and detail added up each hour's clients. It now
   counts each client once since the network was first heard.
@@ -669,9 +674,17 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   (`main` when the server is a source checkout); that is how the edge
   agent fix above reaches a node. A node that runs a hand-made
   `mlrf-agent` unit from a checkout gets it with its next update of that
-  checkout. The new script also brings the edge's Wi-Fi channel fix, and
-  its Bluetooth scanner no longer stores a device's address alias as its
-  name (see Fixed); rows stored before keep it until they age out.
+  checkout.
+- **The Wi-Fi and Bluetooth scanner fixes reach a scanner only when it
+  runs this release's code** (see Fixed): the Wi-Fi summaries' channel,
+  band and width, and the Bluetooth scanner no longer storing a device's
+  address alias as its name. `edge-install.sh` installs only the
+  heartbeat agent and does not bring them. The server's `wifi-scan` and
+  `bt-scan` services get them when the source-checkout upgrade rebuilds
+  them. A hand-deployed `wifi-scan` or `mlrf-bt-scanner` unit gets them
+  once its copy of the code (`/opt/rf-edge/bin/wifi_scan.py` for
+  `wifi-scan`) is replaced with this release's and the unit restarted.
+  Rows stored before keep the alias as a name until they age out.
 - No configuration, compose or database schema change: a v0.2.0 or v0.2.1
   `install-release.sh` can install this release. The first start updates
   the shipped threat signatures you have not edited (see Changed). The
@@ -697,22 +710,34 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   they now count the whole last 24 hours. The dashboard's timelines plot
   no frame counts, so a step in them has another cause. In the Wi-Fi tab
   the Channel Utilization bars can shift.
-- **Scripts that read `GET /api/bluetooth/devices` get a new shape**
-  (see Changed): one row per device, without `id`, `timestamp`,
-  `rssi_dbm` or `connectable` (use `avg_rssi_dbm` and `last_seen`), and
-  only the devices heard in the last 24 hours unless `hours` is given.
+- **Scripts that read `GET /api/bluetooth/devices` or
+  `/api/bluetooth/stats` get a new shape** (see Changed). The device
+  list has one row per device, without `id`, `timestamp`, `rssi_dbm` or
+  `connectable` (use `avg_rssi_dbm` and `last_seen`), with `node_ids` (a
+  list) instead of `node_id`, and only the devices heard in the last 24
+  hours unless `hours` is given. The response no longer echoes `limit`
+  or `offset`, and a `limit` above 500 is refused (422) instead of
+  lowered to 500. The stats return `total_devices`, `type_breakdown`,
+  `top_manufacturers`, `active_bt_nodes`, `ble_count`, `classic_count`
+  and `anomaly_count` instead of `total`, `by_type`, `recent_1h` and
+  `unique_addrs`. After a rollback to v0.2.1 both answer in their
+  earlier shape again (one device row per sighting).
 - **Wi-Fi score alerts can now fire in summary mode.** Default
   summary-mode installs start storing Wi-Fi anomalies (score 0.4 or
   more), and at 0.7 or more a Wi-Fi alert fires, where none could
-  before. At the default weights an alert needs an access point the
-  bridge has learned that starts advertising a network name known on
-  another one (the evil-twin term), together with a security downgrade,
-  deauthentication frames or a signal jump. Networks with clients can
-  show a small client-surge rise (at most 0.07) for up to about 17
-  minutes while their client baseline learns. A network whose security
-  was lowered on purpose adds about 0.22 to its score each window until
-  its Wi-Fi baseline is reset. Anomalies stored before the upgrade keep
-  `frame_count` 1 and `client_count` 0.
+  before. At the default weights an alert needs, in the one upload
+  where an access point the bridge has learned first advertises a
+  network name known on another one (the evil-twin term), a security
+  downgrade as well and more besides: after a downgrade to Open or WEP,
+  both strong deauthentication frames and a large signal jump, or three
+  of deauthentication frames, a signal jump, a new channel and a client
+  surge; after a smaller downgrade, nearly all four. The evil-twin term
+  with any one of these, or with a downgrade alone, stays below 0.5.
+  Networks with clients can show a small client-surge rise (at most
+  0.07) for up to about 17 minutes while their client baseline learns. A
+  network whose security was lowered on purpose adds about 0.22 to its
+  score each window until its Wi-Fi baseline is reset. Anomalies stored
+  before the upgrade keep `frame_count` 1 and `client_count` 0.
 - Wi-Fi uploads from other senders whose `bssid` or `client_mac` is not
   a MAC address are now refused: 422 from `/api/wifi/ingest`, 400 from
   `/api/wifi/ingest-summary`. SigRift's edge nodes send valid addresses.
@@ -743,9 +768,14 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
 - RF detection summaries and their generation records are kept beyond
   `BRIDGE_RETENTION_DAYS`.
 - The known limits of v0.2.1, and through it v0.2.0, still apply, except
-  two this release lifts: content planted in `edge_data` no longer slows
-  or blocks the lifecycle commands (see Fixed), and in summary mode a
-  Wi-Fi network's score is no longer held below 0.4.
+  two this release narrows or lifts. Very many leftover directories, a
+  very deep tree, a FIFO or a device in `edge_data` no longer slow or
+  block the lifecycle commands (see Fixed). A planted
+  `.sigrift-restore-*` directory still makes an upgrade refuse until
+  `--rollback --finish` removes it, and a planted `.sigrift-replaced-*`
+  copy in a phase other than done makes `--rollback --finish` refuse
+  too, until it is removed by hand (TROUBLESHOOTING.md). In summary mode
+  a Wi-Fi network's score is no longer held below 0.4.
 
 ## [0.2.1] — 2026-12-10
 
