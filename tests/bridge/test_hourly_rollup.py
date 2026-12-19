@@ -439,6 +439,45 @@ def test_a_busy_hour_or_device_does_not_hold_back_a_quieter_one(detection_store,
     assert [row[0] for row in counts] == [10] + [1] * len(keys)
 
 
+def test_the_wifi_roll_up_keeps_the_tenant(tmp_path, clock):
+    store = DetectionStore(db_path=tmp_path / "t2.db", tenant_id="t2")
+    try:
+        _insert_wifi(store, [("a", T0 + timedelta(minutes=m), -40.0) for m in range(3)])
+        clock["now"] = T0 + timedelta(hours=2)
+        assert store.roll_up_wifi(1) == (1, 3)
+        rows = store.get_connection().execute(
+            "SELECT tenant_id, frame_count FROM wifi_metadata_hourly"
+        )
+        assert [tuple(r) for r in rows] == [("t2", 3)]
+        assert [(n["bssid"], n["frame_count"]) for n in store.get_wifi_networks()] == [
+            ("a", 3)
+        ]
+    finally:
+        store.close()
+
+
+def test_a_wifi_row_without_channel_or_band_is_rolled_up_once(detection_store):
+    detection_store.insert_wifi_metadata(
+        [
+            {
+                "bssid": "a",
+                "channel": None,
+                "band": None,
+                "timestamp": (T0 + timedelta(minutes=m)).isoformat(),
+                "node_id": "n1",
+            }
+            for m in range(10)
+        ]
+    )
+    end = "2026-12-01T01:00:00"
+    assert detection_store.aggregate_wifi_hourly(before=end) == 1
+    assert detection_store.aggregate_wifi_hourly(before=end) == 1
+    rows = detection_store.get_connection().execute(
+        "SELECT channel, band, frame_count FROM wifi_metadata_hourly"
+    )
+    assert [tuple(r) for r in rows] == [(0, "2.4GHz", 10)]
+
+
 # ---------------------------------------------------------------------------
 # The callers
 # ---------------------------------------------------------------------------

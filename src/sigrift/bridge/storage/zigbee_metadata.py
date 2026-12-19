@@ -113,7 +113,12 @@ class ZigbeeMetadataStore:
         pan_id: str | None = None,
         node_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List discovered Zigbee devices, merged from raw + hourly."""
+        """List discovered Zigbee devices from the raw rows.
+
+        The raw rows are rolled up into ``zigbee_devices_hourly`` and
+        deleted once their hour has been over for 4 hours, so the list
+        holds the devices of the last 4 to 5 hours.
+        """
         cache_key = f"{CacheTag.GET_ZB_DEVICES.value}:{limit}:{device_type}:{pan_id}:{node_id}:{self._ctx.tenant_id}"
         cached = self._ctx.cache.get(cache_key)
         if cached is not MISSING:

@@ -833,6 +833,9 @@ class WiFiMetadataStore:
         unique ``(hour, bssid, channel, band, node_id)`` index so
         re-runs are idempotent.  A stored row is never replaced by one
         computed from fewer frames: part of that hour's raw rows are gone.
+        A missing channel or band counts as the column default (0,
+        2.4GHz), so that the guard finds the stored row, and the row keeps
+        the store's tenant.
 
         Parameters
         ----------
@@ -859,15 +862,16 @@ class WiFiMetadataStore:
                 (hour, bssid, ssid, channel, channel_width, band, security,
                  node_id, avg_signal_dbm, min_signal_dbm, max_signal_dbm,
                  avg_noise_dbm, frame_count, client_count,
-                 avg_data_rate_mbps, retry_count, client_macs_json, vendor)
+                 avg_data_rate_mbps, retry_count, client_macs_json, vendor,
+                 tenant_id)
             SELECT * FROM (
             SELECT
                 strftime('%Y-%m-%dT%H:00:00', timestamp) as hour,
                 bssid,
                 MAX(ssid) as ssid,
-                channel,
+                COALESCE(channel, 0) as channel,
                 MAX(channel_width) as channel_width,
-                band,
+                COALESCE(band, '2.4GHz') as band,
                 MAX(security) as security,
                 node_id,
                 AVG(signal_dbm) as avg_signal_dbm,
@@ -882,10 +886,12 @@ class WiFiMetadataStore:
                     GROUP_CONCAT(DISTINCT CASE WHEN client_mac != '' THEN '"' || client_mac || '"' END),
                     ''
                 ) || ']' as client_macs_json,
-                MAX(vendor) as vendor
+                MAX(vendor) as vendor,
+                tenant_id
             FROM wifi_metadata
             WHERE timestamp < ? AND tenant_id = ?
-            GROUP BY hour, bssid, channel, band, node_id
+            GROUP BY hour, bssid, COALESCE(channel, 0), COALESCE(band, '2.4GHz'),
+                     node_id
             ) AS fresh
             WHERE NOT EXISTS (
                 SELECT 1 FROM wifi_metadata_hourly AS stored
