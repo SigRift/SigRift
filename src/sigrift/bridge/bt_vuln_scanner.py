@@ -208,12 +208,12 @@ _KNOWN_VULNS: list[KnownVuln] = [
         name="BlueBorne (RCE)",
         severity=0.95,
         description=(
-            "Remote code execution via Bluetooth on Linux/Android. "
-            "Affects devices running BT protocol versions below 5.0 on "
-            "Linux and Android platforms."
+            "Remote code execution in Android's Bluetooth stack "
+            "(Android 4.4.4 to 8.0). A host-software flaw: the Bluetooth "
+            "version range here only approximates the affected devices."
         ),
         affected_versions=("2.0", "2.1", "3.0", "4.0", "4.1", "4.2"),
-        affected_device_types=("classic", "dual", "ble"),
+        affected_device_types=("classic", "dual"),
         min_bt_version="2.0",
         max_bt_version="4.2",
         extra_condition="linux_android",
@@ -223,8 +223,9 @@ _KNOWN_VULNS: list[KnownVuln] = [
         name="BlueBorne (BNEP)",
         severity=0.90,
         description=(
-            "Bluetooth Network Encapsulation Protocol vulnerability "
-            "allowing privilege escalation on Android."
+            "Remote code execution in Android's Bluetooth stack "
+            "(Android 4.4.4 to 8.0). A host-software flaw: the Bluetooth "
+            "version range here only approximates the affected devices."
         ),
         affected_versions=("2.0", "2.1", "3.0", "4.0", "4.1", "4.2"),
         affected_device_types=("classic", "dual"),
@@ -259,14 +260,15 @@ _KNOWN_VULNS: list[KnownVuln] = [
         name="KNOB",
         severity=0.80,
         description=(
-            "Key Negotiation of Bluetooth attack. Forces encryption key "
-            "entropy down to 1 byte on devices that do not enforce a "
-            "minimum 7-byte entropy requirement."
+            "Key Negotiation of Bluetooth attack (BR/EDR specification "
+            "up to 5.1). Forces encryption key entropy down to 1 byte on "
+            "devices that do not enforce a minimum 7-byte entropy "
+            "requirement."
         ),
-        affected_versions=("2.0", "2.1", "3.0", "4.0", "4.1", "4.2", "5.0"),
+        affected_versions=("2.0", "2.1", "3.0", "4.0", "4.1", "4.2", "5.0", "5.1"),
         affected_device_types=("classic", "dual"),
         min_bt_version="2.0",
-        max_bt_version="5.0",
+        max_bt_version="5.1",
         extra_condition="no_min_entropy",
     ),
     KnownVuln(
@@ -274,12 +276,13 @@ _KNOWN_VULNS: list[KnownVuln] = [
         name="BLURtooth",
         severity=0.75,
         description=(
-            "Cross-Transport Key Derivation vulnerability in dual-mode "
-            "(BR/EDR + BLE) devices allowing key overwrite and MitM."
+            "Cross-Transport Key Derivation vulnerability (Bluetooth 4.2 "
+            "and 5.0) in dual-mode (BR/EDR + BLE) devices allowing key "
+            "overwrite and MitM."
         ),
-        affected_versions=("4.0", "4.1", "4.2", "5.0"),
+        affected_versions=("4.2", "5.0"),
         affected_device_types=("dual",),
-        min_bt_version="4.0",
+        min_bt_version="4.2",
         max_bt_version="5.0",
         extra_condition="dual_mode",
     ),
@@ -303,14 +306,24 @@ _KNOWN_VULNS: list[KnownVuln] = [
         name="BIAS",
         severity=0.80,
         description=(
-            "Bluetooth Impersonation AttackS. Allows impersonation of "
-            "a previously paired device if Secure Connections are not "
-            "enforced."
+            "Bluetooth Impersonation AttackS (BR/EDR specification 5.2 "
+            "and earlier). Allows impersonation of a previously paired "
+            "device if Secure Connections are not enforced."
         ),
-        affected_versions=("2.0", "2.1", "3.0", "4.0", "4.1", "4.2", "5.0"),
+        affected_versions=(
+            "2.0",
+            "2.1",
+            "3.0",
+            "4.0",
+            "4.1",
+            "4.2",
+            "5.0",
+            "5.1",
+            "5.2",
+        ),
         affected_device_types=("classic", "dual"),
         min_bt_version="2.0",
-        max_bt_version="5.0",
+        max_bt_version="5.2",
         extra_condition="no_secure_connections",
     ),
     KnownVuln(
@@ -334,11 +347,11 @@ _KNOWN_VULNS: list[KnownVuln] = [
         severity=0.85,
         description=(
             "Bluetooth Forward and Future Secrecy attacks. Exploits "
-            "session key derivation flaws in BT 4.2 through 5.4, "
-            "enabling session key compromise."
+            "session key derivation flaws in BR/EDR in BT 4.2 through "
+            "5.4, enabling session key compromise."
         ),
         affected_versions=("4.2", "5.0", "5.1", "5.2", "5.3", "5.4"),
-        affected_device_types=("classic", "ble", "dual"),
+        affected_device_types=("classic", "dual"),
         min_bt_version="4.2",
         max_bt_version="5.4",
         extra_condition="",
@@ -858,8 +871,9 @@ class BtVulnScanner:
         is_ble = device_type in ("ble", "dual")
 
         for vuln in _KNOWN_VULNS:
-            # Version range check
-            if bt_version and not _version_in_range(
+            # Version range check: no reported version, no match (the
+            # device type alone says nothing about a device's version).
+            if not bt_version or not _version_in_range(
                 bt_version,
                 vuln.min_bt_version,
                 vuln.max_bt_version,
@@ -998,29 +1012,13 @@ class BtVulnScanner:
         device_type: str,
         device_info: dict[str, Any],
     ) -> str:
-        """Best-effort BT version inference from available device data.
+        """The device's reported Bluetooth version, or '' when unknown.
 
-        Uses explicit ``bt_version`` if present, otherwise infers from
-        ``device_type`` and advertised capabilities.
+        Only an explicit ``bt_version`` counts.  The device type says
+        nothing reliable about a version (a BLE device may be 4.0 or 5.4),
+        so no version is guessed from it.
         """
-        # Explicit version if provided
-        explicit = device_info.get("bt_version", "")
-        if explicit:
-            return explicit
-
-        # Infer from device_type
-        if device_type == "ble":
-            # BLE was introduced in 4.0
-            return "4.0"
-        elif device_type == "classic":
-            # Classic-only devices are typically older; assume 3.0 as
-            # conservative baseline (BR/EDR without LE)
-            return "3.0"
-        elif device_type == "dual":
-            # Dual-mode = BR/EDR + LE, available from 4.0+
-            return "4.0"
-
-        return ""
+        return device_info.get("bt_version", "") or ""
 
     def _lookup_oui(self, addr: str) -> str:
         """Look up the manufacturer from the OUI prefix of a MAC address.

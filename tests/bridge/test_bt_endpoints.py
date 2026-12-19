@@ -568,6 +568,32 @@ class TestBtDevices:
 # ---------------------------------------------------------------------------
 
 
+class TestBtVulnerabilities:
+    """GET /api/bluetooth/vulnerabilities and /vulnerabilities/summary."""
+
+    def test_stored_devices_get_no_cve_without_a_reported_version(
+        self, client: TestClient, bt_node: str
+    ):
+        resp = client.post("/api/bluetooth/ingest", json={
+            "node_id": bt_node,
+            "records": [
+                _make_bt_record(device_addr="aa:bb:cc:00:00:01", device_type="classic"),
+                _make_bt_record(device_addr="aa:bb:cc:00:00:02", device_type="dual"),
+                _make_bt_record(device_addr="aa:bb:cc:00:00:03", device_type="ble"),
+            ],
+        })
+        assert resp.status_code == 201, resp.text
+
+        data = client.get("/api/bluetooth/vulnerabilities").json()
+        assert data["count"] == 3
+        for assessment in data["assessments"]:
+            assert assessment["bt_version"] == ""
+            assert assessment["matched_cves"] == []
+
+        summary = client.get("/api/bluetooth/vulnerabilities/summary").json()
+        assert summary["cve_frequency"] == {}
+
+
 class TestBtStats:
     """Tests for GET /api/bluetooth/stats."""
 
