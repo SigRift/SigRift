@@ -4409,9 +4409,9 @@ def cmd_plan(argv):
         pend = [x for x in (host_record(d) or {}).get("finish_pending") or []
                 if isinstance(x, dict)]
         for x in pend:
-            say("  kept copy the copy kept by the rollback of %s (%s) is removed once this "
-                "upgrade is verified" % (x.get("created_at") or x.get("id"),
-                                         human_bytes(int(x.get("bytes") or 0))))
+            say("  kept copy the copy a rollback or an import kept (.sigrift-replaced-%s, %s) is "
+                "removed once this upgrade is verified" % (
+                    x.get("id"), human_bytes(int(x.get("bytes") or 0))))
         say("  downtime  the stack stops for the database check and the restore point, then "
             "until the new bridge is healthy (about 1-3 min, plus migration time)")
     elif mode == "rerun":
@@ -6578,8 +6578,8 @@ def cmd_journal_busy(argv):
     if not journal_active(j):
         return
     if a.get("finish"):
-        refuse("a %s is in progress here (step %s); the copies kept by rollbacks may still be "
-               "needed to undo it." % (j.get("op"), j.get("next") or "?"),
+        refuse("a %s is in progress here (step %s); the copies kept by rollbacks and imports may "
+               "still be needed to undo it." % (j.get("op"), j.get("next") or "?"),
                next_cmd=lifecycle_cmd("--status", d))
     interrupted_op_refusal(d, j, a.get("req") or "this run")
 
@@ -13274,7 +13274,7 @@ def space_refusal(d, kind, plan, cmd=None):
                "anything, and only %s is free there once a %s reserve is kept."
                % (human(plan.get("st")), fs, human(plan["docker_free"]),
                   human(plan["docker_reserve"])),
-               ["copies kept by earlier rollbacks: %s%s" % (
+               ["copies kept by earlier rollbacks and imports: %s%s" % (
                    "at least " if reps and reps[0].get("at_least") else "",
                    human(reps[0]["bytes"]) if reps else "none")],
                next_cmd=lifecycle_cmd("--rollback --finish", d) if reps else "docker system df")
@@ -13285,7 +13285,8 @@ def space_refusal(d, kind, plan, cmd=None):
     details = ["restore point  ~%s (%s database, %s captures, %s other)" % (
         human(plan["rp"]), human(est.get("db")), human(est.get("captures")),
         human(est.get("other"))),
-        "already in use: older restore points %s, copies kept by rollbacks %s%s, pre-migration "
+        "already in use: older restore points %s, copies kept by rollbacks and imports %s%s, "
+        "pre-migration "
         "copies %s" % (human(plan["used"]["older_points"]),
                        "at least " if plan["used"].get("replaced_at_least") else "",
                        human(plan["used"]["replaced"]), human(plan["used"]["premigration"]))]
@@ -21526,9 +21527,9 @@ print(" ".join(x.get("id", "") for x in (json.loads(t) if t else []) if isinstan
             lc_tool write-host-record --dir . --op finish --project "$LC_PROJECT" --install-type "$LC_INSTALL_TYPE" \
                 --from "${VERSION:-${LC_QS_HEAD:-}}" --to "${VERSION:-${LC_QS_HEAD:-}}" --cause implied --replaced "$id" \
                 --finish-pending-clear "$id" </dev/null >/dev/null || true
-            echo "==> Removed the copy kept by the rollback of ${id} ($(lc_human <<<"${bytes:-0}")): this upgrade replaces it."
+            echo "==> Removed the copy a rollback or an import kept (.sigrift-replaced-${id}, $(lc_human <<<"${bytes:-0}")): this upgrade replaces it."
         else
-            echo "WARNING: could not remove the copy kept by the rollback of ${id}; $(lc_inst) --rollback --finish removes it." >&2
+            echo "WARNING: could not remove the copy a rollback or an import kept (.sigrift-replaced-${id}); $(lc_inst) --rollback --finish removes it." >&2
         fi
     done
     rp=$(lc_jget restore_point)
@@ -22915,7 +22916,7 @@ print("\x1f".join([" ".join(seen), "1" if n_rep else "0", stg, "1" if kept else 
         if [ "$kept" = 1 ]; then
             lc_refuse "$(lc_here_cmd --status)" "only .sigrift-restore-* directories are left, and a restore marker keeps them, so --rollback --finish does not remove them."
         fi
-        echo "==> Nothing to finish: no rollback left a copy in $(pwd -P)'s volumes."
+        echo "==> Nothing to finish: no rollback or import left a copy in $(pwd -P)'s volumes."
         exit 0
     fi
     if [ "${LC_DRY_RUN:-0}" = 1 ]; then
@@ -25750,10 +25751,13 @@ print(json.dumps({"replaced": {"install_id": sys.argv[2] or hr.get("install_id")
                                "imported_from": hr.get("imported_from"),
                                "restore_point": sys.argv[3] or None}}))' \
             "$(lc_state_path)/install.json" "$(lc_jget pre_install_id)" "$(lc_jget restore_point)")
-        # The size of what the import replaced, in every volume that keeps
-        # a copy (an upgrade's plan and --status show it).
-        bytes=$(lc_replaced_bytes "$(lc_jget id)")
     fi
+    # Every import's swap keeps what it replaced as .sigrift-replaced-<id>
+    # (a plain import's too: the empty install it filled). Its size, in
+    # every volume that keeps a copy, goes into finish_pending, so an
+    # upgrade's plan and --status show it and the next upgrade that
+    # succeeds removes it.
+    bytes=$(lc_replaced_bytes "$(lc_jget id)")
     entry=$(python3 -I -c 'import json, sys
 e = {"archive_id": sys.argv[1], "switch": sys.argv[2] or None}
 e.update(json.loads(sys.argv[3] or "{}"))
@@ -25762,7 +25766,7 @@ print(json.dumps(e))' "$(lc_jget archive_id)" "$(lc_jget switch)" "${replaced:-}
         --from "$(lc_jget from_version)" --to "$(lc_jget to_version)" --snapshot "$(lc_jget snapshot)" \
         --with-journal --set-install-id "$(lc_jget source_install_id)" --entry-extra "$entry" \
         --record-extra "$imported" --last-op import \
-        ${replaced:+--finish-pending-add "$(lc_jget id):${bytes:-0}:$(lc_jget from_version)"} \
+        --finish-pending-add "$(lc_jget id):${bytes:-0}:$(lc_jget from_version)" \
         --volume-record "$volrec" </dev/null >/dev/null
     if [ "$(lc_mv_bool moved_folder)" = 1 ]; then
         lc_tool moved-archive . </dev/null

@@ -424,7 +424,7 @@ def test_a_partial_replaced_size_is_planned_and_printed_as_at_least(tool, inst, 
         with pytest.raises(SystemExit):
             tool.t.space_refusal(str(inst), "upgrade", p)
     assert "--rollback --finish frees at least 5" in err.getvalue(), err.getvalue()
-    assert "copies kept by rollbacks at least 5" in err.getvalue(), err.getvalue()
+    assert "copies kept by rollbacks and imports at least 5" in err.getvalue(), err.getvalue()
     exact = plan(tool, inst, fake_state(replaced=[
         {"id": "20261106T000000Z", "bytes": 5 * GB, "phase": "done"}]))
     assert "replaced_at_least" not in exact["used"]
