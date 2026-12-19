@@ -932,6 +932,7 @@ pre code { background: none; padding: 0; }
 <tr><td><code>node_id</code></td><td>string</td></tr>
 <tr><td><code>records</code></td><td>WifiMetadataRecord[]</td></tr>
 </table>
+<p>A record's <code>bssid</code> and <code>client_mac</code> must each be empty or a MAC address: six hex pairs, all separated by <code>:</code> or all by <code>-</code> (for example <code>aa:bb:cc:dd:ee:ff</code>). They are stored as sent. Any other value refuses the whole batch with 422, and a summary network's <code>bssid</code> likewise refuses a <code>POST /api/wifi/ingest-summary</code> with 400.</p>
 </div></div>
 
 <div class="endpoint" id="wifi-anomalies">

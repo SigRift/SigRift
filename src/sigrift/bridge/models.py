@@ -400,6 +400,21 @@ class BridgeHealthResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+#: A MAC address as six hex pairs, all joined by ':' or all by '-'.
+_MAC_RE = re.compile(r"[0-9A-Fa-f]{2}([:-])[0-9A-Fa-f]{2}(?:\1[0-9A-Fa-f]{2}){4}")
+
+
+def _validate_mac(v: str, field: str) -> str:
+    """'' or a MAC address (any case, ':' or '-'), kept as sent.
+
+    Every edge sends lower-case ':'-separated MACs; the value is not
+    normalised, so data already stored under a key keeps it.
+    """
+    if v and (len(v) != 17 or not _MAC_RE.fullmatch(v)):
+        raise ValueError(f"{field} must be a MAC address such as aa:bb:cc:dd:ee:ff")
+    return v
+
+
 class WifiMetadataRecord(BaseModel):
     """Single WiFi observation from an edge node."""
 
@@ -419,6 +434,11 @@ class WifiMetadataRecord(BaseModel):
     retry_flag: int = Field(default=0, ge=0, le=1)
     vendor: str = ""
     client_vendor: str = ""
+
+    @field_validator("bssid", "client_mac")
+    @classmethod
+    def _check_mac(cls, v: str, info) -> str:
+        return _validate_mac(v, info.field_name)
 
     @field_validator("band")
     @classmethod
@@ -492,6 +512,11 @@ class WifiSummaryNetwork(BaseModel):
     deauth_count: int = Field(default=0, ge=0)
     first_seen: str = ""
     last_seen: str = ""
+
+    @field_validator("bssid")
+    @classmethod
+    def _check_bssid(cls, v: str) -> str:
+        return _validate_mac(v, "bssid")
 
 
 class WifiSummaryBatch(BaseModel):
