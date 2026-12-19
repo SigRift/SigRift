@@ -1244,6 +1244,10 @@ def test_a_failing_cleanup_step_skips_only_itself(data, clock, monkeypatch):  # 
         assert job is not None, "no periodic cleanup ran"
         assert job["status"] == "failed", job
         assert job["error"] == "wifi_rollup: disk I/O error"
+        # The counts of the steps that worked are kept.
+        assert job["result"]["aggregated_wifi_hourly"] == 0
+        assert job["result"]["aggregated_bt_hourly"] == 1
+        assert job["result"]["aggregated_zb_hourly"] == 1
         # The steps after it ran: Bluetooth and Zigbee were rolled up.
         assert len(RADIOS[0].raw_rows(store)) == 1
         for radio in RADIOS[1:]:

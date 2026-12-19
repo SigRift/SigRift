@@ -2570,6 +2570,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 if failed_steps:
                     app_state.finish_job(
                         job,
+                        result=result,
                         error="; ".join(
                             f"{name}: {msg}" for name, msg in failed_steps.items()
                         ),
