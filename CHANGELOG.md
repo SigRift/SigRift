@@ -23,8 +23,8 @@ the servers send. Hourly totals now count every row of the hour, and the
 Wi-Fi, Bluetooth and Zigbee stats count the last 24 hours. In the
 default summary mode the bridge now scores Wi-Fi networks on the edge's
 frame and client counts, so a Wi-Fi score alert can fire there, and the
-Bluetooth vulnerability check no longer lists CVEs it cannot know.
-Leftover directories in the RF scanner's data volume no longer block the
+Bluetooth vulnerability check no longer lists CVEs it cannot know. Most
+leftovers planted in the RF scanner's data volume no longer block the
 installers' lifecycle commands. New installs start with three default
 alert rules turned off: two that need classes the shipped model never
 outputs, and one that fires on hobby analog video; existing installs
