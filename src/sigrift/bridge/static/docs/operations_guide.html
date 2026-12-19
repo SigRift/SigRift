@@ -522,7 +522,7 @@ curl -X POST -H "X-Session-Token: $TOKEN" -H "Content-Type: application/json" \
 <li>Clean up expired config snapshots</li>
 <li>Clean up security state (rate limits, lockouts, expired OIDC/TOTP records)</li>
 <li>Roll up raw detections into hourly summaries (for non-summarizing nodes); a stored summary is never replaced by one that counts fewer detections</li>
-<li>Roll up IQ metadata into capture sessions</li>
+<li>Roll up IQ metadata into capture sessions, for each hour once it is over; captures of that hour found later complete its session</li>
 <li>Deduplicate FHSS events into summaries</li>
 <li>Run device lifecycle daily rollup and archive stale devices</li>
 </ol>

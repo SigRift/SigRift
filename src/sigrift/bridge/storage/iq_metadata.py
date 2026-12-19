@@ -11,6 +11,8 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from sigrift.bridge.storage.base import whole_hours_before
+
 logger = logging.getLogger(__name__)
 
 # Default TTLs per tier (in hours).  'critical' never expires.
@@ -387,12 +389,19 @@ class IQMetadataStore:
     # -- Session rollup -----------------------------------------------------
 
     def rollup_to_sessions(self, cutoff_hours: int = 1) -> int:
-        """Group iq_metadata rows by (node_id, hour) into capture sessions."""
+        """Group iq_metadata rows by (node_id, hour) into capture sessions.
+
+        A session is made once its hour has been over for *cutoff_hours*,
+        from all of that hour's captures (see
+        ``storage.base.whole_hours_before``). A later pass that finds more
+        captures of the hour completes the session in place, and one that
+        finds fewer (part of them deleted since) leaves it as it is.
+
+        Returns the number of sessions computed.
+        """
         import json as _json
 
-        cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)
-        ).isoformat()
+        cutoff = whole_hours_before(cutoff_hours)
 
         conn = self._ctx.get_conn()
         rows = conn.execute(
@@ -418,12 +427,23 @@ class IQMetadataStore:
         if not rows:
             return 0
 
+        # An update in place keeps the session's rowid.
         insert_sql = """
-            INSERT OR IGNORE INTO iq_capture_sessions
+            INSERT INTO iq_capture_sessions
                 (session_id, node_id, start_time, end_time, freq_min_hz,
                  freq_max_hz, capture_count, anomaly_count, total_samples,
                  total_size_bytes, signal_classes, tenant_id)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                start_time = excluded.start_time,
+                end_time = excluded.end_time,
+                freq_min_hz = excluded.freq_min_hz,
+                freq_max_hz = excluded.freq_max_hz,
+                capture_count = excluded.capture_count,
+                anomaly_count = excluded.anomaly_count,
+                total_samples = excluded.total_samples,
+                signal_classes = excluded.signal_classes
+            WHERE excluded.capture_count > iq_capture_sessions.capture_count
         """
         insert_rows = []
         for r in rows:

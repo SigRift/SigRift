@@ -300,3 +300,93 @@ def test_detection_aggregate_of_as_many_or_more_detections_replaces_the_stored_o
     _insert_detections(detection_store, [T0 + timedelta(minutes=30)])
     assert detection_store.aggregate_hourly() == 1
     assert _aggregate_counts(detection_store) == {"2026-12-01T00:00:00": 4}
+
+
+# ---------------------------------------------------------------------------
+# IQ capture sessions
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def iq(detection_store, clock, monkeypatch):
+    import sigrift.bridge.storage.iq_metadata as iq_module
+    from sigrift.bridge.storage.base import whole_hours_before
+
+    monkeypatch.setattr(iq_module, "datetime", clock.datetime)
+    monkeypatch.setattr(
+        iq_module,
+        "whole_hours_before",
+        lambda hours: whole_hours_before(hours, clock.now),
+        raising=False,
+    )
+    return iq_module.IQMetadataStore(detection_store._ctx)
+
+
+def _insert_captures(iq, times: list[datetime], node: str = "n1"):
+    with iq._ctx.write_transaction() as conn:
+        conn.executemany(
+            "INSERT INTO iq_metadata (detection_id, node_id, freq_hz, signal_class,"
+            " sample_rate, n_samples, file_size_bytes, quality_score, captured_at)"
+            " VALUES (?, ?, 433.92e6, 'bpsk', 2.4e6, 1024, 8192, 0.3, ?)",
+            [(f"iq-{node}-{at.isoformat()}", node, at.isoformat()) for at in times],
+        )
+
+
+def _sessions(iq) -> dict[str, tuple[int, int]]:
+    rows = iq._ctx.get_conn().execute(
+        "SELECT session_id, capture_count, id FROM iq_capture_sessions"
+    )
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
+def test_iq_session_is_made_once_its_hour_is_over_with_every_capture(iq, clock):
+    hour = T0 + timedelta(hours=8)
+    waiting = [hour + timedelta(minutes=m) for m in range(60)]
+    for minutes in (16, 46, 76, 106):
+        clock.now = hour + timedelta(hours=1, minutes=minutes)
+        arrived = [at for at in waiting if at < clock.now]
+        waiting = waiting[len(arrived) :]
+        _insert_captures(iq, arrived)
+        iq.rollup_to_sessions(1)
+    ((count, _),) = _sessions(iq).values()
+    assert count == 60
+
+
+def test_iq_session_stored_from_part_of_an_hour_is_completed_in_place(iq, clock):
+    # What v0.2.1 stored: the captures of the hour before its cut-off.
+    hour = T0 + timedelta(hours=8)
+    _insert_captures(iq, [hour + timedelta(minutes=m) for m in range(16)])
+    clock.now = hour + timedelta(hours=1, minutes=16)
+    with iq._ctx.write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO iq_capture_sessions (session_id, node_id, start_time,"
+            " end_time, capture_count) VALUES ('n1_2026-12-01T08:00:00Z', 'n1', ?, ?,"
+            " 16)",
+            (hour.isoformat(), (hour + timedelta(minutes=15)).isoformat()),
+        )
+    ((_, rowid),) = _sessions(iq).values()
+    _insert_captures(iq, [hour + timedelta(minutes=m) for m in range(16, 60)])
+    clock.now = hour + timedelta(hours=2, minutes=16)
+    assert iq.rollup_to_sessions(1) == 1
+    assert _sessions(iq) == {"n1_2026-12-01T08:00:00Z": (60, rowid)}
+    (end_time,) = (
+        iq._ctx.get_conn()
+        .execute("SELECT end_time FROM iq_capture_sessions")
+        .fetchone()
+    )
+    assert end_time == (hour + timedelta(minutes=59)).isoformat()
+
+
+def test_iq_session_is_not_replaced_by_one_from_fewer_captures(iq, clock):
+    hour = T0 + timedelta(hours=8)
+    _insert_captures(iq, [hour + timedelta(minutes=m) for m in range(60)])
+    clock.now = hour + timedelta(hours=2, minutes=16)
+    iq.rollup_to_sessions(1)
+    with iq._ctx.write_transaction() as conn:
+        conn.execute(
+            "DELETE FROM iq_metadata WHERE captured_at >= ?",
+            ((hour + timedelta(minutes=10)).isoformat(),),
+        )
+    iq.rollup_to_sessions(1)
+    ((count, _),) = _sessions(iq).values()
+    assert count == 60
