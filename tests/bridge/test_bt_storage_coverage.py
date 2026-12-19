@@ -753,6 +753,26 @@ class TestBtMetadataStore:
         }
         assert store.get_bt_stats()["total_devices"] == 2
 
+    def test_the_windowed_device_list_is_kept_for_15_s(self, store, monkeypatch):
+        import sigrift.bridge.cache as cache_module
+
+        clock = {"now": 1000.0}
+
+        class _Time:
+            @staticmethod
+            def monotonic() -> float:
+                return clock["now"]
+
+        monkeypatch.setattr(cache_module, "time", _Time)
+        addr = "aa:bb:cc:00:00:01"
+        store.insert_bt_devices([_make_device(device_addr=addr)])
+        assert store.get_bt_devices(hours=24)[0]["observation_count"] == 1
+        # New sightings of a listed device, as ingest batches bring them.
+        for seconds, listed in ((14.9, 1), (15.1, 3)):
+            store.insert_bt_devices([_make_device(device_addr=addr)])
+            clock["now"] = 1000.0 + seconds
+            assert store.get_bt_devices(hours=24)[0]["observation_count"] == listed
+
     # -- Timeline -----------------------------------------------------------
 
     def test_get_bt_timeline_empty(self, store):
