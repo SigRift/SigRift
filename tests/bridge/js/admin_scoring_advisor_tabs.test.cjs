@@ -363,10 +363,31 @@ function advice(page, area) {
 const sorted = recs => [...recs].sort();
 
 const classes = (...counts) => Object.fromEntries(counts.map((count, i) => ['class_' + i, count]));
+/* GET /api/detections/distribution as both servers send it, from {class: count}. */
+const dist = counts => Object.entries(counts).map(([signal_class, count]) => ({ signal_class, family: 'other', count, avg_confidence: 0.9 }));
+
+test('the advisor counts classes and detections from the distribution list the servers send', async () => {
+    const page = await advisor({ '/api/detections/distribution?hours=24': [
+        { signal_class: 'bpsk', family: 'psk', count: 20, avg_confidence: 0.9 },
+        { signal_class: 'bpsk', family: 'other', count: 4, avg_confidence: 0.8 },
+        { signal_class: 'fsk', family: 'fsk', count: 8, avg_confidence: 0.7 },
+        { signal_class: 'lora-css', family: 'css', count: 2, avg_confidence: 0.6 }] });
+    assert.deepEqual(cards(page).slice(0, 2), ['3 Signal Classes (24h)', '34 Detections (24h)']);
+    assert.ok(advice(page, 'cls').recs.includes('MEDIUM Expand signal taxonomy'));
+    assert.ok(page.byId('ml-cls-body').textContent.includes('Only 3 classes active'), page.byId('ml-cls-body').textContent);
+    assert.ok(!advice(page, 'data').recs.includes('MEDIUM Limited frequency band coverage'), 'lora-css covers another band');
+});
+
+test('class names every object inherits count like any other, and a missing count counts nothing', async () => {
+    const page = await advisor({ '/api/detections/distribution?hours=24': [
+        { signal_class: 'constructor', count: 2 }, { signal_class: '__proto__', count: 1 }, { signal_class: 'toString', count: 'many' },
+        { signal_class: 'hasOwnProperty' }, { count: 5 }, null] });
+    assert.deepEqual(cards(page).slice(0, 2), ['4 Signal Classes (24h)', '3 Detections (24h)']);
+});
 
 test('Analyze Platform reads the platform data once asked and summarises it', async () => {
     const page = await advisor({
-        '/api/detections/distribution?hours=24': { classes: classes(500, 500), total: 1000 },
+        '/api/detections/distribution?hours=24': dist(classes(500, 500)),
         '/api/detections/anomalies/summary': { total_rf: 1500 },
         '/api/training/runs': { runs: [{}, {}] },
         '/api/nodes/': [{ node_id: 'a', status: 'active' }],
@@ -392,18 +413,18 @@ test('every source the advisor reads may fail: it still advises, from empty data
 
 test('classification advice: imbalance, taxonomy size, accuracy, hardware data and rare classes', async () => {
     const many = Object.fromEntries(Array.from({ length: 16 }, (_, i) => ['c' + i, 100]));
-    for (const [name, dist, runs, expected] of [
-        ['severe imbalance and low accuracy', { classes: { bpsk: 2100, fsk: 100 }, total: 2200 }, [{ best_val_accuracy: 0.71, data_source: 'synthetic' }],
+    for (const [name, distribution, runs, expected] of [
+        ['severe imbalance and low accuracy', dist({ bpsk: 2100, fsk: 100 }), [{ best_val_accuracy: 0.71, data_source: 'synthetic' }],
             ['HIGH Model accuracy below 80%', 'HIGH No hardware-captured training data', 'HIGH Severe class imbalance detected', 'MEDIUM Expand signal taxonomy']],
-        ['moderate imbalance, good accuracy, hardware data', { classes: { bpsk: 600, fsk: 100 }, total: 700 },
+        ['moderate imbalance, good accuracy, hardware data', dist({ bpsk: 600, fsk: 100 }),
             [{ best_val_accuracy: 0.85, data_source: 'hardware-sdr' }, { best_val_accuracy: 0.5 }],
             ['MEDIUM Expand signal taxonomy', 'MEDIUM Model accuracy good but improvable', 'MEDIUM Moderate class imbalance']],
-        ['a balanced wide taxonomy with an excellent model and a rare class', { classes: { ...many, rare: 1 }, total: 1601 },
+        ['a balanced wide taxonomy with an excellent model and a rare class', dist({ ...many, rare: 1 }),
             [{ best_val_accuracy: 0.95, data_source: 'hardware' }],
             ['HIGH Severe class imbalance detected', 'LOW Rare signal classes: rare']],
-        ['a balanced wide taxonomy', { classes: many, total: 1600 }, [{ best_val_accuracy: 0.95, data_source: 'hardware' }], []],
+        ['a balanced wide taxonomy', dist(many), [{ best_val_accuracy: 0.95, data_source: 'hardware' }], []],
     ]) {
-        const page = await advisor({ '/api/detections/distribution?hours=24': dist, '/api/training/runs': { runs } });
+        const page = await advisor({ '/api/detections/distribution?hours=24': distribution, '/api/training/runs': { runs } });
         const { badge, recs } = advice(page, 'cls');
         assert.deepEqual(sorted(recs), expected, name);
         assert.equal(badge, String(expected.length), name);
@@ -439,12 +460,12 @@ test('data advice: node count, spectrum sweeps, Bluetooth, database size and ban
         '/api/spectrum/monitor/peaks?hours=24': { count: 7 },
         '/api/bluetooth/stats': btStats(3),
         '/api/metrics': { database: { db_size_mb: 2048.4 } },
-        '/api/detections/distribution?hours=24': { classes: { 'lora-css': 5 }, total: 5 },
+        '/api/detections/distribution?hours=24': dist({ 'lora-css': 5 }),
     });
     assert.deepEqual(sorted(advice(page, 'data').recs), ['HIGH Single-node deployment', 'LOW Limited spectrum peak data (7 peaks)',
         'MEDIUM Large database (2048 MB)']);
-    for (const [name, dist, expected] of [['Zigbee alone', { zigbee: 1 }, false], ['WiFi OFDM alone', { 'wifi-ofdm': 1 }, false], ['neither', { bpsk: 1 }, true]]) {
-        const other = await advisor({ '/api/detections/distribution?hours=24': { classes: dist, total: 1 }, '/api/spectrum/monitor/peaks?hours=24': { count: 50 },
+    for (const [name, counts, expected] of [['Zigbee alone', { zigbee: 1 }, false], ['WiFi OFDM alone', { 'wifi-ofdm': 1 }, false], ['neither', { bpsk: 1 }, true]]) {
+        const other = await advisor({ '/api/detections/distribution?hours=24': dist(counts), '/api/spectrum/monitor/peaks?hours=24': { count: 50 },
             '/api/bluetooth/stats': btStats(1) });
         assert.equal(advice(other, 'data').recs.includes('MEDIUM Limited frequency band coverage'), expected, name);
         assert.ok(!advice(other, 'data').recs.some(r => /spectrum|Bluetooth/.test(r)), name);

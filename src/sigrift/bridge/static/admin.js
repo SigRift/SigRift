@@ -4938,6 +4938,25 @@ AdminPanel.prototype._loadMLAdvisor = function() {
     }
 };
 
+/* The ML Advisor's view of GET /api/detections/distribution: both servers
+ * send a list of {signal_class, family, count, avg_confidence}, one entry per
+ * class and family. Returns {classes: {class: detections}, total}. The map
+ * has no prototype, so a class named like an inherited property ("constructor")
+ * counts like any other; anything but a list (a failed fetch) counts nothing. */
+function mlDistribution(list) {
+    var classes = Object.create(null), total = 0;
+    if (Array.isArray(list)) {
+        for (var i = 0; i < list.length; i++) {
+            var entry = list[i];
+            if (!entry || !entry.signal_class) continue;
+            var count = Number(entry.count) || 0;
+            classes[entry.signal_class] = (classes[entry.signal_class] || 0) + count;
+            total += count;
+        }
+    }
+    return { classes: classes, total: total };
+}
+
 AdminPanel.prototype._runMLAnalysis = function() {
     var s = this;
     var btn = document.getElementById("ml-advisor-refresh");
@@ -4954,7 +4973,7 @@ AdminPanel.prototype._runMLAnalysis = function() {
         s.apiFetch("/api/detections/correlations/summary?hours=24").catch(function() { return {}; }),
         s.apiFetch("/api/bluetooth/stats").catch(function() { return {}; }),
     ]).then(function(results) {
-        var dist = results[0] || {};
+        var dist = mlDistribution(results[0]);
         var anomSummary = results[1] || {};
         var training = results[2] || {};
         var nodes = results[3] || [];
