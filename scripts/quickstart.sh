@@ -4033,11 +4033,13 @@ def cmd_engine_image(argv):
 
 def cmd_engine_run(argv):
     """engine-run --image I --project P --op OP [--env-file F] [--bridge ID]
-    [--record-file F] [--audit-at N]: engine source on fd 3, reply JSON on
-    stdout. --audit-at: the facts also name the audit entry N's chain tag
-    (phase2-notes F-D21)."""
+    [--record-file F] [--audit-at N] [--ids ID,...]: engine source on fd 3,
+    reply JSON on stdout. --audit-at: the facts also name the audit entry
+    N's chain tag (phase2-notes F-D21). --ids: the lifecycle ids the facts
+    list even past their cap (the ids the caller acts on)."""
     a = parse_flags(argv, {"image": True, "project": True, "op": True, "env-file": True,
-                           "bridge": True, "record-file": True, "audit-at": True})
+                           "bridge": True, "record-file": True, "audit-at": True,
+                           "ids": True})
     source = read_fd3()
     op = a.get("op", "facts")
     extra = {}
@@ -4045,6 +4047,10 @@ def cmd_engine_run(argv):
         extra["candidates"] = build_candidates(a.get("env_file"), a.get("bridge", ""))
         if (a.get("audit_at") or "").isdigit():
             extra["audit_at"] = [int(a["audit_at"])]
+        ids = [x for x in re.split(r"[\s,]+", a.get("ids") or "")
+               if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z(-[0-9]{1,6})?", x)]
+        if ids:
+            extra["ids"] = ids
     elif op == "write-record":
         rec = json.loads(read_text(a["record_file"]) or "{}")
         extra["record"] = rec
@@ -4668,7 +4674,7 @@ def cmd_journal_new(argv):
         journal_archive(d, old)
     op = a.get("op", "upgrade")
     jid = a.get("jid") or new_journal_id(d, op)
-    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z(-[0-9]+)?", jid):
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z(-[0-9]{1,6})?", jid):
         sys.exit("lc_tool journal-new: --jid is not a journal id")
     log = new_log(d, op, jid)
     iid = mint_install_id(d, a.get("install_id") or "")
@@ -5908,6 +5914,30 @@ def health_of(status):
     return m.group(1).replace("health: ", "") if m else "no healthcheck"
 
 
+def lifecycle_entry(r):
+    """A facts lifecycle.replaced entry as --status shows it ("partial":
+    its size is at least bytes)."""
+    e = {"id": r.get("id"), "volume": r.get("volume"), "phase": r.get("phase"),
+         "bytes": r.get("bytes")}
+    if r.get("partial"):
+        e["partial"] = True
+    return e
+
+
+def lifecycle_more(lc):
+    """The facts' lifecycle.more: {volume: {staging, replaced_done,
+    replaced_none, replaced_other}}, the entries past the listing's cap
+    (counts only)."""
+    more = lc.get("more") if isinstance(lc, dict) else None
+    out = {}
+    for vol, m in sorted((more if isinstance(more, dict) else {}).items()):
+        if isinstance(m, dict):
+            out[str(vol)] = dict((k, m[k] if isinstance(m.get(k), int) and m[k] > 0 else 0)
+                                 for k in ("staging", "replaced_done", "replaced_none",
+                                           "replaced_other"))
+    return out
+
+
 def human_bytes(n):
     for unit in ("B", "KB", "MB", "GB"):
         if n < 1024 or unit == "GB":
@@ -6028,8 +6058,8 @@ def cmd_status(argv):
             if v in markers:
                 markers[v] = {"unparsed": True}
     lifecycle = (facts or {}).get("lifecycle") or {}
-    replaced = [{"id": r.get("id"), "volume": r.get("volume"), "phase": r.get("phase"),
-                 "bytes": r.get("bytes")} for r in lifecycle.get("replaced") or []]
+    replaced = [lifecycle_entry(r) for r in lifecycle.get("replaced") or []]
+    replaced_more = lifecycle_more(lifecycle)
     rpl = read_json_file(a["rp_list"]) if a.get("rp_list") else None
     rpl = rpl if isinstance(rpl, dict) else {}
     points = rpl.get("restore_points") or []
@@ -6118,7 +6148,8 @@ def cmd_status(argv):
                "schema": schema, "health": health, "journal": jinfo, "next": nxt,
                "held": held, "markers": markers, "last_auto_rollback": last_auto_rollback(j),
                "restore_points": points, "incomplete_restore_points": incomplete,
-               "replaced": replaced, "finish_pending": fp, "rollback_cmd": rollback_cmd,
+               "replaced": replaced, "replaced_more": replaced_more, "finish_pending": fp,
+               "rollback_cmd": rollback_cmd,
                "tls": tls, "missing_roots": rpl.get("missing_roots") or [],
                "others": [{"project": p.name, "kind": p.kind, "state": p.state,
                            "folder": p.folder or None} for p in sorted(others,
@@ -6209,10 +6240,17 @@ def cmd_status(argv):
         by_id.setdefault(r["id"], []).append(r)
     for rid, rs in sorted(by_id.items()):
         say("  kept      .sigrift-replaced-%s in %s; remove with --rollback --finish" % (
-            esc(rid), " and ".join("%s (%s%s)" % (esc(r["volume"]), human_bytes(r.get("bytes") or 0),
-                                                  "" if r.get("phase") == "done" else
-                                                  ", phase %s" % esc(r.get("phase")))
+            esc(rid), " and ".join("%s (%s%s%s)" % (esc(r["volume"]),
+                                                    "at least " if r.get("partial") else "",
+                                                    human_bytes(r.get("bytes") or 0),
+                                                    "" if r.get("phase") == "done" else
+                                                    ", phase %s" % esc(r.get("phase")))
                                    for r in rs)))
+    for vol, m in sorted(replaced_more.items()):
+        n = m["replaced_done"] + m["replaced_none"] + m["replaced_other"]
+        if n:
+            say("  kept      and %d more .sigrift-replaced-* in %s; remove with --rollback "
+                "--finish" % (n, esc(vol)))
     say("  TLS       %s" % tls_line(d))
     for p in sorted(others, key=lambda p: p.name):
         say("  others    %s (%s, %s, %s)" % (p.name, p.kind, p.state, p.folder or "folder not known"))
@@ -9284,7 +9322,8 @@ def op_facts(req):
     # Phase 3's kept pre-migration copy.
     extra = globals().get("st_facts_extra")
     if extra is not None:
-        out.update(extra(data_dir, req.get("secrets_dir") or SECRETS_DIR, req.get("edge_dir")))
+        out.update(extra(data_dir, req.get("secrets_dir") or SECRETS_DIR, req.get("edge_dir"),
+                         req.get("ids")))
     conn = None
     if os.path.isfile(db):
         info = out["db"]
@@ -9467,10 +9506,12 @@ PY
 }
 
 # lc_engine IMAGE PROJECT OP [ENV_FILE [BRIDGE_CONTAINER]] prints the
-# engine's JSON reply (exit 1 when it is not ok).
+# engine's JSON reply (exit 1 when it is not ok). LC_FACTS_IDS (ids, space
+# or comma separated): the lifecycle ids the facts list even past their
+# cap of 32 per volume and kind (the ids the caller acts on).
 lc_engine() {
     lc_engine_source | lc_tool engine-run --image "$1" --project "$2" --op "$3" \
-        --env-file "${4:-}" --bridge "${5:-}"
+        --env-file "${4:-}" --bridge "${5:-}" --ids "${LC_FACTS_IDS:-}"
 }
 
 # lc_engine_image_info IMAGE prints {"newest_migration": N, ...}: the
@@ -11118,8 +11159,8 @@ HOLD_HEADER = "# SigRift hold stub"
 DATA_DIR = "/app/src/sigrift/bridge/data"
 SECRETS_DIR = "/app/secrets"
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-rc(\d+))?")
-ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z(-[0-9]+)?\Z")
-FULL_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]{1,40}-full(-[0-9]+)?\Z")
+ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z(-[0-9]{1,6})?\Z")
+FULL_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]{1,40}-full(-[0-9]{1,6})?\Z")
 FRAME_MAX = 1 << 20
 FRAME_LIMIT = 2 << 20
 MONITOR_STEP = 64 << 20
@@ -13156,6 +13197,9 @@ def space_plan(d, project, kind, state, excl, rp_id, migrations, auto_rollback=T
     used = {"older_points": sum(p.bytes() for p in list_points(d) if p.kind == "full"),
             "replaced": sum(x.get("bytes") or 0 for x in sizes.get("replaced") or []),
             "premigration": sum(x.get("bytes") or 0 for x in sizes.get("premigration") or [])}
+    # A copy past the walk's cap is sized as at least what was counted.
+    if any(x.get("partial") for x in sizes.get("replaced") or []):
+        used["replaced_at_least"] = True
     plan = {"ok": True, "kind": kind, "root": root, "same_fs": same, "est": est, "rp": rp,
             "dv": dv, "st": st, "free": free_h, "reserve": rh, "docker_free": free_d,
             "docker_reserve": rd, "used": used, "remedies": [], "operator_options": [],
@@ -13194,7 +13238,8 @@ def space_plan(d, project, kind, state, excl, rp_id, migrations, auto_rollback=T
     opts = []
     rep = used["replaced"]
     if rep:
-        opts.append({"kind": "finish", "bytes": rep})
+        opts.append(dict({"kind": "finish", "bytes": rep},
+                         **({"at_least": True} if used.get("replaced_at_least") else {})))
     cap_est = int((classes.get("captures") or 0) * ratio.get("captures", 1.0) * 1.10)
     if kind != "rollback" and not cap_excluded and cap_est:
         opts.append({"kind": "exclude", "bytes": cap_est})
@@ -13229,7 +13274,8 @@ def space_refusal(d, kind, plan, cmd=None):
                "anything, and only %s is free there once a %s reserve is kept."
                % (human(plan.get("st")), fs, human(plan["docker_free"]),
                   human(plan["docker_reserve"])),
-               ["copies kept by earlier rollbacks: %s" % (
+               ["copies kept by earlier rollbacks: %s%s" % (
+                   "at least " if reps and reps[0].get("at_least") else "",
                    human(reps[0]["bytes"]) if reps else "none")],
                next_cmd=lifecycle_cmd("--rollback --finish", d) if reps else "docker system df")
     what = ("the restore point this upgrade takes first" if kind == "upgrade" else
@@ -13239,15 +13285,17 @@ def space_refusal(d, kind, plan, cmd=None):
     details = ["restore point  ~%s (%s database, %s captures, %s other)" % (
         human(plan["rp"]), human(est.get("db")), human(est.get("captures")),
         human(est.get("other"))),
-        "already in use: older restore points %s, copies kept by rollbacks %s, pre-migration "
-        "copies %s" % (human(plan["used"]["older_points"]), human(plan["used"]["replaced"]),
-                       human(plan["used"]["premigration"]))]
+        "already in use: older restore points %s, copies kept by rollbacks %s%s, pre-migration "
+        "copies %s" % (human(plan["used"]["older_points"]),
+                       "at least " if plan["used"].get("replaced_at_least") else "",
+                       human(plan["used"]["replaced"]), human(plan["used"]["premigration"]))]
     nxt = None
     for o in plan["operator_options"]:
         if o["kind"] == "finish":
             full = lifecycle_cmd("--rollback --finish", d)
-            line = "%s frees %s" % ("bash install-release.sh --rollback --finish" if os.environ.get(
-                "LC_INSTALLER") != "quickstart" else full, human(o["bytes"]))
+            line = "%s frees %s%s" % ("bash install-release.sh --rollback --finish" if os.environ.get(
+                "LC_INSTALLER") != "quickstart" else full, "at least " if o.get("at_least") else "",
+                human(o["bytes"]))
         elif o["kind"] == "exclude":
             line = ("--exclude iq,pcap leaves %s of captures out of the restore point (they "
                     "stay in place)" % human(o["bytes"]))
@@ -13729,14 +13777,29 @@ def list_snapshots_json(d, verify=None):
         facts = json.loads(os.environ.get("LC_FACTS_JSON") or "{}") or {}
     except ValueError:
         facts = {}
-    replaced = [{"id": r.get("id"), "volume": r.get("volume"), "phase": r.get("phase"),
-                 "bytes": r.get("bytes")}
-                for r in ((facts.get("lifecycle") or {}).get("replaced") or [])]
+    lc = facts.get("lifecycle") if isinstance(facts, dict) else None
+    lc = lc if isinstance(lc, dict) else {}
+    replaced = []
+    for r in lc.get("replaced") or []:
+        e = {"id": r.get("id"), "volume": r.get("volume"), "phase": r.get("phase"),
+             "bytes": r.get("bytes")}
+        if r.get("partial"):
+            e["partial"] = True
+        replaced.append(e)
+    # The copies past the facts' cap of 32 per volume: counted, not listed.
+    more = lc.get("more") if isinstance(lc.get("more"), dict) else {}
+    replaced_more = {}
+    for vol, m in sorted(more.items()):
+        if isinstance(m, dict):
+            n = sum(m[k] for k in ("replaced_done", "replaced_none", "replaced_other")
+                    if isinstance(m.get(k), int) and m[k] > 0)
+            if n:
+                replaced_more[str(vol)] = n
     fp = [{"id": x.get("id"), "bytes": x.get("bytes"),
            "finish_cmd": lifecycle_cmd("--rollback --finish", d)}
           for x in (host_record(d) or {}).get("finish_pending") or [] if isinstance(x, dict)]
     return {"format": 1, "restore_points": rps, "incomplete_restore_points": inc,
-            "replaced": replaced, "finish_pending": fp,
+            "replaced": replaced, "replaced_more": replaced_more, "finish_pending": fp,
             "missing_roots": points_root_missing(d)}
 
 
@@ -13805,9 +13868,13 @@ def cmd_rp_list(a):
         for r in out["incomplete_restore_points"]:
             say("%-36s incomplete  %s" % (r["id"], r["path"]))
         for r in out["replaced"]:
-            say("replaced %s in %s (phase %s, %s): %s"
-                % (esc(r["id"]), esc(r["volume"]), esc(r["phase"]), human(r["bytes"]),
+            say("replaced %s in %s (phase %s, %s%s): %s"
+                % (esc(r["id"]), esc(r["volume"]), esc(r["phase"]),
+                   "at least " if r.get("partial") else "", human(r["bytes"]),
                    lifecycle_cmd("--rollback --finish", d)))
+        for vol, n in sorted(out["replaced_more"].items()):
+            say("replaced and %d more .sigrift-replaced-* in %s: %s"
+                % (n, esc(vol), lifecycle_cmd("--rollback --finish", d)))
     if verify and any(r["status"] == "damaged" for r in out["restore_points"]):
         sys.exit(1)
 
@@ -14175,7 +14242,19 @@ def cmd_discard_staging(a):
 
 
 def cmd_finish(a):
-    extra = {"ids": [a["id"]]} if a.get("id") else {}
+    """finish [--id ID | --all] [--staging all|ID,...]: the replaced copy
+    ID in every volume, or every valid-id copy (--all, or no --id and no
+    --staging), then the staging copies --staging names that no journal
+    needs (the engine checks)."""
+    if a.get("id"):
+        extra = {"ids": [a["id"]]}
+    elif a.get("staging") and not a.get("all"):
+        extra = {"ids": []}
+    else:
+        extra = {}
+    if a.get("staging"):
+        extra["staging"] = True if a["staging"] == "all" else [
+            x for x in a["staging"].split(",") if x]
     r = both("finish", a, extra, order=tuple(reversed(parts_arg(a))))
     r["freed_bytes"] = sum(x.get("freed_bytes") or 0 for x in r.values())
     put_result(r)
@@ -14855,7 +14934,7 @@ class StateDir(object):
 
     def sub(self, name, create=False):
         """ops/NAME as a checked directory fd."""
-        if not re.fullmatch(r"(\.pending-[0-9a-f]{16}|[0-9]{8}T[0-9]{6}Z(-[0-9]+)?)", name):
+        if not re.fullmatch(r"(\.pending-[0-9a-f]{16}|[0-9]{8}T[0-9]{6}Z(-[0-9]{1,6})?)", name):
             raise Failed("files", "not an op directory name")
         fd, _c = sd_open_at(self.ops_fd, name, os.path.join(self.ops, name), create)
         return fd
@@ -16095,7 +16174,7 @@ def cmd_ar_forget(a):
     try:
         for name in [x for x in (a.get("jid"), a.get("pending")) if x]:
             name = os.path.basename(name)
-            if not re.fullmatch(r"(\.pending-[0-9a-f]{16}|[0-9]{8}T[0-9]{6}Z(-[0-9]+)?)", name):
+            if not re.fullmatch(r"(\.pending-[0-9a-f]{16}|[0-9]{8}T[0-9]{6}Z(-[0-9]{1,6})?)", name):
                 continue
             if os.path.lexists(os.path.join(sd.ops, name)):
                 rmtree_at(sd.ops_fd, name)
@@ -17315,7 +17394,7 @@ COMMANDS = {
     "discard-staging": (cmd_discard_staging, {"dir": True, "project": True, "image": True,
                                               "rb-id": True, "rp": True, "volumes": True}),
     "finish": (cmd_finish, {"dir": True, "project": True, "image": True, "id": True,
-                            "volumes": True}),
+                            "volumes": True, "staging": True, "all": False}),
     "reclaim": (cmd_reclaim, {"project": True, "image": True, "name": True, "bytes": True,
                               "mtime-ns": True}),
     "export-audit": (cmd_export_audit, {"project": True, "image": True, "after": True,
@@ -17480,9 +17559,9 @@ ST_STAGED = ".sigrift-staged"
 ST_CARRIED = ".sigrift-carried"
 ST_PHASE = ".sigrift-phase"
 ST_PCAP_AFTER = ".sigrift-pcap-after-rp"
-ST_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z(-[0-9]+)?\Z")
+ST_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z(-[0-9]{1,6})?\Z")
 # A marker id: a rollback or import id (ST_ID) or an archive id (uuid4).
-ST_MARK_ID = re.compile(r"([0-9]{8}T[0-9]{6}Z(-[0-9]+)?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
+ST_MARK_ID = re.compile(r"([0-9]{8}T[0-9]{6}Z(-[0-9]{1,6})?|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
                         r"[0-9a-f]{4}-[0-9a-f]{12})\Z")
 ST_MARK_OPS = ("rollback", "move", "import")
 # The parts a restore point may hold (phase2-spec 1.2) and the request
@@ -17492,7 +17571,7 @@ ST_VOLUMES = (("bridge_secrets", "secrets_dir"), ("bridge_data", "data_dir"),
 # The only owners the pki part restores (its members lines carry "o").
 ST_PKI = "opt-sigrift-pki"
 ST_PKI_OWNERS = ("0:0", "1500:1500")
-ST_RP_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]{1,40}-full(-[0-9]+)?\Z")
+ST_RP_ID = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9._-]{1,40}-full(-[0-9]{1,6})?\Z")
 ST_FRAME_MAX = 1 << 20
 ST_HEARTBEAT = 5.0
 ST_SPACE_STEP = 64 << 20
@@ -17505,6 +17584,9 @@ ST_PHASES = ("none", "out", "out-done", "in-done", "kept-done", "done",
 # then at least what was counted).
 ST_SMALL_JSON = 16 << 10
 ST_WALK_LIMIT = 1000000
+# The facts list at most this many lifecycle entries per volume and kind
+# (st_lifecycle's cap; the rest are counted in lifecycle.more).
+ST_LIST_MAX = 32
 # st_rmtree keeps the fds of at most this many levels below the top open.
 # With the top's own, one more while it opens a level, and the one
 # os.scandir duplicates, that is at most ST_RMTREE_FDS + 3 fds at once.
@@ -18194,7 +18276,7 @@ def st_marker_info(root):
     return obj if state == "ok" and isinstance(obj, dict) else {"unparsed": True}
 
 
-def st_lifecycle(roots):
+def st_lifecycle(roots, cap=None, keep=()):
     """{replaced: [{volume, id, phase, bytes}], staging: [{volume, id, staged, carried}]}.
 
     Only what a rollback or import makes is listed: a real directory (not
@@ -18205,14 +18287,23 @@ def st_lifecycle(roots):
     carried files are read only when regular and small
     (st_read_small_json): edge_data's root is the RF scanner's data
     directory. Each volume's sizes walk at most ST_WALK_LIMIT entries
-    ("partial": the size is at least bytes)."""
+    ("partial": the size is at least bytes).
+
+    CAP (the facts, which travel through argv and the environment): at
+    most CAP entries per volume and kind, the newest ids first, plus every
+    entry whose id is in KEEP (the ids the caller acts on). The rest are
+    counted, unsized, in more: {volume: {staging, replaced_done,
+    replaced_none, replaced_other}}, a key present only when something was
+    left out."""
     out = {"replaced": [], "staging": []}
+    more = {}
+    keep = set(x for x in keep or () if isinstance(x, str))
     for vol, root in roots:
         try:
             names = sorted(os.listdir(root))
         except OSError:
             continue
-        budget = ST_WALK_LIMIT
+        found = {"replaced": [], "staging": []}
         for n in names:
             if n.startswith(ST_REPLACED):
                 kind, rid = "replaced", n[len(ST_REPLACED):]
@@ -18228,27 +18319,55 @@ def st_lifecycle(roots):
                     continue
             except OSError:
                 continue
-            size, walked, complete = st_tree_size(p, max(budget, 0))
-            budget -= walked
-            if kind == "replaced":
-                ph, state = st_read_small_json(os.path.join(p, ST_PHASE))
-                phase = "none" if state == "absent" else (
-                    ph["phase"] if state == "ok" and isinstance(ph, dict)
-                    and ph.get("phase") in ST_PHASES and ph["phase"] != "none"
-                    else "unparsed")
-                entry = {"volume": vol, "id": rid, "phase": phase, "bytes": size}
-            else:
-                try:
-                    staged = stat.S_ISREG(os.lstat(os.path.join(p, ST_STAGED)).st_mode)
-                except OSError:
-                    staged = False
-                c, cs = st_read_small_json(os.path.join(p, ST_CARRIED))
-                entry = {"volume": vol, "id": rid, "staged": staged,
-                         "carried": bool(cs == "ok" and isinstance(c, dict) and c.get("complete")),
-                         "bytes": size}
-            if not complete:
-                entry["partial"] = True
-            out[kind].append(entry)
+            found[kind].append((rid, p))
+        listed = set()
+        for kind in ("replaced", "staging"):
+            if cap is None:
+                listed.update((kind, rid) for rid, _ in found[kind])
+                continue
+            n = 0
+            for rid, _ in reversed(found[kind]):
+                if rid in keep:
+                    listed.add((kind, rid))
+                elif n < cap:
+                    listed.add((kind, rid))
+                    n += 1
+        budget = ST_WALK_LIMIT
+        for kind in ("replaced", "staging"):
+            for rid, p in found[kind]:
+                if kind == "replaced":
+                    ph, state = st_read_small_json(os.path.join(p, ST_PHASE))
+                    phase = "none" if state == "absent" else (
+                        ph["phase"] if state == "ok" and isinstance(ph, dict)
+                        and ph.get("phase") in ST_PHASES and ph["phase"] != "none"
+                        else "unparsed")
+                if (kind, rid) not in listed:
+                    m = more.setdefault(vol, {"staging": 0, "replaced_done": 0,
+                                              "replaced_none": 0, "replaced_other": 0})
+                    if kind == "staging":
+                        m["staging"] += 1
+                    else:
+                        m["replaced_" + (phase if phase in ("done", "none") else "other")] += 1
+                    continue
+                size, walked, complete = st_tree_size(p, max(budget, 0))
+                budget -= walked
+                if kind == "replaced":
+                    entry = {"volume": vol, "id": rid, "phase": phase, "bytes": size}
+                else:
+                    try:
+                        staged = stat.S_ISREG(os.lstat(os.path.join(p, ST_STAGED)).st_mode)
+                    except OSError:
+                        staged = False
+                    c, cs = st_read_small_json(os.path.join(p, ST_CARRIED))
+                    entry = {"volume": vol, "id": rid, "staged": staged,
+                             "carried": bool(cs == "ok" and isinstance(c, dict)
+                                             and c.get("complete")),
+                             "bytes": size}
+                if not complete:
+                    entry["partial"] = True
+                out[kind].append(entry)
+    if more:
+        out["more"] = more
     return out
 
 
@@ -18263,20 +18382,25 @@ def st_premigration(data):
     return {"bytes": s.st_size, "mtime_ns": s.st_mtime_ns}
 
 
-def st_facts_extra(data_dir, secrets_dir, edge_dir=None):
+def st_facts_extra(data_dir, secrets_dir, edge_dir=None, ids=None):
     """The facts additions of phase1b-spec 1.2 (hook 4). EDGE_DIR (a source
     install's edge_data, mounted read-only): its staging and replaced
     copies are listed too. Its marker is not read: a rollback or import
     marks edge_data between the two bridge volumes (st_marked_roots) and
     unmarks it in the same order, so a marker left in edge_data always has
     one in a bridge volume beside it, and --reactivate reads every marker
-    the facts list as this install's move marker."""
+    the facts list as this install's move marker. The facts travel through
+    argv and the environment (Linux caps one string at 128 KiB), so the
+    lifecycle entries are capped at ST_LIST_MAX per volume and kind; IDS
+    (the request's "ids": the rollback, import or finish ids the caller
+    acts on) are always listed."""
     roots = [("bridge_data", data_dir), ("bridge_secrets", secrets_dir)]
     if edge_dir:
         roots.append(("edge_data", edge_dir))
+    keep = [x for x in ids if isinstance(x, str)] if isinstance(ids, list) else []
     return {"markers": {"bridge_data": st_marker_info(data_dir),
                         "bridge_secrets": st_marker_info(secrets_dir)},
-            "lifecycle": st_lifecycle(roots),
+            "lifecycle": st_lifecycle(roots, ST_LIST_MAX, keep),
             "premigration": st_premigration(data_dir)}
 
 
@@ -18703,6 +18827,15 @@ def st_pcap_after(conn, tables):
     return max(int(seq), int(mx), 0)
 
 
+def st_size_entry(x, keys):
+    """KEYS of lifecycle entry X, and "partial" when its size is only a
+    lower bound (the walk's cap was reached)."""
+    e = dict((k, x[k]) for k in keys)
+    if x.get("partial"):
+        e["partial"] = True
+    return e
+
+
 def st_sizes(data, secrets, excluded_patterns):
     by_top, classes = {}, {"db": 0, "captures": 0, "other": 0}
     excluded = {"backups": 0, "exports": 0, "premigration": 0, "forensic": 0}
@@ -18743,9 +18876,9 @@ def st_sizes(data, secrets, excluded_patterns):
         sec_total += s.st_size
     return {"bridge_data": {"total_raw": total, "by_top": by_top, "classes": classes,
                             "excluded": excluded, "premigration": premig,
-                            "replaced": [{"id": x["id"], "bytes": x["bytes"], "phase": x["phase"]}
+                            "replaced": [st_size_entry(x, ("id", "bytes", "phase"))
                                          for x in lc["replaced"]],
-                            "staging": [{"id": x["id"], "bytes": x["bytes"]}
+                            "staging": [st_size_entry(x, ("id", "bytes"))
                                         for x in lc["staging"]]},
             "bridge_secrets": {"total_raw": sec_total}}
 
@@ -20720,13 +20853,58 @@ def st_op_discard_staging(req, out):
     return {"format": 1, "ok": True, "op": "discard-staging", "volume": vol, "removed": removed}
 
 
+def st_finish_staging(req, vol, V):
+    """The staging copies finish removes in V (request "staging": a list of
+    ids, or true for every one): real directories .sigrift-restore-<id>
+    with a valid id. Refused while a restore marker is in a bridge volume
+    or V (an operation may still need its staging), and for a staging copy
+    whose same-id replaced copy is in a phase other than done (its swap
+    began). Never in the pki part (the facts never list it)."""
+    want = req.get("staging")
+    if not want or vol == ST_PKI:
+        return []
+    for root in (req.get("data_dir"), req.get("secrets_dir"), V):
+        if root and os.path.lexists(os.path.join(root, ST_MARKER)):
+            raise StError("marker", "a restore marker is in %s, so its staging stays"
+                          % (vol if root == V else "a bridge volume"))
+    if want is True:
+        ids = [n[len(ST_RESTORE):] for n in st_entries(V)
+               if n.startswith(ST_RESTORE) and ST_ID.match(n[len(ST_RESTORE):])]
+    elif isinstance(want, list):
+        ids = want
+    else:
+        raise StError("unsafe", "staging is neither a list of ids nor true")
+    out = []
+    for rid in ids:
+        if not ST_ID.match(str(rid)):
+            raise StError("unsafe", "not a rollback id: %r" % str(rid)[:40])
+        S = os.path.join(V, ST_RESTORE + rid)
+        try:
+            if not stat.S_ISDIR(os.lstat(S).st_mode):
+                continue
+        except OSError:
+            continue
+        P = os.path.join(V, ST_REPLACED + rid)
+        if os.path.lexists(P):
+            phase, _ = st_phase(P)
+            if phase != "done":
+                raise StError("phase", "a swap of %s has started in %s (%s is in phase %s)"
+                              % (rid, vol, os.path.basename(P), phase))
+        out.append((rid, S))
+    return out
+
+
 def st_op_finish(req, out):
+    """Remove the replaced copies IDS (every valid-id one when ids is
+    None) in phase done or none, then the staging copies of
+    st_finish_staging (checked before anything is removed)."""
     vol, V = st_volume_root(req)
     ids = req.get("ids")
     if ids is None:
         ids = [n[len(ST_REPLACED):] for n in st_entries(V)
                if n.startswith(ST_REPLACED) and ST_ID.match(n[len(ST_REPLACED):])]
-    freed, removed = 0, []
+    staging = st_finish_staging(req, vol, V)
+    freed, removed, removed_staging = 0, [], []
     for rid in ids:
         if not ST_ID.match(str(rid)):
             raise StError("unsafe", "not a rollback id: %r" % str(rid)[:40])
@@ -20752,9 +20930,18 @@ def st_op_finish(req, out):
                           % (os.path.basename(P), vol))
         removed.append(rid)
         out.step(members=1)
+    for rid, S in staging:
+        freed += st_tree_bytes(S)
+        st_rmtree(S)
+        if os.path.lexists(S):
+            raise StError("left", "%s in %s could not be removed completely (a mode or "
+                          "a mount there forbids it); what is left stays"
+                          % (os.path.basename(S), vol))
+        removed_staging.append(rid)
+        out.step(members=1)
     st_fsync_dir(V)
     return {"format": 1, "ok": True, "op": "finish", "volume": vol, "freed_bytes": freed,
-            "removed": removed}
+            "removed": removed, "removed_staging": removed_staging}
 
 
 def st_op_reclaim(req, out):
@@ -22018,6 +22205,8 @@ lc_rb_cache_facts() {
 }
 
 lc_replaced_bytes() {
+    # The facts list the id asked for even past their cap.
+    local LC_FACTS_IDS="$1"
     lc_rb_cache_facts
     python3 -I -c 'import json, sys
 try:
@@ -22043,9 +22232,15 @@ lc_step_ab_hold() {
 
 # lc_rb_has_replaced — 0 when a volume holds this rollback's replaced copy,
 # 1 when none does, 2 when the volumes could not be read (never "none").
+# The facts list the rollback's own id past their cap; if it is still not
+# listed while the listing was cut (lifecycle.more), 0: the unswap of a
+# volume without the copy only removes the staging, so it is safe either
+# way, and the undo never stops on what it cannot tell.
 lc_rb_has_replaced() {
-    local f
-    f=$(lc_engine_source | lc_tool engine-run --image "$(lc_rb_engine)" --project "$LC_PROJECT" --op facts 2>/dev/null) || return 2
+    local f rb
+    rb=$(lc_jget rb_id)
+    f=$(lc_engine_source | lc_tool engine-run --image "$(lc_rb_engine)" --project "$LC_PROJECT" --op facts \
+        --ids "$rb" 2>/dev/null) || return 2
     python3 -I -c 'import json, sys
 try:
     f = json.loads(sys.argv[1] or "{}")
@@ -22053,7 +22248,10 @@ except ValueError:
     sys.exit(2)
 if not isinstance(f, dict) or not isinstance(f.get("lifecycle"), dict):
     sys.exit(2)
-sys.exit(0 if any(x.get("id") == sys.argv[2] for x in f["lifecycle"].get("replaced") or []) else 1)' "$f" "$(lc_jget rb_id)"
+lc = f["lifecycle"]
+if any(x.get("id") == sys.argv[2] for x in lc.get("replaced") or []):
+    sys.exit(0)
+sys.exit(0 if lc.get("more") else 1)' "$f" "$rb"
 }
 
 # lc_step_ab_mark — the marker goes into both volumes whenever the
@@ -22464,8 +22662,12 @@ sys.exit(0 if isinstance(f, dict) and isinstance(f.get("lifecycle"), dict)
 # names the Docker volume and the TROUBLESHOOTING.md section for what it
 # found (a leftover directory: how to remove it; a marker: what to check
 # first), and every value read from the volumes is escaped (Appendix C).
+# The facts list at most 32 entries per volume and kind: the ones past
+# that are counted in lifecycle.more, and refused the same way. A staging
+# directory (listed or counted) points to --rollback --finish, which
+# removes it; everything else to --status.
 lc_rb_leftovers() {
-    local out vol name section
+    local out vol name section next
     out=$(python3 -I -c 'import json, sys
 def esc(t):
     return "".join("\\x%02x" % ord(c) if ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f else
@@ -22475,29 +22677,50 @@ try:
 except ValueError:
     f = {}
 lc = f.get("lifecycle") or {}
-def hold(vol, what):
-    print("%s\t%s holds %s" % (esc(vol), esc(vol), esc(what)))
+more = lc.get("more") if isinstance(lc.get("more"), dict) else {}
+def count(vol, key):
+    n = (more.get(vol) or {}).get(key) if isinstance(more.get(vol), dict) else 0
+    return n if isinstance(n, int) and n > 0 else 0
+def hold(vol, what, nxt="status"):
+    print("%s\t%s\t%s holds %s" % (esc(vol), nxt, esc(vol), esc(what)))
     sys.exit()
-if sys.argv[2] != "replaced":
+finish = sys.argv[2] == "replaced"
+if not finish:
     for vol, m in sorted((f.get("markers") or {}).items()):
         if m:
             hold(vol, ".sigrift-restore-incomplete (%s %s)" % (m.get("op") or "?", m.get("id") or "?"))
     for s in lc.get("staging") or []:
-        hold(s.get("volume"), ".sigrift-restore-%s" % s.get("id"))
+        hold(s.get("volume"), ".sigrift-restore-%s" % s.get("id"), "finish")
+    for vol in sorted(more):
+        if count(vol, "staging"):
+            hold(vol, "%d more .sigrift-restore-* directories" % count(vol, "staging"), "finish")
 for r in lc.get("replaced") or []:
-    if r.get("phase") not in (("done", "none") if sys.argv[2] == "replaced" else ("done",)):
-        hold(r.get("volume"), ".sigrift-replaced-%s (phase %s)" % (r.get("id"), r.get("phase")))' \
+    if r.get("phase") not in (("done", "none") if finish else ("done",)):
+        hold(r.get("volume"), ".sigrift-replaced-%s (phase %s)" % (r.get("id"), r.get("phase")))
+for vol in sorted(more):
+    n = count(vol, "replaced_other") + (0 if finish else count(vol, "replaced_none"))
+    if n:
+        hold(vol, "%d more .sigrift-replaced-* directories in a phase other than %s" % (
+            n, "done or none" if finish else "done"))' \
         "${LC_FACTS_JSON:-}" "${1:-all}")
     [ -n "$out" ] || return 0
     vol=${out%%$'\t'*}
+    out=${out#*$'\t'}
+    next=${out%%$'\t'*}
+    out=${out#*$'\t'}
     name=$(docker volume ls -q --filter "label=com.docker.compose.project=${LC_PROJECT}" \
         --filter "label=com.docker.compose.volume=${vol}" 2>/dev/null | head -1) || name=""
     section='".sigrift-replaced-* or .sigrift-restore-* in a data volume", says how to remove it'
-    case "${out#*$'\t'}" in
+    case "$out" in
         *" holds .sigrift-restore-incomplete ("*)
             section='"A restore marker without a journal", says what to check before you remove it' ;;
     esac
-    lc_refuse "$(lc_here_cmd --status)" "${out#*$'\t'} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, ${section}."
+    if [ "$next" = finish ]; then
+        next=$(lc_here_cmd --rollback --finish)
+    else
+        next=$(lc_here_cmd --status)
+    fi
+    lc_refuse "$next" "${out} from an earlier restore that no journal here names, so this run does not touch the data${name:+ (in the Docker volume ${name})}; TROUBLESHOOTING.md, ${section}."
 }
 
 # ── --snapshot (6.5) ─────────────────────────────────────────────────
@@ -22581,7 +22804,7 @@ lc_step_snap_record() {
 # ── --rollback --finish (6.4) ────────────────────────────────────────
 
 lc_finish_main() {
-    local engine ids rc=0 total
+    local engine ids rc=0 total plan all staging kept what atleast LC_FACTS_IDS
     lc_lock_acquire . finish
     if [ ! -e .env ]; then
         lc_refuse "$(lc_here_cmd --status)" "$(pwd -P) holds no SigRift ${LC_INSTALL_TYPE:-release} install."
@@ -22590,15 +22813,34 @@ lc_finish_main() {
     lc_tool journal-busy . --finish </dev/null
     engine=$(docker inspect --format '{{.Image}}' "${LC_BRIDGE_CONTAINER:-none}" 2>/dev/null || true)
     [ -n "$engine" ] || engine=$(lc_image_id "ghcr.io/${OWNER}/sigrift-bridge:${LC_FROM_VERSION:-$VERSION}")
+    # The facts list the finish_pending ids even past their cap.
+    LC_FACTS_IDS=$(python3 -I -c 'import json, sys
+try:
+    rec = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    rec = {}
+print(" ".join(str(x.get("id")) for x in (rec.get("finish_pending") or [])
+               if isinstance(x, dict) and x.get("id")))' "${LC_STATE_DIRNAME}/install.json" 2>/dev/null) || LC_FACTS_IDS=""
     lc_facts_or_refuse "$engine"
     lc_rb_leftovers replaced
-    ids=$(python3 -I -c 'import json, sys
+    # One line, fields split by \x1f: the replaced ids (listed, then finish_pending),
+    # "all" when the facts counted more replaced copies than they listed
+    # (finish then also removes every valid-id copy), the staging to remove
+    # (ids, or "all" past the cap; none while a restore marker is there),
+    # "kept" when a marker keeps staging, the bytes, "at least" when that is
+    # a lower bound, and what the dry run names.
+    plan=$(python3 -I -c 'import json, sys
 try:
     f = json.loads(sys.argv[1] or "{}")
 except ValueError:
     f = {}
+lc = f.get("lifecycle") or {}
+more = lc.get("more") if isinstance(lc.get("more"), dict) else {}
+def count(key):
+    return sum(n for m in more.values() if isinstance(m, dict)
+               for n in [m.get(key)] if isinstance(n, int) and n > 0)
 seen = []
-for r in (f.get("lifecycle") or {}).get("replaced") or []:
+for r in lc.get("replaced") or []:
     if r.get("id") not in seen:
         seen.append(r.get("id"))
 try:
@@ -22608,31 +22850,56 @@ except (OSError, ValueError):
 for x in rec.get("finish_pending") or []:
     if isinstance(x, dict) and x.get("id") not in seen:
         seen.append(x.get("id"))
-print(" ".join(seen))' "${LC_FACTS_JSON:-}" "${LC_STATE_DIRNAME}/install.json")
-    if [ -z "$ids" ]; then
+n_rep = count("replaced_done") + count("replaced_none")
+staging = []
+for s in lc.get("staging") or []:
+    if s.get("id") not in staging:
+        staging.append(s.get("id"))
+n_stg = count("staging")
+marker = any((f.get("markers") or {}).values())
+kept = bool(marker and (staging or n_stg))
+stg = "" if marker else ("all" if n_stg else ",".join(staging))
+total = sum(r.get("bytes") or 0 for r in lc.get("replaced") or [])
+if stg:
+    total += sum(s.get("bytes") or 0 for s in lc.get("staging") or [])
+atleast = bool(n_rep or (stg and n_stg) or any(
+    x.get("partial") for x in (lc.get("replaced") or []) + (lc.get("staging") or [])))
+what = []
+if seen:
+    what.append(".sigrift-replaced-" + ", .sigrift-replaced-".join(seen))
+if n_rep:
+    what.append("%d more .sigrift-replaced-*" % n_rep)
+if stg and staging:
+    what.append(".sigrift-restore-" + ", .sigrift-restore-".join(staging))
+if stg and n_stg:
+    what.append("%d more .sigrift-restore-*" % n_stg)
+print("\x1f".join([" ".join(seen), "1" if n_rep else "0", stg, "1" if kept else "0", str(total),
+                 "1" if atleast else "0", ", ".join(what)]))' "${LC_FACTS_JSON:-}" "${LC_STATE_DIRNAME}/install.json")
+    IFS=$'\x1f' read -r ids all staging kept total atleast what <<<"$plan"
+    if [ "$kept" = 1 ]; then
+        echo "WARNING: the .sigrift-restore-* directories stay while a restore marker is there; TROUBLESHOOTING.md, \"A restore marker without a journal\", says what to check first." >&2
+    fi
+    if [ -z "$ids" ] && [ "$all" != 1 ] && [ -z "$staging" ]; then
+        if [ "$kept" = 1 ]; then
+            lc_refuse "$(lc_here_cmd --status)" "only .sigrift-restore-* directories are left, and a restore marker keeps them, so --rollback --finish does not remove them."
+        fi
         echo "==> Nothing to finish: no rollback left a copy in $(pwd -P)'s volumes."
         exit 0
     fi
-    total=$(python3 -I -c 'import json, sys
-try:
-    f = json.loads(sys.argv[1] or "{}")
-except ValueError:
-    f = {}
-print(sum(r.get("bytes") or 0 for r in (f.get("lifecycle") or {}).get("replaced") or []))' "${LC_FACTS_JSON:-}")
     if [ "${LC_DRY_RUN:-0}" = 1 ]; then
-        echo "==> --rollback --finish would remove (--dry-run: nothing was changed): .sigrift-replaced-${ids// /, .sigrift-replaced-} from every volume that holds it ($(lc_human <<<"${total:-0}")); the running stack is not stopped."
+        echo "==> --rollback --finish would remove (--dry-run: nothing was changed): ${what} from every volume that holds it ($([ "$atleast" = 0 ] || printf 'at least ')$(lc_human <<<"${total:-0}")); the running stack is not stopped."
         exit 0
     fi
     lc_journal_vars | lc_tool journal-new --dir . --op finish --steps "${LC_FINISH_STEPS// /,}" \
         --done "" --from "${LC_FROM_VERSION:-$VERSION}" --to "${LC_FROM_VERSION:-$VERSION}" \
         --owner "$OWNER" --project "$LC_PROJECT" --was-running "${LC_WAS_RUNNING:-0}" \
-        --extra "{\"ids\": $(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1].split()))' "$ids"), \"engine_image\": $(lc_json_str "$engine")}" >/dev/null
+        --extra "{\"ids\": $(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1].split()))' "$ids"), \"finish_all\": $([ "$all" = 1 ] && echo true || echo false), \"finish_staging\": $(lc_json_str "$staging"), \"engine_image\": $(lc_json_str "$engine")}" >/dev/null
     lc_run_journal_here || rc=$?
     exit "$rc"
 }
 
 lc_step_finish_delete() {
-    local id total=0 b
+    local id total=0 b staging
     for id in $(lc_tool journal-get . ids </dev/null | tr -d '[]",'); do
         # shellcheck disable=SC2046
         if ! lc_st_step finish --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" --id "$id" \
@@ -22642,6 +22909,20 @@ lc_step_finish_delete() {
         b=$(lc_st_get freed_bytes)
         total=$((total + ${b:-0}))
     done
+    # Decided when the journal started, so --resume repeats it: the copies
+    # past the facts' cap (every valid-id copy), then the staging no
+    # journal names.
+    staging=$(lc_tool journal-get . finish_staging </dev/null) || staging=""
+    if [ "$(lc_tool journal-get . finish_all </dev/null)" = 1 ] || [ -n "$staging" ]; then
+        # shellcheck disable=SC2046
+        if ! lc_st_step finish --dir . --project "$LC_PROJECT" --image "$(lc_rb_engine)" \
+                $([ "$(lc_tool journal-get . finish_all </dev/null)" != 1 ] || printf -- '--all') \
+                ${staging:+--staging "$staging"} $(lc_finish_vols) >/dev/null; then
+            exit "$LC_EXIT_FAILED"
+        fi
+        b=$(lc_st_get freed_bytes)
+        total=$((total + ${b:-0}))
+    fi
     lc_tool journal-set . "bytes=${total}" </dev/null
 }
 

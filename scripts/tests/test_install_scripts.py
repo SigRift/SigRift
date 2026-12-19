@@ -1466,7 +1466,7 @@ def test_the_leftover_refusal_escapes_what_the_volumes_hold_and_names_the_volume
     for script in (QUICKSTART, INSTALL_RELEASE):
         lib = tmp_path / "leftovers.sh"
         lib.write_text(function_text(script, "lc_rb_leftovers")
-                       + 'lc_here_cmd() { echo "x --status"; }\n'
+                       + 'lc_here_cmd() { echo "x $*"; }\n'
                        'lc_refuse() { printf "Next: %s\\n%s\\n" "$1" "$2" >&2; exit 3; }\n'
                        'docker() { [ "$1 $2" = "volume ls" ] && printf "lab_%s\\n" "${7##*=}"; }\n'
                        "LC_PROJECT=lab\n")
@@ -1493,7 +1493,11 @@ def test_the_leftover_refusal_escapes_what_the_volumes_hold_and_names_the_volume
             "earlier restore" in r.stderr, r.stderr
         assert "TROUBLESHOOTING.md, \".sigrift-replaced-* or .sigrift-restore-* in a data " \
             "volume\", says how to remove it." in r.stderr, r.stderr
+        # --rollback --finish removes a staging directory no journal names.
+        assert r.stderr.startswith("Next: x --rollback --finish\n"), r.stderr
         assert run(staging, "replaced").stdout == "ok\n"
+        r = run({"markers": {"bridge_data": marker}, "lifecycle": {}})
+        assert r.stderr.startswith("Next: x --status\n"), r.stderr
         for phase, refused in (("done", False), ("none", False), ("unparsed", True), ("out", True)):
             facts = {"markers": {}, "lifecycle": {"staging": [], "replaced": [
                 {"volume": "edge_data", "id": "20261201T000000Z", "phase": phase}]}}
@@ -1504,6 +1508,141 @@ def test_the_leftover_refusal_escapes_what_the_volumes_hold_and_names_the_volume
                     in r.stderr
             r = run(facts)
             assert (r.returncode == 3) == (phase != "done"), (phase, r.stderr)
+            if phase != "done":
+                assert r.stderr.startswith("Next: x --status\n"), r.stderr
+
+
+def test_the_leftover_refusal_counts_the_entries_past_the_facts_cap(tmp_path):
+    """The facts list at most 32 entries per volume and kind and count the
+    rest in lifecycle.more. lc_rb_leftovers refuses on those counts as it
+    does on listed entries: staging (pointing to --rollback --finish, which
+    removes it), a replaced copy in phase none (but in finish mode) or in
+    any other phase but done (--status). Counted copies in phase done never
+    refuse, as listed ones do not."""
+    for script in (QUICKSTART, INSTALL_RELEASE):
+        lib = tmp_path / "leftovers.sh"
+        lib.write_text(function_text(script, "lc_rb_leftovers")
+                       + 'lc_here_cmd() { echo "x $*"; }\n'
+                       'lc_refuse() { printf "Next: %s\\n%s\\n" "$1" "$2" >&2; exit 3; }\n'
+                       'docker() { [ "$1 $2" = "volume ls" ] && printf "lab_%s\\n" "${7##*=}"; }\n'
+                       "LC_PROJECT=lab\n")
+
+        def run(more, mode="all"):
+            facts = {"markers": {}, "lifecycle": {"staging": [], "replaced": [], "more": {
+                "edge_data": dict({"staging": 0, "replaced_done": 0, "replaced_none": 0,
+                                   "replaced_other": 0}, **more)}}}
+            return subprocess.run([BASH, "-c", f'source "{lib}"; lc_rb_leftovers "$1"; echo ok', "-",
+                                   mode], capture_output=True, text=True,
+                                  env={"PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8",
+                                       "LC_FACTS_JSON": json.dumps(facts)})
+
+        r = run({"staging": 5})
+        assert r.returncode == 3 and r.stderr.startswith("Next: x --rollback --finish\n"), r.stderr
+        assert "edge_data holds 5 more .sigrift-restore-* directories from an earlier restore " \
+            "that no journal here names" in r.stderr and "lab_edge_data" in r.stderr, r.stderr
+        assert run({"staging": 5}, "replaced").stdout == "ok\n"
+        r = run({"replaced_none": 2})
+        assert r.returncode == 3 and r.stderr.startswith("Next: x --status\n"), r.stderr
+        assert "edge_data holds 2 more .sigrift-replaced-* directories in a phase other than " \
+            "done " in r.stderr, r.stderr
+        assert run({"replaced_none": 2}, "replaced").stdout == "ok\n"
+        for mode in ("all", "replaced"):
+            r = run({"replaced_other": 1}, mode)
+            assert r.returncode == 3 and "1 more .sigrift-replaced-* directories" in r.stderr, \
+                (mode, r.stderr)
+            assert run({"replaced_done": 40}, mode).stdout == "ok\n"
+        r = run({"replaced_done": 40, "staging": "x"})  # not a count: ignored
+        assert r.stdout == "ok\n", r.stderr
+
+
+def has_replaced_lib(tmp_path, script):
+    lib = tmp_path / "has_replaced.sh"
+    lib.write_text(function_text(script, "lc_rb_has_replaced")
+                   + "lc_engine_source() { :; }\n"
+                   "lc_rb_engine() { echo img; }\n"
+                   'lc_jget() { [ "$1" = rb_id ] && echo 20261201T000000Z; }\n'
+                   'lc_tool() { printf "%s\\n" "$*" >>"$CALLS"; [ -z "${FAIL:-}" ] || return 1; '
+                   'printf "%s" "$FACTS"; }\n'
+                   "LC_PROJECT=lab\n")
+    return lib
+
+
+def test_rb_has_replaced_asks_for_its_id_and_never_stops_on_a_cut_listing(tmp_path):
+    """lc_rb_has_replaced (the undo's unswap or discard-staging) asks the
+    facts for the rollback's own id, which they list past their cap. If
+    the id is still unlisted while the listing was cut, it answers 0: the
+    unswap of a volume without the copy only removes the staging, so the
+    undo goes on instead of stopping at --resume for as long as the
+    entries stay."""
+    for script in (QUICKSTART, INSTALL_RELEASE):
+        lib = has_replaced_lib(tmp_path, script)
+        calls = tmp_path / "calls"
+
+        def rc(facts, fail=""):
+            calls.write_text("")
+            r = subprocess.run([BASH, "-c", f'source "{lib}"; lc_rb_has_replaced'],
+                               capture_output=True, text=True,
+                               env={"PATH": os.environ["PATH"], "CALLS": str(calls),
+                                    "FACTS": facts if isinstance(facts, str) else json.dumps(facts),
+                                    "FAIL": fail})
+            return r.returncode
+
+        rep = {"volume": "bridge_data", "id": "20261201T000000Z", "phase": "done"}
+        other = dict(rep, id="20261202T000000Z")
+        assert rc({"lifecycle": {"replaced": [rep], "staging": []}}) == 0
+        assert "--op facts --ids 20261201T000000Z" in calls.read_text(), calls.read_text()
+        assert rc({"lifecycle": {"replaced": [other], "staging": []}}) == 1
+        cut = {"edge_data": {"staging": 0, "replaced_done": 40, "replaced_none": 0,
+                             "replaced_other": 0}}
+        assert rc({"lifecycle": {"replaced": [other], "staging": [], "more": cut}}) == 0
+        assert rc({"lifecycle": {"replaced": [], "staging": []}}) == 1
+        assert rc("not json") == 2
+        assert rc({"markers": {}}) == 2
+        assert rc({}, fail="1") == 2
+
+
+def test_finish_delete_follows_its_journal_not_the_facts(tmp_path):
+    """lc_step_finish_delete (run again by --resume) removes each journal
+    id, then, as decided when the journal started, every valid-id copy
+    (finish_all: the facts counted more than they listed) and the staging
+    no journal names (finish_staging); it never reads the facts, so
+    entries planted or removed since do not change what it does."""
+    for script in (QUICKSTART, INSTALL_RELEASE):
+        body = function_text(script, "lc_step_finish_delete")
+        assert "LC_FACTS_JSON" not in body
+        lib = tmp_path / "finish.sh"
+        lib.write_text(body
+                       + "lc_rb_engine() { echo img; }\n"
+                       "lc_finish_vols() { printf -- '--volumes bridge_secrets,bridge_data'; }\n"
+                       'lc_st_step() { printf "%s\\n" "$*" >>"$CALLS"; }\n'
+                       "lc_st_get() { echo 10; }\n"
+                       'lc_tool() { if [ "$1" = journal-get ]; then case "$3" in '
+                       'ids) printf "%s" "$J_IDS" ;; finish_all) printf "%s" "$J_ALL" ;; '
+                       'finish_staging) printf "%s" "$J_STAGING" ;; esac; '
+                       'else printf "%s\\n" "$*" >>"$CALLS"; fi; }\n'
+                       "LC_PROJECT=lab\n")
+        calls = tmp_path / "calls"
+
+        def run(ids, all_, staging):
+            calls.write_text("")
+            r = subprocess.run([BASH, "-c", f'source "{lib}"; lc_step_finish_delete'],
+                               capture_output=True, text=True,
+                               env={"PATH": os.environ["PATH"], "CALLS": str(calls),
+                                    "J_IDS": ids, "J_ALL": all_, "J_STAGING": staging})
+            assert r.returncode == 0, r.stderr
+            return calls.read_text().splitlines()
+
+        base = "finish --dir . --project lab --image img"
+        vols = "--volumes bridge_secrets,bridge_data"
+        assert run('["20261201T000000Z"]', "0", "") == [
+            "%s --id 20261201T000000Z %s" % (base, vols), "journal-set . bytes=10"]
+        assert run('["20261201T000000Z"]', "1", "all") == [
+            "%s --id 20261201T000000Z %s" % (base, vols),
+            "%s --all --staging all %s" % (base, vols), "journal-set . bytes=20"]
+        assert run("[]", "0", "20261201T000001Z,20261201T000002Z") == [
+            "%s --staging 20261201T000001Z,20261201T000002Z %s" % (base, vols),
+            "journal-set . bytes=10"]
+        assert run("[]", "1", "") == ["%s --all %s" % (base, vols), "journal-set . bytes=10"]
 
 
 def test_the_scanner_start_hook_passes_its_mode_logs_and_never_fails(tmp_path):

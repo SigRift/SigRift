@@ -1340,3 +1340,25 @@ def test_import_compare_matches_rows_against_the_staged_copy_and_dates_unrecorde
     # The live projection names the creation times it found.
     st = seeded.ok("state")["security"]["created"]
     assert st["registry"] == {"101": "2026-11-01T00:00:00Z", "102": "2026-11-01T00:00:00Z"}
+
+
+def test_sizes_keep_the_partial_flag_of_a_copy_past_the_walk_cap(v, monkeypatch):
+    """A replaced or staging copy whose size walk reached ST_WALK_LIMIT is
+    sized as at least what was counted ("partial"); st_sizes (the space
+    plan's input) keeps that flag instead of passing the size off as exact."""
+    monkeypatch.setitem(v.ns, "ST_WALK_LIMIT", 5)
+    P = v.data / ".sigrift-replaced-20261201T000000Z"
+    S = v.data / ".sigrift-restore-20261201T000001Z"
+    for d in (P, S):
+        d.mkdir()
+        for i in range(20):
+            (d / ("f%d" % i)).write_bytes(b"x" * 10)
+    (P / ".sigrift-phase").write_text(json.dumps({"format": 1, "phase": "done"}))
+    sizes = v.ns["st_sizes"](str(v.data), str(v.secrets), [])["bridge_data"]
+    [rep] = sizes["replaced"]
+    assert rep["partial"] is True and 0 < rep["bytes"] < 200, rep
+    [stg] = sizes["staging"]
+    assert stg["partial"] is True and stg["bytes"] == 0, stg
+    monkeypatch.setitem(v.ns, "ST_WALK_LIMIT", 1000)
+    sizes = v.ns["st_sizes"](str(v.data), str(v.secrets), [])["bridge_data"]
+    assert "partial" not in sizes["replaced"][0] and sizes["replaced"][0]["bytes"] >= 200

@@ -408,6 +408,29 @@ def test_space_plan_never_removes_replaced_manual_files_only_points_or_captures_
     assert r.err.rstrip().endswith("Nothing was changed.")
 
 
+def test_a_partial_replaced_size_is_planned_and_printed_as_at_least(tool, inst, disk):
+    """A replaced copy past the engine's walk cap is sized as at least what
+    was counted (st_sizes keeps "partial"): the plan marks the finish
+    option and the in-use total as lower bounds, and the refusal says "at
+    least" instead of passing them off as exact."""
+    full_point(tool, inst, "20261105T000000Z-v0.1.0-full", "manual")
+    disk["free"] = 2 * GB
+    p = plan(tool, inst, fake_state(replaced=[
+        {"id": "20261106T000000Z", "bytes": 5 * GB, "phase": "done", "partial": True}]))
+    assert p["used"]["replaced_at_least"] is True
+    [fin] = [o for o in p["operator_options"] if o["kind"] == "finish"]
+    assert fin["at_least"] is True and fin["bytes"] == 5 * GB
+    with redirect_stderr(io.StringIO()) as err:
+        with pytest.raises(SystemExit):
+            tool.t.space_refusal(str(inst), "upgrade", p)
+    assert "--rollback --finish frees at least 5" in err.getvalue(), err.getvalue()
+    assert "copies kept by rollbacks at least 5" in err.getvalue(), err.getvalue()
+    exact = plan(tool, inst, fake_state(replaced=[
+        {"id": "20261106T000000Z", "bytes": 5 * GB, "phase": "done"}]))
+    assert "replaced_at_least" not in exact["used"]
+    assert "at_least" not in [o for o in exact["operator_options"] if o["kind"] == "finish"][0]
+
+
 @pytest.mark.parametrize("free, replaced, want", [
     (6 * GB, 3 * GB, "--rollback --finish"),
     (5 * GB, 0, "--exclude iq,pcap"),
@@ -1141,6 +1164,7 @@ def test_list_json_schema(tool, inst):
     assert [e["id"] for e in j["incomplete_restore_points"]] == ["20261128T000000Z-v0.1.0-full"]
     assert j["replaced"] == [{"id": "20261120T000000Z", "volume": "bridge_data",
                               "phase": "done", "bytes": 5}]
+    assert j["replaced_more"] == {}
     arch = point_dir(inst, rid) / "volumes" / "bridge_data.tar.gz"
     data = bytearray(arch.read_bytes())
     data[len(data) // 2] ^= 0xFF
@@ -1148,6 +1172,32 @@ def test_list_json_schema(tool, inst):
     r = tool("rp-list", "--dir", inst, "--json", "--verify")
     assert r.rc == 1 and [e for e in r.result["restore_points"] if e["id"] == rid][0][
         "status"] == "damaged"
+
+
+def test_list_shows_partial_sizes_as_at_least_and_counts_the_copies_past_the_cap(tool, inst):
+    """rp-list passes a partial size on (and prints it as at least), and
+    names the replaced copies the facts only counted (past their cap of 32
+    per volume) with the command that removes them."""
+    os.environ["LC_FACTS_JSON"] = json.dumps({"lifecycle": {
+        "replaced": [{"volume": "edge_data", "id": "20261120T000000Z", "phase": "done",
+                      "bytes": 5, "partial": True}],
+        "more": {"edge_data": {"staging": 3, "replaced_done": 40, "replaced_none": 2,
+                               "replaced_other": 1},
+                 "bridge_data": {"staging": 4, "replaced_done": 0, "replaced_none": 0,
+                                 "replaced_other": 0},
+                 "bad": "x"}}})
+    try:
+        j = tool.ok("rp-list", "--dir", inst, "--json")
+        r = tool("rp-list", "--dir", inst)
+    finally:
+        del os.environ["LC_FACTS_JSON"]
+    assert j["replaced"] == [{"id": "20261120T000000Z", "volume": "edge_data", "phase": "done",
+                              "bytes": 5, "partial": True}]
+    assert j["replaced_more"] == {"edge_data": 43}
+    assert r.rc == 0, r
+    assert "replaced 20261120T000000Z in edge_data (phase done, at least 5" in r.out, r.out
+    assert "replaced and 43 more .sigrift-replaced-* in edge_data: bash install-release.sh " \
+        "--rollback --finish" in r.out, r.out
 
 
 def test_list_snapshots_starts_no_container(tool, inst):

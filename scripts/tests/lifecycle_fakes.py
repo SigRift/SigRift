@@ -927,10 +927,17 @@ def engine(image):
         return engine_ns[name]
     if engine_lists:
         # The lifecycle entries as the engine sent on stdin lists them (its
-        # checks of what edge_data holds), on the real volume directories.
-        lifecycle = engine_fn("st_lifecycle")([(k, vol_dir(x)) for k, x in (
+        # checks of what edge_data holds, and its cap with the ids the
+        # request names), on the real volume directories.
+        roots = [(k, vol_dir(x)) for k, x in (
             ("bridge_data", vol), ("bridge_secrets", svol), ("edge_data", evol))
-            if x and os.path.isdir(vol_dir(x))])
+            if x and os.path.isdir(vol_dir(x))]
+        engine_fn("st_lifecycle")  # compiles the engine
+        if "ST_LIST_MAX" in engine_ns:
+            ids = req.get("ids") if isinstance(req.get("ids"), list) else []
+            lifecycle = engine_fn("st_lifecycle")(roots, engine_ns["ST_LIST_MAX"], ids)
+        else:
+            lifecycle = engine_fn("st_lifecycle")(roots)
     markers = [m for m in ("bridge_data", "bridge_secrets") if m in (
         data.get("restore_markers") or (["bridge_data"] if data.get("restore_marker") else []))
         or m in real_markers]

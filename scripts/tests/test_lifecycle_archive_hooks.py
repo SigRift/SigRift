@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -195,6 +196,119 @@ def test_the_facts_list_edge_datas_copies_and_skip_what_they_cannot_read(v, ns):
         ("edge_data", "20261201T000300Z")]
     assert not [x for x in plain["lifecycle"]["replaced"] + plain["lifecycle"]["staging"]
                 if x["volume"] == "edge_data"]
+
+
+def plant_copies(root, kind, ids, phase="done"):
+    """Real directories .sigrift-<kind>-<id> under ROOT, one file each; a
+    replaced copy gets PHASE (None: no phase file)."""
+    for rid in ids:
+        p_ = root / (".sigrift-%s-%s" % ("replaced" if kind == "replaced" else "restore", rid))
+        p_.mkdir()
+        (p_ / "f").write_bytes(b"x" * 10)
+        if kind == "replaced" and phase is not None:
+            (p_ / ".sigrift-phase").write_text(json.dumps({"format": 1, "phase": phase}))
+
+
+def test_the_facts_list_at_most_32_entries_per_volume_and_count_the_rest(v, ns):
+    """The facts travel as one argv or environment string, which Linux caps
+    at 128 KiB: 2,000 valid-id plants in edge_data (the RF scanner's data
+    directory) once made them larger than that, and even --rollback
+    --finish refused. Each volume and kind lists at most 32 entries, the
+    newest ids first, plus every id the request names; the rest are
+    counted by phase in lifecycle.more without being sized. An id tail of
+    more than six digits is not a lifecycle id. The state engine's own
+    listing (st_lifecycle without a cap) still lists everything."""
+    old = ["19700101T000000Z-%06d" % i for i in range(1000)]
+    plant_copies(v.edge, "replaced", old[:960])
+    plant_copies(v.edge, "replaced", old[960:980], phase=None)
+    plant_copies(v.edge, "replaced", old[980:], phase="out")
+    plant_copies(v.edge, "replaced", ["19600101T000000Z-%d" % i for i in range(5)], phase="out")
+    plant_copies(v.edge, "staging", old)
+    plant_copies(v.edge, "replaced", ["19700101T000000Z-%07d" % i for i in range(50)])
+    plant_copies(v.edge, "staging", ["19700101T000000Z-%07d" % i for i in range(50)])
+    newest = "20261201T000000Z"
+    plant_copies(v.edge, "replaced", [newest])
+    plant_copies(v.data, "replaced", ["20261101T000000Z-%d" % i for i in range(40)])
+    req = {"data_dir": str(v.data), "secrets_dir": str(v.secrets), "edge_dir": str(v.edge)}
+    f = ns["op_facts"](dict(req, ids=[old[3], "not-an-id", 7]))
+    text = json.dumps(f)
+    assert f["ok"] and len(text) < 32 << 10, len(text)
+    assert "0000000" not in text  # the 7-digit tails: neither listed nor counted
+    lc = f["lifecycle"]
+
+    def listed(kind, vol):
+        return [x["id"] for x in lc[kind] if x["volume"] == vol]
+    edge_rep = listed("replaced", "edge_data")
+    assert len(edge_rep) == 33 and newest in edge_rep and old[3] in edge_rep, edge_rep
+    # The newest 31 of the old ones (plus the newest and the named one).
+    assert sorted(edge_rep) == sorted([old[3]] + old[-31:] + [newest])
+    assert edge_rep == sorted(edge_rep)  # still in name order
+    edge_stg = listed("staging", "edge_data")
+    assert len(edge_stg) == 33 and old[3] in edge_stg
+    assert len(listed("replaced", "bridge_data")) == 32
+    # Listed: the newest, the 20 in phase out and the 11 newest without a
+    # phase file, and the named old[3]; counted: the rest by phase.
+    assert lc["more"] == {
+        "edge_data": {"staging": 1000 - 33, "replaced_done": 960 - 1, "replaced_none": 20 - 11,
+                      "replaced_other": 5},
+        "bridge_data": {"staging": 0, "replaced_done": 8, "replaced_none": 0,
+                        "replaced_other": 0}}, lc["more"]
+    full = ns["st_lifecycle"]([("edge_data", str(v.edge))])
+    assert len(full["replaced"]) == 1006 and len(full["staging"]) == 1000
+    assert "more" not in full
+    # Nothing cut: no "more" key at all.
+    small = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets)})
+    assert small["lifecycle"]["more"] == {"bridge_data": {
+        "staging": 0, "replaced_done": 8, "replaced_none": 0, "replaced_other": 0}}
+    for p_ in v.data.glob(".sigrift-replaced-20261101T000000Z-1*"):
+        shutil.rmtree(p_)
+    assert "more" not in ns["op_facts"]({"data_dir": str(v.data),
+                                         "secrets_dir": str(v.secrets)})["lifecycle"]
+
+
+def test_finish_removes_staging_no_journal_needs_and_nothing_else(v, ns):
+    """--rollback --finish also removes the staging copies no journal
+    names (finish's staging: a list of ids, or true for every one): only a
+    real directory with a valid id. A symlinked or invalid one stays; a
+    staging copy whose same-id replaced copy is in a phase other than done
+    (its swap began) refuses the op before anything is removed, and so
+    does a restore marker. Its bytes count in freed_bytes."""
+    plant_copies(v.edge, "staging", ["20261201T000000Z", "20261201T000001Z", "20261201T000002Z"])
+    (v.edge / ".sigrift-restore-not-an-id").mkdir()
+    (v.edge / ".sigrift-restore-20261201T000003Z").symlink_to(v.data)
+    (v.data / "keep").write_text("kept")
+    plant_copies(v.edge, "replaced", ["20261201T000002Z"], phase="out")
+    plant_copies(v.edge, "replaced", ["20261101T000000Z"])
+    edge = {"volume": "edge_data", "edge_dir": str(v.edge)}
+    rc, r, _ = v.call("finish", ids=[], staging=True, **edge)
+    assert rc == 1 and r["code"] == "phase" and "20261201T000002Z" in r["error"], r
+    assert len(list(v.edge.glob(".sigrift-restore-2026120*"))) == 4  # nothing removed
+    # A list names only those.
+    rc, r, _ = v.call("finish", ids=[], staging=["20261201T000001Z"], **edge)
+    assert rc == 0 and r["removed_staging"] == ["20261201T000001Z"] and r["removed"] == [], r
+    assert r["freed_bytes"] >= 10
+    (v.edge / ".sigrift-replaced-20261201T000002Z" / ".sigrift-phase").write_text(
+        json.dumps({"format": 1, "phase": "done"}))
+    marker = v.data / ".sigrift-restore-incomplete"
+    marker.write_text(json.dumps({"format": 1, "op": "rollback", "id": "20261201T000002Z"}))
+    rc, r, _ = v.call("finish", ids=[], staging=True, **edge)
+    assert rc == 1 and r["code"] == "marker", r
+    marker.unlink()
+    rc, r, _ = v.call("finish", ids=[], staging=["../x"], **edge)
+    assert rc == 1 and r["code"] == "unsafe", r
+    # Every one, with the replaced copies (ids None: every valid-id copy).
+    rc, r, _ = v.call("finish", staging=True, **edge)
+    assert rc == 0, r
+    assert r["removed_staging"] == ["20261201T000000Z", "20261201T000002Z"], r
+    assert r["removed"] == ["20261101T000000Z", "20261201T000002Z"], r
+    assert sorted(p_.name for p_ in v.edge.iterdir() if p_.name.startswith(".sigrift-")) == [
+        ".sigrift-restore-20261201T000003Z", ".sigrift-restore-not-an-id"]
+    assert (v.data / "keep").read_text() == "kept"
+    # Without staging, finish never touches a staging copy.
+    plant_copies(v.edge, "staging", ["20261201T000004Z"])
+    rc, r, _ = v.call("finish", ids=[], **edge)
+    assert rc == 0 and r["removed_staging"] == [] and (
+        v.edge / ".sigrift-restore-20261201T000004Z").is_dir(), r
 
 
 def deep_tree(top, levels):
