@@ -1059,6 +1059,47 @@ def test_the_periodic_cleanup_rolls_up_and_purges_to_one_cut_off(data, clock):  
             assert radio.totals(store) == {(rolled_up, "a"): (2, -40.0, -40.0, -40.0)}
 
 
+@pytest.mark.timeout(120)
+def test_a_failing_cleanup_step_skips_only_itself(data, clock, monkeypatch):  # noqa: F811
+    def fail(self, raw_hours):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(DetectionStore, "roll_up_wifi", fail)
+    clock["now"] = now = datetime.now(timezone.utc)
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    with _booted(
+        data, BRIDGE_BACKGROUND_TASKS="true", BRIDGE_CLEANUP_INTERVAL="1"
+    ) as client:
+        state = client.app.state
+        store = state.detection_store
+        old = hour - timedelta(hours=6)
+        for radio in RADIOS:
+            radio.insert(store, [("a", old, -40.0)])
+        inserted_at = datetime.now(timezone.utc).isoformat()
+        deadline = time.monotonic() + 90
+        job = None
+        while job is None and time.monotonic() < deadline:
+            time.sleep(0.2)
+            job = next(
+                (
+                    j
+                    for j in list(state.app_state.job_log)
+                    if j["task"] == "scheduled_full_cleanup"
+                    and j["status"] != "running"
+                    and j["started_at"] > inserted_at
+                ),
+                None,
+            )
+        assert job is not None, "no periodic cleanup ran"
+        assert job["status"] == "failed", job
+        assert job["error"] == "wifi_rollup: disk I/O error"
+        # The steps after it ran: Bluetooth and Zigbee were rolled up.
+        assert len(RADIOS[0].raw_rows(store)) == 1
+        for radio in RADIOS[1:]:
+            assert radio.raw_rows(store) == []
+            assert len(radio.totals(store)) == 1
+
+
 @pytest.mark.parametrize(
     "task",
     [

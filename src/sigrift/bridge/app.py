@@ -2357,22 +2357,44 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # skips it (a kept .pre-migration copy is database-sized).
             await _sweep_migration_leftovers(detection_store)
             job = app_state.start_job("scheduled_full_cleanup", trigger="scheduled")
+            # Each roll-up and purge runs on its own: a step that fails is
+            # logged and skips only itself, so that one persistent error does
+            # not stop every later step on every pass. The job then reports
+            # the steps that failed.
+            failed_steps: dict[str, str] = {}
+
+            async def _step(name, default, fn, *args):
+                try:
+                    return await asyncio.to_thread(fn, *args)
+                except Exception as step_exc:
+                    failed_steps[name] = str(step_exc)
+                    logger.warning(
+                        "Periodic cleanup step %s failed: %s", name, step_exc
+                    )
+                    return default
+
             try:
                 # 1+2. Wi-Fi: raw rows -> hourly totals, once the hour has been
                 # over for 1 h. Whole hours only: this runs every 30 min, and
                 # a pass that purged part of an hour made the next one replace
                 # that hour's total with what was left of it.
-                aggregated, deleted_meta = await asyncio.to_thread(
-                    detection_store.roll_up_wifi, 1
+                aggregated, deleted_meta = await _step(
+                    "wifi_rollup", (0, 0), detection_store.roll_up_wifi, 1
                 )
-                deleted_anomalies = await asyncio.to_thread(
-                    detection_store.cleanup_wifi_anomalies, retention_days
+                deleted_anomalies = await _step(
+                    "wifi_anomalies",
+                    0,
+                    detection_store.cleanup_wifi_anomalies,
+                    retention_days,
                 )
-                deleted_detections = await asyncio.to_thread(
-                    detection_store.cleanup, retention_days
+                deleted_detections = await _step(
+                    "detections", 0, detection_store.cleanup, retention_days
                 )
-                deleted_rf_anomalies = await asyncio.to_thread(
-                    detection_store.cleanup_rf_anomalies, retention_days
+                deleted_rf_anomalies = await _step(
+                    "rf_anomalies",
+                    0,
+                    detection_store.cleanup_rf_anomalies,
+                    retention_days,
                 )
                 # 2b. Auto-resolve RF anomalies absorbed into baseline
                 try:
@@ -2386,8 +2408,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 except Exception as exc:
                     logger.debug("RF auto-resolve skipped: %s", exc)
                 # 3. Purge hourly summaries >retention_days
-                deleted_hourly = await asyncio.to_thread(
-                    detection_store.cleanup_wifi_hourly, retention_days
+                deleted_hourly = await _step(
+                    "wifi_hourly",
+                    0,
+                    detection_store.cleanup_wifi_hourly,
+                    retention_days,
                 )
                 # 3b. Prune spectrum_materialized (the largest table on disk;
                 # it grows unbounded without this — staging accumulated 26M
@@ -2404,46 +2429,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 except Exception as spec_exc:
                     logger.debug("spectrum_materialized cleanup skipped: %s", spec_exc)
                 # 4. Compact dismissed WiFi anomalies (keep only most recent per BSSID)
-                compacted_wifi = await asyncio.to_thread(
-                    detection_store.compact_dismissed_wifi_anomalies
+                compacted_wifi = await _step(
+                    "wifi_dismissed_compaction",
+                    0,
+                    detection_store.compact_dismissed_wifi_anomalies,
                 )
                 # 5. BT: raw rows -> hourly totals, once the hour has been
                 # over for 4 h (mirrors WiFi at #1+#2). One cut-off for both
                 # steps: the read queries add raw and hourly rows, so a row
                 # must not be in both.
-                aggregated_bt = 0
-                deleted_bt_devices = 0
-                deleted_bt_hourly = 0
-                deleted_bt_anomalies = 0
-                try:
-                    aggregated_bt, deleted_bt_devices = await asyncio.to_thread(
-                        detection_store.roll_up_bt, 4
-                    )
-                    deleted_bt_hourly = await asyncio.to_thread(
-                        detection_store.cleanup_bt_hourly, retention_days
-                    )
-                    deleted_bt_anomalies = await asyncio.to_thread(
-                        detection_store.cleanup_bt_anomalies, retention_days
-                    )
-                except Exception as bt_exc:
-                    logger.debug(
-                        "BT cleanup skipped (tables may not exist): %s", bt_exc
-                    )
+                aggregated_bt, deleted_bt_devices = await _step(
+                    "bt_rollup", (0, 0), detection_store.roll_up_bt, 4
+                )
+                deleted_bt_hourly = await _step(
+                    "bt_hourly", 0, detection_store.cleanup_bt_hourly, retention_days
+                )
+                deleted_bt_anomalies = await _step(
+                    "bt_anomalies",
+                    0,
+                    detection_store.cleanup_bt_anomalies,
+                    retention_days,
+                )
                 # 6. Zigbee: the same as BT.
-                aggregated_zb = 0
-                deleted_zb_devices = 0
-                deleted_zb_hourly = 0
-                try:
-                    aggregated_zb, deleted_zb_devices = await asyncio.to_thread(
-                        detection_store.roll_up_zigbee, 4
-                    )
-                    deleted_zb_hourly = await asyncio.to_thread(
-                        detection_store.cleanup_zigbee_hourly, retention_days
-                    )
-                except Exception as zb_exc:
-                    logger.debug(
-                        "Zigbee cleanup skipped (tables may not exist): %s", zb_exc
-                    )
+                aggregated_zb, deleted_zb_devices = await _step(
+                    "zigbee_rollup", (0, 0), detection_store.roll_up_zigbee, 4
+                )
+                deleted_zb_hourly = await _step(
+                    "zigbee_hourly",
+                    0,
+                    detection_store.cleanup_zigbee_hourly,
+                    retention_days,
+                )
                 # 7. Cleanup old config snapshots
                 deleted_config_snapshots = 0
                 try:
@@ -2469,70 +2485,64 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     logger.debug("Security state cleanup skipped: %s", sec_exc)
                 # 9. Detection summary rollup from raw (for non-summarizing nodes)
                 det_summary_rollup = 0
-                try:
-                    _det_summary_store = getattr(
-                        detection_store, "_detection_summaries", None
+                _det_summary_store = getattr(
+                    detection_store, "_detection_summaries", None
+                )
+                if _det_summary_store is not None:
+                    det_summary_rollup = await _step(
+                        "rf_summary_rollup", 0, _det_summary_store.rollup_from_raw, 2
                     )
-                    if _det_summary_store is not None:
-                        det_summary_rollup = await asyncio.to_thread(
-                            _det_summary_store.rollup_from_raw, 2
-                        )
-                except Exception as exc:
-                    logger.debug("Detection summary rollup skipped: %s", exc)
                 # 10. IQ session rollup
                 iq_session_rollup = 0
-                try:
-                    _iq_store = iq_metadata_store
-                    if _iq_store is not None:
-                        iq_session_rollup = await asyncio.to_thread(
-                            _iq_store.rollup_to_sessions, 1
-                        )
-                        await asyncio.to_thread(
-                            _iq_store.cleanup_sessioned_metadata, 24
-                        )
-                except Exception as exc:
-                    logger.debug("IQ session rollup skipped: %s", exc)
+                if iq_metadata_store is not None:
+                    iq_session_rollup = await _step(
+                        "iq_session_rollup",
+                        0,
+                        iq_metadata_store.rollup_to_sessions,
+                        1,
+                    )
+                    await _step(
+                        "iq_sessioned_metadata",
+                        0,
+                        iq_metadata_store.cleanup_sessioned_metadata,
+                        24,
+                    )
                 # 11. FHSS dedup
                 fhss_dedup_count = 0
-                try:
-                    _fhss_store = getattr(detection_store, "_fhss", None)
-                    if _fhss_store is not None:
-                        fhss_dedup_count = await asyncio.to_thread(
-                            _fhss_store.dedup_to_summaries, 1
-                        )
-                        await asyncio.to_thread(_fhss_store.cleanup_raw_fhss, 7)
-                        await asyncio.to_thread(_fhss_store.cleanup_fhss_summaries, 90)
-                except Exception as exc:
-                    logger.debug("FHSS dedup skipped: %s", exc)
+                _fhss_store = getattr(detection_store, "_fhss", None)
+                if _fhss_store is not None:
+                    fhss_dedup_count = await _step(
+                        "fhss_dedup", 0, _fhss_store.dedup_to_summaries, 1
+                    )
+                    await _step("fhss_raw", 0, _fhss_store.cleanup_raw_fhss, 7)
+                    await _step(
+                        "fhss_summaries", 0, _fhss_store.cleanup_fhss_summaries, 90
+                    )
                 # 12. Device lifecycle daily rollup
                 device_lifecycle_count = 0
-                try:
-                    _lifecycle_store = getattr(
-                        detection_store, "_device_lifecycle", None
+                _lifecycle_store = getattr(detection_store, "_device_lifecycle", None)
+                if _lifecycle_store is not None:
+                    rollup = await _step(
+                        "device_lifecycle_rollup",
+                        {},
+                        _lifecycle_store.run_daily_rollup,
                     )
-                    if _lifecycle_store is not None:
-                        rollup = await asyncio.to_thread(
-                            _lifecycle_store.run_daily_rollup
-                        )
-                        device_lifecycle_count = sum(rollup.values())
-                        await asyncio.to_thread(
-                            _lifecycle_store.archive_old_devices, 7, 7
-                        )
-                        await asyncio.to_thread(_lifecycle_store.cleanup_lifecycles, 90)
-                except Exception as exc:
-                    logger.debug("Device lifecycle rollup skipped: %s", exc)
+                    device_lifecycle_count = sum(rollup.values())
+                    await _step(
+                        "device_archive", {}, _lifecycle_store.archive_old_devices, 7, 7
+                    )
+                    await _step(
+                        "device_lifecycles", 0, _lifecycle_store.cleanup_lifecycles, 90
+                    )
                 # 13. Aircraft tracks: positions older than the retention
                 # (RETENTION_HOURS), and rows the reads skip (dated ahead of
                 # the clock, or a non-number where a number belongs).
                 deleted_aircraft = 0
-                try:
-                    _aircraft_store = getattr(detection_store, "_aircraft", None)
-                    if _aircraft_store is not None:
-                        deleted_aircraft = await asyncio.to_thread(
-                            _aircraft_store.cleanup_stale
-                        )
-                except Exception as exc:
-                    logger.debug("Aircraft track cleanup skipped: %s", exc)
+                _aircraft_store = getattr(detection_store, "_aircraft", None)
+                if _aircraft_store is not None:
+                    deleted_aircraft = await _step(
+                        "aircraft_tracks", 0, _aircraft_store.cleanup_stale
+                    )
                 result = {
                     "aggregated_wifi_hourly": aggregated,
                     "deleted_wifi_metadata": deleted_meta,
@@ -2557,7 +2567,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     "device_lifecycle": device_lifecycle_count,
                     "deleted_aircraft_tracks": deleted_aircraft,
                 }
-                app_state.finish_job(job, result=result)
+                if failed_steps:
+                    app_state.finish_job(
+                        job,
+                        error="; ".join(
+                            f"{name}: {msg}" for name, msg in failed_steps.items()
+                        ),
+                    )
+                else:
+                    app_state.finish_job(job, result=result)
                 logger.info(
                     "Periodic cleanup: aggregated %d wifi hourly, "
                     "%d wifi_metadata, %d wifi_anomalies, "
