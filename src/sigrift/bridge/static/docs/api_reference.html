@@ -947,7 +947,7 @@ pre code { background: none; padding: 0; }
 <p>Additional WiFi endpoints:</p>
 <table>
 <tr><th>Method</th><th>Path</th><th>Role</th><th>Description</th></tr>
-<tr><td>GET</td><td>/clients</td><td>VIEWER</td><td>All observed WiFi client associations</td></tr>
+<tr><td>GET</td><td>/clients</td><td>VIEWER</td><td>All observed WiFi client associations. The hourly totals keep a network's client addresses but not each client's frames, so for an hour rolled up a client's <code>frame_count</code> is that of its network in that hour</td></tr>
 <tr id="wifi-channels"><td>GET</td><td>/channels</td><td>VIEWER</td><td>Channel utilization heatmap data</td></tr>
 <tr><td>GET</td><td>/timeline</td><td>VIEWER</td><td>Signal strength timeline</td></tr>
 <tr><td>GET</td><td>/stats</td><td>VIEWER</td><td>WiFi summary statistics over the last 24 hours (rolled-up hours count whole); <code>wifi_node_ids</code> are the nodes of the last hour</td></tr>
