@@ -7,22 +7,30 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.2.2] — 2026-12-19
+## [0.2.2] — 2026-12-21
 
-This patch release closes a race in the edge agent that could change
-another file's mode as root, stops the admin console from showing stored
-webhook signing secrets, masks the tokens in webhook URLs there except in
-the Edit form, adds a Rotate secret action for webhooks, and stops
-ordinary Wi-Fi, Bluetooth and empty channels from matching "critical"
-threat signatures. Many wrong labels, legends, panels and counters on the
-dashboard are corrected: the Spectrum Viewer shows only measured
-spectrum, five panels stay hidden while they have nothing to show, and
-`/metrics` counts detections. Some fields are still wrong (see Known
-limits). Hourly Wi-Fi, Bluetooth and Zigbee totals now count every row of
-the hour. New installs start with three default alert rules turned off:
-two that need classes the shipped model never outputs, and one that fires
-on hobby analog video; existing installs keep their rules as they are.
-For people who train models, training now runs on Apple GPUs (MPS).
+This patch release, codenamed Solstice, closes a race in the edge agent
+that could change another file's mode as root, stops the admin console
+from showing stored webhook signing secrets, masks the tokens in webhook
+URLs there except in the Edit form, adds a Rotate secret action for
+webhooks, and stops ordinary Wi-Fi, Bluetooth and empty channels from
+matching "critical" threat signatures. Many wrong labels, legends,
+panels and counters on the dashboard are corrected: the Spectrum Viewer
+shows only measured spectrum, five panels stay hidden while they have
+nothing to show, `/metrics` counts detections, and the Bluetooth cards
+and device list, the RF anomaly summary and the ML Advisor now read what
+the servers send. Hourly totals now count every row of the hour, and the
+Wi-Fi, Bluetooth and Zigbee stats count the last 24 hours. In the
+default summary mode the bridge now scores Wi-Fi networks on the edge's
+frame and client counts, so a Wi-Fi score alert can fire there, and the
+Bluetooth vulnerability check no longer lists CVEs it cannot know.
+Leftover directories in the RF scanner's data volume no longer block the
+installers' lifecycle commands. New installs start with three default
+alert rules turned off: two that need classes the shipped model never
+outputs, and one that fires on hobby analog video; existing installs
+keep their rules as they are. For people who train models, training now
+runs on Apple GPUs (MPS).
+
 Upgrade as for v0.2.1: run this release's `install-release.sh`, or
 `git pull && scripts/quickstart.sh` in a source checkout. **Then re-run
 `edge-install.sh` on each edge node** (see Upgrade notes).
@@ -81,13 +89,15 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   inactive" in the Threats tab lists them, and Enable turns one back on;
   all but the DECT and Sidewalk ones also need frame evidence, so they
   still do not match.
-- **Corrected threat signatures.** Three ranges: Spread-Spectrum Room Bug
-  (902–928 MHz), 2.4 GHz Analog Video TX (to 2483.5 MHz) and IMSI Catcher
-  (2600 MHz LTE) (2620–2690 MHz, the band 7 downlink). Three levels, now
+- **Corrected threat signatures.** Four ranges: Spread-Spectrum Room Bug
+  (902–928 MHz), 2.4 GHz Analog Video TX (to 2483.5 MHz), IMSI Catcher
+  (2600 MHz LTE) (2620–2690 MHz, the band 7 downlink) and FPV Racing
+  Drone (5.8 GHz) (5645–5945 MHz, the analog FPV bands and the HackRF
+  scan's 5660 MHz centre; it was 5725–5875 MHz). Three levels, now
   `low`: Narrowband Carrier (Beacon), Anomalous ISM 915 Burst and FHSS
-  Unknown Protocol. 35 descriptions, among them false claims about TETRA,
-  FirstNet, passports and payment cards; the wide jammer ranges now say
-  what else uses them.
+  Unknown Protocol. 35 descriptions, among them false claims about
+  TETRA, FirstNet, passports and payment cards; the wide jammer ranges
+  now say what else uses them.
 - **Existing installs get the new threat signatures at the first start.**
   Shipped signatures you have not edited are updated in place. Those you
   edited or renamed are left as they are, and those you created are never
@@ -198,6 +208,31 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   batch of its own), and multi-process runs on the CPU use gloo. The
   model metadata gains a `device` key. ONNX export traces a CPU copy, so
   the graph does not depend on the training device.
+- **The bridge now answers `GET /api/bluetooth/stats` and `GET
+  /api/bluetooth/devices`**, as it already did for Wi-Fi; the gateway
+  answered them with fields the dashboard does not read (see Fixed). The
+  stats count the devices heard in the last 24 hours (`total_devices`,
+  `type_breakdown`, `top_manufacturers`, `active_bt_nodes`) and add
+  `ble_count`, `classic_count` and `anomaly_count` (the active anomaly
+  queue, score 0.3 and up). The device list has one row per device heard
+  in the last `hours` (new, 1 to 2160, default 24), newest first, with
+  `avg_rssi_dbm`, `observation_count`, `node_ids`, `service_uuids` and
+  `last_seen` in UTC. `offset` is no longer read, the default `limit` is
+  100, and a `limit` above 500 is refused (422).
+- **The Wi-Fi, Bluetooth and Zigbee stats count the last 24 hours**,
+  hourly totals included (`/api/wifi/stats`, `/api/bluetooth/stats`,
+  `/api/zigbee/stats`). They read only the raw rows before: the last one
+  to two hours for Wi-Fi, four to five for Bluetooth and Zigbee.
+- Wi-Fi uploads (`POST /api/wifi/ingest` and `/api/wifi/ingest-summary`)
+  accept only a MAC address (six hex pairs, separated all by `:` or all
+  by `-`, in any case, stored as sent) or an empty value as a network's
+  `bssid` or a frame's `client_mac`. Any string was stored as a network
+  key before. Found in a CodeQL review.
+- `scripts/release_notes.py` renders a release's notes from its section
+  of this file: the summary, the Upgrade notes and the fixed install,
+  upgrade, artefact and image sections. A test renders them for the
+  declared version, so a missing or malformed section fails before the
+  tag.
 
 ### Fixed
 - **Hourly Wi-Fi, Bluetooth and Zigbee totals kept only part of each
@@ -205,23 +240,120 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   then deletes them, every 30 minutes by default. It deleted part of an
   hour, and the next pass replaced that hour's total with one computed
   from the rows still there. For a network or device heard all the time,
-  an hour's total kept half of its rows at best and almost none at worst,
-  depending on the minute at which the passes ran; one heard for only a
-  few minutes often kept its full count. Every release so far did this.
-  It made `frame_count` too low in `/api/wifi/networks`,
+  an hour's total kept half of its rows at best and almost none at
+  worst, depending on the minute at which the passes ran; one heard for
+  only a few minutes often kept its full count. Every release so far did
+  this. It made `frame_count` too low in `/api/wifi/networks`,
   `/api/wifi/channels`, `/api/wifi/timeline` and the Wi-Fi network
   export, and `observation_count` in `/api/bluetooth/devices/{addr}`,
   which also counted the rows two to four hours old twice. With the
   default summary upload the dashboard shows none of these numbers (its
-  Channel Utilization chart compares channels by them), and nothing reads
-  the Zigbee totals yet. An hour is now rolled up once it is over, its raw
-  rows are deleted as a whole in the same pass, and a stored total is
-  never replaced by one that counts fewer rows; raw rows stay up to an
-  hour longer for it. Totals stored by an earlier release stay as they
-  are: the rows behind them are gone. The maintenance tasks
-  `purge_wifi_metadata`, `purge_old_data` and `full_cleanup` roll up the
-  hours they delete in the same way, and `aggregate_wifi` takes whole
-  hours that ended at least two hours ago.
+  Channel Utilization chart compares channels by them), and nothing
+  reads the Zigbee totals yet. An hour is now rolled up once it is over,
+  its raw rows are deleted as a whole in the same pass, and a stored
+  total is never replaced by one that counts fewer rows; raw rows stay
+  up to an hour longer for it. Totals stored by an earlier release stay
+  as they are, except the hour that release had partly rolled up (see
+  Upgrade notes): the rows behind the others are gone. The maintenance
+  tasks `purge_wifi_metadata`, `purge_old_data` and `full_cleanup` roll
+  up the hours they delete in the same way, and `aggregate_wifi` takes
+  whole hours that ended at least two hours ago.
+- **Other stored summaries also shrank when raw rows aged out.** The
+  FHSS summary of an hour, the RF detection summaries and the hourly
+  detection aggregates were computed again from the raw rows still there
+  once the raw purge had taken part of their hour, and replaced with the
+  smaller count. A stored summary is now never replaced by one that
+  counts fewer rows. For a node on the older summary protocol, an hour
+  keeps the larger of the node's own count and the count of its
+  high-anomaly detections, which are counted apart, so such an hour can
+  still read low.
+- **The Wi-Fi and Bluetooth reads counted an hour twice while it was
+  both rolled up and still in the raw rows**: between the roll-up and
+  the purge, after a purge that failed, and after the `aggregate_wifi`
+  task, which copies without deleting. The lists, details, timelines and
+  Channel Utilization now count each row once and read the raw rows and
+  the totals at one moment, and a timeline counts the hour its window
+  starts in.
+- The daily Bluetooth and Zigbee device lifecycles counted only the raw
+  rows of each day, so a day's discovery count lost the hours already
+  rolled up. They now count the whole day, a day's count is never
+  replaced by a smaller one, and a failed daily roll-up is logged as a
+  warning, not at debug level.
+- An IQ capture session was made from the captures its hour had when the
+  first pass ran, and never completed. It is now made once its hour is
+  over, and a session stored from part of an hour is completed in place.
+- A roll-up or purge step of the periodic cleanup that failed skipped
+  every later step, and several such errors were logged only at debug
+  level. Each step now runs on its own, a failure is logged as a
+  warning, and the `scheduled_full_cleanup` job shows as failed with the
+  names of the failed steps, keeping the counts of those that worked.
+- **The Bluetooth cards and device list did not read what the gateway
+  sent.** The Bluetooth tab's Total, BLE, Classic and Anomalies cards,
+  Summary's Bluetooth Devices and BT Anomalies counts and the Bluetooth
+  tab's badge showed `--`, and the ML Advisor said that Bluetooth
+  scanning was not active. The device list had one row per sighting:
+  devices repeated, the badge counted rows, the type filter did nothing
+  and Services was always `--`. The bridge now answers both routes (see
+  Changed), and the list shows each device heard in the last 24 hours
+  once, newest first. Every release so far did this.
+- **The RF anomaly summary always said 0 families and 0 nodes.** The
+  gateway's summary sent neither count. It now sends `unique_families`
+  and `unique_nodes`, and like the bridge it no longer counts anomalies
+  marked `stale-resolved`, which can lower its totals and
+  `active_anomalies` in `/api/detections/stats`.
+- **The ML Advisor in Admin counted 0 classes and 0 detections**, and
+  its advice started from that: it read fields that neither server
+  sends. It now reads the class distribution both send, and its anomaly
+  advice uses the active anomaly count; the dismissal-rate advice is
+  gone, since no server reports dismissals.
+- **Wi-Fi networks in summary mode were scored as one frame from no
+  clients.** Every summary counted as a single frame, so its score was
+  multiplied by 0.4, stored anomalies showed `frame_count` 1 and
+  `client_count` 0, and a network's client-count baseline never learned.
+  The bridge now scores each summary on the edge's frame and client
+  counts. Scores of 0.4 or more are stored, and 0.7 or more raise a
+  Wi-Fi alert, in summary mode too (see Upgrade notes). Detection
+  coverage now describes Wi-Fi scoring for both upload modes; it said
+  that raw-mode evil-twin candidates never reach 0.4, which was wrong.
+- **The Bluetooth vulnerability check listed CVEs that scanned devices
+  may not have.** With no reported Bluetooth version it guessed one from
+  the device type (4.0 for BLE and dual-mode, 3.0 for Classic), so every
+  scanned device was listed with CVEs and every Classic device was
+  flagged as a deprecated version. It now lists CVEs only for a reported
+  version. No scanner reports one, so `/api/bluetooth/vulnerabilities`
+  lists none for scanned devices, and its summary's `cve_frequency` and
+  `critical_devices` are empty. The CVE table now matches NVD: KNOB
+  covers BR/EDR up to 5.1, BIAS up to 5.2, BLURtooth starts at 4.2,
+  BLUFFS is BR/EDR only, and CVE-2017-0781 and CVE-2017-0782 are remote
+  code execution in Android's Bluetooth stack, no longer matched for
+  BLE-only devices.
+- **Re-scoring stored anomalies blocked the bridge.** The RF rescore and
+  its simulation, the inline and bulk re-evaluation of RF and Wi-Fi
+  anomalies, the two maintenance re-evaluate tasks and the scoring of
+  each summary upload's anomalous detections ran on the bridge's event
+  loop; they now run in a worker thread. `POST
+  /api/admin/rescore-rf-anomalies` also held the database write lock
+  from its first write to its end, so the gateway's writes waited and
+  could fail; it now scores first and writes in one transaction. A row
+  the gateway refreshed meanwhile is left as it is and counted in a new
+  `skipped` field of the response and the audit entry, which the admin
+  console shows.
+- **Leftovers in the RF scanner's data volume no longer block the
+  lifecycle commands.** Code in the RF scanner's container can write to
+  `edge_data`. Hundreds of `.sigrift-restore-*` or `.sigrift-replaced-*`
+  directories there made every lifecycle command fail, because the list
+  passed between the installer's steps outgrew the limit for one
+  argument. The installers now list at most 32 per volume and kind, plus
+  the ones a command asks about, and report the rest as "and N more". A
+  FIFO, a device or a very deep tree made every source restore point
+  fail; a restore point now skips them in `edge_data`, records the first
+  100 and prints how many it skipped, while `bridge_data`,
+  `bridge_secrets` and the PKI copy stay strict. Removing a very deep
+  tree no longer reopens it from the top at each level. A
+  `.sigrift-restore-*` directory that no journal names is now removed by
+  `--rollback --finish`, which the refusal it causes now names as the
+  next step. Sizes of kept copies past the walk cap show as "at least"
+  in `--status`, `--list-snapshots` and the upgrade's space check.
 - **A bridge that could not write the generated admin password still
   created the admin.** Outside production, with no users and no
   `BRIDGE_ADMIN_PASSWORD`, the bridge generates the first admin's
@@ -376,10 +508,8 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   be set at any time.
 - Detection coverage now says that each scan visit classifies one
   snapshot of about 4 ms, that the USRP mode scans the RTL-SDR list (so
-  only a HackRF watches 2.4 and 5 GHz), that the vendor database for
-  Wi-Fi MAC prefixes is not shipped, that raw-mode evil-twin candidates
-  never reach the 0.4 needed to be stored, and that the Bluetooth check
-  always infers a device's version from its type.
+  only a HackRF watches 2.4 and 5 GHz), and that the vendor database for
+  Wi-Fi MAC prefixes is not shipped.
 - The bridge logged "OUI database not found" at every MAC vendor lookup.
   It now looks for the file once and logs its absence once.
 - Eight labels in the scanner's source named the wrong service (151.625,
@@ -435,6 +565,48 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   on a GPU; on macOS, closing a trainer no longer waits 5 s per
   data-loader worker. INSTALL.md named torch 2.12.0 for the CUDA wheel;
   the lock pins 2.13.0.
+- The MFA panel showed no remaining backup codes for MFA users behind
+  the gateway, whose `/api/auth/me` always reported 0; it now reports
+  the real count.
+- The RF Deep-Dive showed no power for any detection (it read
+  `power_db`; the servers send `power_dbm`) and no super-family for
+  most.
+- The detection feed dropped every live update: it expected a message
+  shape neither server sends, so only its 8-second poll updated it. It
+  now takes the gateway's detections and refetches when the bridge
+  announces a stored batch.
+- The deployment guide's table of the endpoints the gateway serves
+  itself listed one it does not serve and missed others.
+- Raw Wi-Fi uploads: a network's SSID and security now come from its
+  first beacon or probe response, and its channel from the most common
+  channel of its beacons and probe responses, not from the batch's first
+  frame. A batch that began with a data frame on an adjacent channel
+  missed a security downgrade, scored a channel change that did not
+  happen and added that channel to the network's learned channels. The
+  edge's Wi-Fi summaries take a network's channel, band and width the
+  same way, once `edge-install.sh` is re-run.
+- Bluetooth raw-upload scoring (`MLRF_SUMMARIZE=0`) reported a spoofed
+  identity when BlueZ resolved the real name of a device it first listed
+  under its address alias (the address with `-` for `:`), or the other
+  way round. The alias is no longer taken as a name, and the Bluetooth
+  scanner no longer stores it or `<unknown>` as a device name.
+- The bridge's proxy to upperCrust returned a 500 with a traceback when
+  a forwarded header (`X-API-Key`, `Content-Type`, `Content-Encoding`,
+  `Authorization`) or the query string held bytes that are not UTF-8.
+  They are now forwarded as latin-1, and a value upperCrust refuses
+  falls back to the bridge's own route.
+- With raw Wi-Fi uploads (`MLRF_SUMMARIZE=0`), a network's client count
+  in the network list and detail added up each hour's clients. It now
+  counts each client once since the network was first heard.
+- A Wi-Fi hourly total now keeps its tenant, and raw Wi-Fi rows without
+  a channel or band are rolled up into one total instead of overwriting
+  each other.
+- A plain `--import` (without `--replace`) now records the copy it
+  keeps, so the next successful upgrade removes it, as it already did
+  after `--import --replace`.
+- A re-run of `scripts/quickstart.sh` whose startup check failed still
+  recorded a successful re-run and pruned old restore points; both now
+  happen only after the check passes.
 
 ### Security
 - **The edge agent could change another file's mode as root.** The
@@ -493,10 +665,13 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   "Heartbeat agent installed by `edge-install.sh`" in
   `src/sigrift/edge/README.md` (no flags needed): a copy saved from a
   v0.2.0 or v0.2.1 bridge installs that release again. The new script
-  installs the heartbeat agent of the release the bridge now runs (`main`
-  when the server is a source checkout); that is how the edge agent fix
-  above reaches a node. A node that runs a hand-made `mlrf-agent` unit
-  from a checkout gets it with its next update of that checkout.
+  installs the heartbeat agent of the release the bridge now runs
+  (`main` when the server is a source checkout); that is how the edge
+  agent fix above reaches a node. A node that runs a hand-made
+  `mlrf-agent` unit from a checkout gets it with its next update of that
+  checkout. The new script also brings the edge's Wi-Fi channel fix, and
+  its Bluetooth scanner no longer stores a device's address alias as its
+  name (see Fixed); rows stored before keep it until they age out.
 - No configuration, compose or database schema change: a v0.2.0 or v0.2.1
   `install-release.sh` can install this release. The first start updates
   the shipped threat signatures you have not edited (see Changed). The
@@ -509,14 +684,40 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   Running v0.2.1 by hand on the upgraded database is not supported: it
   keeps the new definitions, ignores the evidence they ask for, and adds
   the Raven signature again under its old name.
-- **Expect a step in the Wi-Fi and Bluetooth counts that the API
-  returns.** New hours are counted in full, and the hours before them
-  stay too low (see Fixed), so `frame_count` rises. A Bluetooth device's
-  `observation_count` can also fall, since its latest rows no longer
-  count twice. The dashboard's timelines plot none of these counts, so a
-  step in them has another cause. In the Wi-Fi tab the Networks card can
-  read higher, because raw rows are kept up to an hour longer, and the
-  Channel Utilization bars can shift.
+- **Expect a step in the Wi-Fi, Bluetooth and Zigbee counts.** New hours
+  are counted in full, and the hours before them stay too low (see
+  Fixed), so `frame_count` rises. A Bluetooth device's
+  `observation_count` can fall, since its rows two to four hours old no
+  longer count twice. Right after the upgrade, the hour the earlier
+  release had partly rolled up counts only its rolled-up part, for 30 to
+  60 minutes for each Wi-Fi network and two to three hours for each
+  Bluetooth device, until this release rolls that hour up; a Wi-Fi
+  network then keeps the larger part of that hour. The stats on the
+  Summary, Wi-Fi, Bluetooth and Zigbee tabs can read much higher, since
+  they now count the whole last 24 hours. The dashboard's timelines plot
+  no frame counts, so a step in them has another cause. In the Wi-Fi tab
+  the Channel Utilization bars can shift.
+- **Scripts that read `GET /api/bluetooth/devices` get a new shape**
+  (see Changed): one row per device, without `id`, `timestamp`,
+  `rssi_dbm` or `connectable` (use `avg_rssi_dbm` and `last_seen`), and
+  only the devices heard in the last 24 hours unless `hours` is given.
+- **Wi-Fi score alerts can now fire in summary mode.** Default
+  summary-mode installs start storing Wi-Fi anomalies (score 0.4 or
+  more), and at 0.7 or more a Wi-Fi alert fires, where none could
+  before. At the default weights an alert needs an access point the
+  bridge has learned that starts advertising a network name known on
+  another one (the evil-twin term), together with a security downgrade,
+  deauthentication frames or a signal jump. Networks with clients can
+  show a small client-surge rise (at most 0.07) for up to about 17
+  minutes while their client baseline learns. A network whose security
+  was lowered on purpose adds about 0.22 to its score each window until
+  its Wi-Fi baseline is reset. Anomalies stored before the upgrade keep
+  `frame_count` 1 and `client_count` 0.
+- Wi-Fi uploads from other senders whose `bssid` or `client_mac` is not
+  a MAC address are now refused: 422 from `/api/wifi/ingest`, 400 from
+  `/api/wifi/ingest-summary`. SigRift's edge nodes send valid addresses.
+- Copies that a plain `--import` kept before this release have no
+  record, so no upgrade removes them; `--rollback --finish` does.
 
 ### Known limits
 - Training tooling: under `torchrun` each process decides early stopping
@@ -524,19 +725,27 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   for multi-process runs (training/README.md).
 - 24 of the 75 active threat signatures wait for frame evidence that this
   release does not supply, so they do not match yet.
-- On edge nodes that upload every Wi-Fi frame (`MLRF_SUMMARIZE=0`), two
-  numbers in the Wi-Fi tab are too high once hours are rolled up: a
-  network's client count adds up the clients of each hour, and a client's
-  frame count includes its whole network's frames. The default summary
-  upload stores no client addresses and is not affected.
-- A few dashboard fields do not read what the gateway sends, in this
-  release and in every earlier one. The Bluetooth cards on the Summary and
-  Bluetooth tabs show `--`. The Bluetooth device list has one row per
-  sighting, not per device, and its type filter has no effect. The RF
-  anomaly summary says 0 families and 0 nodes. The ML Advisor in Admin
-  counts 0 classes and 0 detections, and its advice starts from that. The
-  stored data is right.
-- The known limits of v0.2.1, and through it v0.2.0, still apply.
+- On edge nodes that upload every Wi-Fi frame (`MLRF_SUMMARIZE=0`), a
+  client's frame count in the Wi-Fi tab includes its whole network's
+  frames for the hours already rolled up. The default summary upload
+  stores no client addresses and is not affected.
+- At the default weights a Wi-Fi score alert needs the evil-twin term
+  (see Upgrade notes); otherwise a known network's score stays at 0.65
+  or below and a new one at 0.5 or below, in both upload modes.
+- The Bluetooth vulnerability check lists no CVEs for scanned devices,
+  because no scanner reports a Bluetooth version, and its risk scores
+  rest on address type and signal behaviour only.
+- The RF feed never highlights a detection as an anomaly: the page reads
+  a field neither server sends. The gateway's RF anomaly summary counts
+  from score 0 by default, the bridge's from 0.3.
+- The Zigbee tab lists only the raw rows of the last four to five hours,
+  while its stats count the last 24 hours.
+- RF detection summaries and their generation records are kept beyond
+  `BRIDGE_RETENTION_DAYS`.
+- The known limits of v0.2.1, and through it v0.2.0, still apply, except
+  two this release lifts: content planted in `edge_data` no longer slows
+  or blocks the lifecycle commands (see Fixed), and in summary mode a
+  Wi-Fi network's score is no longer held below 0.4.
 
 ## [0.2.1] — 2026-12-10
 
@@ -945,13 +1154,14 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   a rollback with the copy of `quickstart.sh` that v0.2.0-rc1 kept, run
   `python3 scripts/scanner_setup.py start --recreate` in the checkout.
 - **On macOS, `--dashboard-only` and the lifecycle commands stopped with
-  "unbound variable" (v0.2.0-rc1).** macOS's `/bin/bash` 3.2 treats the
-  expansion of an empty array as an unset variable under `set -u`:
-  `scripts/quickstart.sh --dashboard-only` stopped at its build, and an
-  upgrade, `--resume`, `--rollback`, a release re-run and the check after
-  an upgrade that took no restore point stopped too. These expansions now
-  give the same words on every bash version, and a test keeps new ones
-  out. Reported and fixed by courier6 (#12, #13).
+  "unbound variable".** macOS's `/bin/bash` 3.2 treats the expansion of
+  an empty array as an unset variable under `set -u`:
+  `scripts/quickstart.sh --dashboard-only` stopped at its build (since
+  v0.1.0), and an upgrade, `--resume`, `--rollback`, a release re-run
+  and the check after an upgrade that took no restore point stopped too
+  (new in v0.2.0-rc1). These expansions now give the same words on every
+  bash version, and a test keeps new ones out. Reported and fixed by
+  courier6 (#12, #13).
 - **An `--import --replace` recorded the copies it kept as 0 B
   (v0.2.0-rc1).** The next upgrade's plan then said "(0 B)"; it now
   records their size. In a source checkout, `--status`, `--list-snapshots`
