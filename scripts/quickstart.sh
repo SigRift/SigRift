@@ -20886,13 +20886,18 @@ def st_op_discard_staging(req, out):
     return {"format": 1, "ok": True, "op": "discard-staging", "volume": vol, "removed": removed}
 
 
-def st_finish_staging(req, vol, V):
+def st_finish_staging(req, vol, V, removing=()):
     """The staging copies finish removes in V (request "staging": a list of
     ids, or true for every one): real directories .sigrift-restore-<id>
-    with a valid id. Refused while a restore marker is in a bridge volume
-    or V (an operation may still need its staging), and for a staging copy
-    whose same-id replaced copy is in a phase other than done (its swap
-    began). Never in the pki part (the facts never list it)."""
+    with a valid id. Refused while a restore marker is in V or in a bridge
+    volume this run can see (an operation may still need its staging), and
+    for a staging copy whose same-id replaced copy is in a phase other than
+    done (its swap began), unless that copy has no phase file and is one of
+    REMOVING (the replaced copies the same call removes, which accepts it).
+    finish mounts only the volume it acts on, so for edge_data the bridge
+    volumes' markers are checked by the shell's facts gate before any
+    finish runs, not here. Never in the pki part (the facts never list
+    it)."""
     want = req.get("staging")
     if not want or vol == ST_PKI:
         return []
@@ -20920,7 +20925,8 @@ def st_finish_staging(req, vol, V):
         P = os.path.join(V, ST_REPLACED + rid)
         if os.path.lexists(P):
             phase, _ = st_phase(P)
-            if phase != "done":
+            if phase != "done" and not (phase == "none" and rid in removing and not
+                                        os.path.lexists(os.path.join(P, ST_PHASE))):
                 raise StError("phase", "a swap of %s has started in %s (%s is in phase %s)"
                               % (rid, vol, os.path.basename(P), phase))
         out.append((rid, S))
@@ -20936,7 +20942,7 @@ def st_op_finish(req, out):
     if ids is None:
         ids = [n[len(ST_REPLACED):] for n in st_entries(V)
                if n.startswith(ST_REPLACED) and ST_ID.match(n[len(ST_REPLACED):])]
-    staging = st_finish_staging(req, vol, V)
+    staging = st_finish_staging(req, vol, V, ids)
     freed, removed, removed_staging = 0, [], []
     for rid in ids:
         if not ST_ID.match(str(rid)):

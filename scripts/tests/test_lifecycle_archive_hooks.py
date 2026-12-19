@@ -311,6 +311,39 @@ def test_finish_removes_staging_no_journal_needs_and_nothing_else(v, ns):
         v.edge / ".sigrift-restore-20261201T000004Z").is_dir(), r
 
 
+def test_finish_takes_staging_whose_same_id_copy_without_a_phase_file_it_removes(v, ns):
+    """A replaced copy with no phase file is one finish removes (phase
+    none). Past the listing cap --rollback --finish makes one call for
+    every copy and every staging directory, and that call checked the
+    staging before it removed anything: a staging directory beside a
+    same-id copy without a phase file refused the whole op, and every
+    --resume refused again. The call that removes the copy takes its
+    staging too; a call that keeps the copy still refuses."""
+    rid = "20261201T000005Z"
+    edge = {"volume": "edge_data", "edge_dir": str(v.edge)}
+    plant_copies(v.edge, "staging", [rid])
+    plant_copies(v.edge, "replaced", [rid], phase=None)
+    rc, r, _ = v.call("finish", ids=[], staging=True, **edge)
+    assert rc == 1 and r["code"] == "phase" and rid in r["error"], r
+    assert (v.edge / (".sigrift-restore-" + rid)).is_dir()
+    assert (v.edge / (".sigrift-replaced-" + rid)).is_dir()
+    rc, r, _ = v.call("finish", staging=True, **edge)
+    assert rc == 0, r
+    assert r["removed"] == [rid] and r["removed_staging"] == [rid], r
+    assert not [p_ for p_ in v.edge.iterdir() if p_.name.startswith(".sigrift-")]
+    # The same with the id named on both sides.
+    plant_copies(v.edge, "staging", [rid])
+    plant_copies(v.edge, "replaced", [rid], phase=None)
+    rc, r, _ = v.call("finish", ids=[rid], staging=[rid], **edge)
+    assert rc == 0 and r["removed"] == [rid] and r["removed_staging"] == [rid], r
+    # A copy in phase out (its swap began) still refuses, ids None or not.
+    plant_copies(v.edge, "staging", [rid])
+    plant_copies(v.edge, "replaced", [rid], phase="out")
+    rc, r, _ = v.call("finish", staging=True, **edge)
+    assert rc == 1 and r["code"] == "phase", r
+    assert (v.edge / (".sigrift-restore-" + rid)).is_dir()
+
+
 def deep_tree(top, levels):
     """LEVELS nested directories under TOP, made through directory fds (a
     path that long is past PATH_MAX); a file at the bottom."""

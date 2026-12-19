@@ -685,11 +685,13 @@ Once `--status` shows no operation in progress, `--rollback --finish`
 (`--dry-run` first lists what it would remove) removes, in every volume,
 the replaced copies in phase `done` (or with no phase file) and the
 staging directories no journal names, counted ones included; a refusal
-for a staging directory names it as the next command. It keeps a staging
-directory while a restore marker is in a data volume (see [A restore
-marker without a journal](#a-restore-marker-without-a-journal) first),
-and one whose replaced copy of the same id is in another phase than
-`done`. If `--rollback --finish` cannot remove an entry, name the volume
+for a staging directory names it as the next command. It keeps every
+staging directory while a restore marker is in a data volume (see [A
+restore marker without a journal](#a-restore-marker-without-a-journal)
+first). A staging directory whose replaced copy of the same id is in
+another phase than `done` makes it refuse in that volume, before it
+removes anything there; a copy with no phase file, which the same run
+removes, does not count. If `--rollback --finish` cannot remove an entry, name the volume
 and the entry the message named, for example:
 
     docker run --rm --network none -v sigrift_edge_data:/v alpine:3.22 \
