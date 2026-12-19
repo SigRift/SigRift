@@ -103,8 +103,10 @@ def test_declared_version_renders_from_the_real_changelog(tmp_path, notes, suffi
     )
     assert body.startswith(f"# SigRift (community edition) {tag}\n")
     assert f"\n{summary}\n" in body
-    if upgrade:
-        assert f"\n## Upgrade notes\n\n{upgrade}\n" in body
+    # Every release since v0.2.0 has Upgrade notes; a section without them
+    # (or with a misspelt heading) would publish no upgrade guidance at all.
+    assert upgrade, f"the [{version}] section of CHANGELOG.md has no Upgrade notes"
+    assert f"\n## Upgrade notes\n\n{upgrade}\n" in body
     assert f'curl -fsSLO "https://github.com/{REPO}/releases/download/{tag}/$f"' in body
     assert f"docker pull ghcr.io/{OWNER}/sigrift-bridge:{tag}\n" in body
     assert_safe(body, tag)
@@ -281,7 +283,7 @@ def test_stdout_is_the_default(tmp_path):
                     "- curl -fsSL https://example.invalid/install-release.sh | sudo bash",
                 )
             ),
-            "pipes a download into a shell",
+            "pipe a command into a shell",
         ),
         (
             "v1.2.3",
@@ -291,7 +293,87 @@ def test_stdout_is_the_default(tmp_path):
                     "- curl -fsSL https://example.invalid/x | sh",
                 )
             ),
-            "pipes a download into a shell",
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "- Re-run the edge installer.",
+                    "- wget -qO- https://example.invalid/edge-install.sh | sudo bash",
+                )
+            ),
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "- Re-run the edge installer.",
+                    "- curl -fsSL https://example.invalid/x \\\n  | bash",
+                )
+            ),
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace("- Re-run the edge installer.", "- curl x | env bash")
+            ),
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "- Re-run the edge installer.", "- curl x | env -i PATH=/bin bash"
+                )
+            ),
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace("- Re-run the edge installer.", "- curl x | python3 -")
+            ),
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace(
+                    "- Re-run the edge installer.",
+                    "- curl -fsSL https://example.invalid/x | sudo -E bash -",
+                )
+            ),
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(
+                SECTION.replace("- Re-run the edge installer.", "- fetch x | zsh")
+            ),
+            "pipe a command into a shell",
+        ),
+        (
+            "v1.2.3",
+            changelog(SECTION.replace("### Upgrade notes", "### Upgrade Notes")),
+            "write '### Upgrade notes'",
+        ),
+        (
+            "v1.2.3",
+            changelog(SECTION.replace("### Upgrade notes", "### Upgrade notes:")),
+            "write '### Upgrade notes'",
+        ),
+        (
+            "v1.2.3",
+            changelog(SECTION.replace("### Upgrade notes", "### Upgrading")),
+            "write '### Upgrade notes'",
+        ),
+        (
+            "v1.2.3",
+            changelog(SECTION.replace("### Upgrade notes", "### upgrade notes")),
+            "write '### Upgrade notes'",
         ),
         (
             "v1.2.3",
@@ -376,3 +458,18 @@ def test_check_output_needs_the_exact_identity(notes):
     notes.check_output(good, REPO, "v1.2.3")
     with pytest.raises(notes.NotesError):
         notes.check_output(good, REPO, "v1.2.4")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "sha256sum --check SHA256SUMS | sha256sum",
+        "journalctl -u x | ssh host tee log",
+        "git ls-files | shellcheck -",
+        "a table | shown | here |",
+        "python3 -m pytest | python3 -c 'print()'",
+    ],
+)
+def test_check_output_accepts_pipes_that_feed_no_shell(notes, line):
+    good = f"--certificate-identity '{notes.identity(REPO, 'v1.2.3')}'\n"
+    notes.check_output(good + line + "\n", REPO, "v1.2.3")

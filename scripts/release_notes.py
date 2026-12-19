@@ -12,9 +12,10 @@ release candidate tag (vX.Y.Z-rcN) takes the X.Y.Z section.
 
 It refuses, and writes nothing, when the tag is not a release tag, when
 CHANGELOG.md has no such section or more than one, when the section has
-no summary, or when the result would show an unexpanded "${", a
-signing identity other than this workflow at this tag, or a pipe into a
-shell.
+no summary, or a "###" heading that starts with "Upgrad" but is not
+"### Upgrade notes", or when the result would show an unexpanded "${",
+a signing identity other than this workflow at this tag, or a pipe into
+a shell or python (also on a backslash-continued line).
 
 Stdlib only -- runs on any fresh checkout with Python 3.11+.
 """
@@ -34,7 +35,11 @@ REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
 OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?")
 HEADING = re.compile(r"## \[(\d+\.\d+\.\d+)\] — (\d{4}-\d{2}-\d{2})")
 FENCE = re.compile(r"\s*(```|~~~)")
-PIPE_TO_SHELL = re.compile(r"\|\s*(sudo\s+(-\S+\s+)*)?(\S+=\S+\s+)*(ba)?sh\b")
+# "| [sudo [-E]] [env [-i]] [VAR=x] sh|bash|zsh|dash|ksh" or "| [sudo] python[3] -".
+PIPE_TO_SHELL = re.compile(
+    r"\|\s*(sudo\s+(-\S+\s+)*)?(env\s+(-\S+\s+)*)?(\S+=\S+\s+)*"
+    r"((ba|z|da|k)?sh\b|python[0-9.]*\s+-(\s|$))"
+)
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 
 
@@ -101,6 +106,11 @@ def select_section(text: str, version: str) -> tuple[str, str | None]:
         if title == "Upgrade notes" or title.startswith("Upgrade notes "):
             stop = subs[n + 1][0] if n + 1 < len(subs) else len(body)
             notes.append(_strip(body[i + 1 : stop]))
+        elif title.lower().startswith("upgrad"):
+            raise NotesError(
+                f"the [{version}] section of CHANGELOG.md has {line!r}: "
+                "write '### Upgrade notes' so the release notes carry it"
+            )
     if len(notes) > 1:
         raise NotesError(
             f"the [{version}] section of CHANGELOG.md has {len(notes)} Upgrade notes"
@@ -256,13 +266,12 @@ def check_output(body: str, repo: str, tag: str) -> None:
     flags = body.count("--certificate-identity")
     if flags == 0 or body.count(exact) != flags:
         raise NotesError(f"every --certificate-identity in the notes must be {exact}")
-    for n, line in enumerate(body.splitlines(), 1):
-        if PIPE_TO_SHELL.search(line) and (
-            "install-release.sh" in line or "curl" in line
-        ):
-            raise NotesError(
-                f"line {n} of the notes pipes a download into a shell: {line!r}"
-            )
+    # A backslash-continued command is one line; the fixed text has no pipe
+    # into a shell at all, so any such pipe came from the CHANGELOG.
+    joined = re.sub(r"\\\n", " ", body)
+    for line in joined.splitlines():
+        if PIPE_TO_SHELL.search(line):
+            raise NotesError(f"the notes pipe a command into a shell: {line!r}")
 
 
 def render(changelog: str, tag: str, repo: str, owner: str) -> str:
