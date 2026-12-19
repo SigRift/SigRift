@@ -82,6 +82,46 @@ def test_network_named_from_its_first_beacon_when_a_flood_comes_first(wifi, repo
     assert (network["ssid"], network["security"], network["deauth_count"]) == (
         "Synthetic AP", "WPA2", 60)
 
+def test_channel_comes_from_the_access_points_own_frames(wifi, reporter):
+    # A data frame heard while tuned to the adjacent channel comes first;
+    # the beacons and probe responses give the network's channel.
+    beacon, probe_resp = label(wifi, 0x08), label(wifi, 0x05)
+    frames = ([record(AP, "data", channel=7, client_mac=CLIENT)] * 5
+              + [record(AP, beacon, channel=6, ssid="Synthetic AP", security="WPA2")] * 2
+              + [record(AP, probe_resp, channel=6, ssid="Synthetic AP")]
+              + [record(AP, beacon, channel=11, ssid="Synthetic AP")])
+    [network] = reporter._summarize_buffer(frames)["networks"]
+    assert network["channel"] == 6
+    assert network["frame_count"] == 9
+    assert "ap_channels" not in network and "ap_frames" not in network
+
+
+def test_channel_band_and_width_come_from_one_frame(wifi, reporter):
+    beacon = label(wifi, 0x08)
+    frames = [record(AP, "data", channel=6, band="2.4GHz", channel_width=20),
+              record(AP, beacon, channel=36, band="5GHz", channel_width=80,
+                     ssid="Synthetic AP")]
+    [network] = reporter._summarize_buffer(frames)["networks"]
+    assert (network["channel"], network["band"], network["channel_width"]) == (
+        36, "5GHz", 80)
+
+
+def test_tied_beacon_channels_keep_the_first_heard(wifi, reporter):
+    beacon = label(wifi, 0x08)
+    frames = [record(AP, beacon, channel=1, ssid="Synthetic AP"),
+              record(AP, beacon, channel=6, ssid="Synthetic AP")]
+    [network] = reporter._summarize_buffer(frames)["networks"]
+    assert network["channel"] == 1
+
+
+def test_without_beacons_the_channel_is_the_first_frames(wifi, reporter):
+    deauth = label(wifi, 0x0C)
+    frames = ([record(AP, deauth, channel=7, client_mac=CLIENT)]
+              + [record(AP, "data", channel=6, client_mac=CLIENT)] * 3)
+    [network] = reporter._summarize_buffer(frames)["networks"]
+    assert network["channel"] == 7
+
+
 # The summary models as the v0.1.0 bridge shipped them
 # (src/sigrift/bridge/models.py at the v0.1.0 tag; the node_id check left out).
 class _V010SummaryNetwork(BaseModel):

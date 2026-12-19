@@ -1601,6 +1601,10 @@ class WifiReporter:
                     "clients": set(),
                     "first_seen": rec.get("timestamp", ""),
                     "last_seen": rec.get("timestamp", ""),
+                    # Channels the access point's own frames were heard on,
+                    # and the first such frame on each (for band and width).
+                    "ap_channels": collections.Counter(),
+                    "ap_frames": {},
                 }
             net = networks[bssid]
             # Only beacons and probe responses carry the SSID and security:
@@ -1609,6 +1613,13 @@ class WifiReporter:
             for field in ("ssid", "security"):
                 if not net[field] and rec.get(field):
                     net[field] = rec[field]
+            # A data frame's channel is the one the radio was tuned to, which
+            # can be the adjacent one; beacons and probe responses are sent
+            # on the access point's own channel.
+            ap_channel = rec.get("channel")
+            if rec.get("frame_type") in ("beacon", "probe_resp") and ap_channel:
+                net["ap_channels"][ap_channel] += 1
+                net["ap_frames"].setdefault(ap_channel, rec)
             sig = rec.get("signal_dbm", -100)
             net["signal_max_dbm"] = max(net["signal_max_dbm"], sig)
             net["signal_sum"] += sig
@@ -1626,6 +1637,15 @@ class WifiReporter:
 
         network_list = []
         for net in networks.values():
+            ap_channels = net.pop("ap_channels")
+            ap_frames = net.pop("ap_frames")
+            if ap_channels:
+                # The most common; a tie goes to the first heard.
+                channel = ap_channels.most_common(1)[0][0]
+                frame = ap_frames[channel]
+                net["channel"] = channel
+                net["channel_width"] = frame.get("channel_width")
+                net["band"] = frame.get("band", "")
             net["signal_avg_dbm"] = round(
                 net["signal_sum"] / max(net["frame_count"], 1)
             )

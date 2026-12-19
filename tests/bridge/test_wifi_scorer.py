@@ -357,6 +357,55 @@ class TestWifiAnomalyScorer:
         new_net_weighted = 1.0 * 0.10  # new_network weight
         assert result.score <= new_net_weighted * 0.5 + 0.01 or result.score > 0
 
+    @staticmethod
+    def _frame(frame_type, channel, ssid="", security="", band="2.4GHz"):
+        return {"bssid": "aa:bb:cc:11:22:33", "ssid": ssid, "channel": channel,
+                "band": band, "security": security, "signal_dbm": -50.0,
+                "frame_type": frame_type, "client_mac": "", "retry_flag": 0}
+
+    def test_raw_batch_takes_metadata_from_beacons(self):
+        """A data frame first in the batch does not name the network."""
+        mgr = WifiBaselineManager()
+        scorer = WifiAnomalyScorer(mgr)
+        for _ in range(60):
+            scorer.score_batch(
+                [self._frame("beacon", 6, "Synthetic", "WPA2")], "node-01"
+            )
+        [result] = scorer.score_batch(
+            [self._frame("data", 7), self._frame("beacon", 6, "Synthetic", "Open"),
+             self._frame("data", 7)],
+            "node-01",
+        )
+        assert result.dimensions["security_downgrade"] == 1.0
+        assert result.dimensions["channel_change"] == 0.0
+        assert (result.channel, result.ssid, result.security) == (6, "Synthetic", "Open")
+        assert 7 not in mgr.baselines["aa:bb:cc:11:22:33"].seen_channels
+
+    def test_data_only_batch_uses_the_most_common_channel(self):
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [result] = scorer.score_batch(
+            [self._frame("data", 7), self._frame("data", 6), self._frame("data", 6)],
+            "node-01",
+        )
+        assert result.channel == 6
+
+    def test_probe_response_counts_like_a_beacon(self):
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [result] = scorer.score_batch(
+            [self._frame("data", 11, band="2.4GHz"),
+             self._frame("probe_resp", 36, "Synthetic", "WPA2", band="5GHz")],
+            "node-01",
+        )
+        assert (result.channel, result.band) == (36, "5GHz")
+
+    def test_tied_beacon_channels_keep_the_first_seen(self):
+        scorer = WifiAnomalyScorer(WifiBaselineManager())
+        [result] = scorer.score_batch(
+            [self._frame("beacon", 1, "Synthetic"), self._frame("beacon", 6, "Synthetic")],
+            "node-01",
+        )
+        assert result.channel == 1
+
     def test_score_bounds(self):
         mgr = WifiBaselineManager()
         scorer = WifiAnomalyScorer(mgr)
