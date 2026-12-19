@@ -644,8 +644,9 @@ class BtMetadataStore:
         if cached is not MISSING:
             return cached
 
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        cutoff_hour = cutoff[:19]
+        # Hourly totals from the start of the hour the window starts in:
+        # the raw rows of a stored hour are skipped (BT_RAW_NOT_ROLLED_UP).
+        cutoff, cutoff_hour = recent_window(hours)
 
         tf_clause, tf_params = self._ctx.tenant_filter()
 

@@ -1108,6 +1108,60 @@ def test_the_window_starts_at_the_start_of_an_hour():
     )
 
 
+@each_merged_radio
+def test_the_timeline_counts_the_hour_its_window_starts_in_once_rolled_up(
+    detection_store, radio, monkeypatch
+):
+    # The aggregate tasks roll hours up without purging them: the raw rows
+    # of the hour the 24 h window starts in are then skipped, so the hour's
+    # total must be read, though the hour starts before the window.
+    import sigrift.bridge.storage.base as base_module
+    import sigrift.bridge.storage.bt_metadata as bt_module
+    import sigrift.bridge.storage.wifi_metadata as wifi_module
+
+    now = datetime(2026, 12, 3, 12, 30, tzinfo=timezone.utc)
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):  # noqa: D102
+            return now if tz is None else now.astimezone(tz)
+
+    for module in (base_module, bt_module, wifi_module):
+        monkeypatch.setattr(module, "datetime", _Frozen)
+    edge = now - timedelta(hours=24)
+    times = [edge + timedelta(minutes=1 + m) for m in range(20)]
+    times += [edge + timedelta(hours=3, minutes=1 + m) for m in range(20)]
+    if radio == "wifi":
+        _insert_wifi_frames(detection_store, [("a", at, "n1") for at in times])
+    else:
+        detection_store.insert_bt_devices(
+            [
+                {
+                    "device_addr": "a",
+                    "device_type": "ble",
+                    "rssi_dbm": -40.0,
+                    "timestamp": at.isoformat(),
+                    "node_id": "n1",
+                }
+                for at in times
+            ]
+        )
+    timeline = getattr(detection_store, f"get_{radio}_timeline")
+    count = "frame_count" if radio == "wifi" else "observation_count"
+    expected = {"2026-12-02T12:00:00": 20, "2026-12-02T15:00:00": 20}
+
+    def read() -> dict[str, int]:
+        detection_store._ctx.cache.invalidate()
+        return {h["hour"]: h[count] for h in timeline("a", hours=24)}
+
+    assert read() == expected
+    getattr(detection_store, f"aggregate_{radio}_hourly")(
+        before=whole_hours_before(2, now)
+    )
+    assert len(RADIOS[0 if radio == "wifi" else 1].raw_rows(detection_store)) == 40
+    assert read() == expected
+
+
 # ---------------------------------------------------------------------------
 # The callers
 # ---------------------------------------------------------------------------
