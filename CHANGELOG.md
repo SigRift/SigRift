@@ -7,7 +7,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.2.2] — 2026-12-17
+## [0.2.2] — 2026-12-19
 
 This patch release closes a race in the edge agent that could change
 another file's mode as root, stops the admin console from showing stored
