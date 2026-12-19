@@ -849,6 +849,34 @@ def test_the_manual_wifi_roll_up_counts_no_frame_twice(client: TestClient, clock
         assert network["frame_count"] == 300
 
 
+def test_the_manual_wifi_roll_up_after_a_gap_counts_no_frame_twice(
+    client: TestClient, clock
+):
+    # With no periodic pass since these hours, as after a long stop or with
+    # the background tasks off, the task copies them and purges nothing.
+    store = client.app.state.detection_store
+    _insert_wifi(
+        store,
+        [
+            ("a", T0 + timedelta(hours=h, minutes=m), -40.0)
+            for h in range(3)
+            for m in range(8)
+        ],
+    )
+    clock["now"] = T0 + timedelta(hours=5, minutes=10)
+    resp = client.post(
+        "/api/admin/maintenance", json={"task": "aggregate_wifi", "retention_days": 1}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["aggregated"] == 3
+    assert len(RADIOS[0].raw_rows(store)) == 24
+    (network,) = store.get_wifi_networks()
+    assert network["frame_count"] == 24
+    (channel,) = store.get_wifi_channel_utilization()
+    assert channel["frame_count"] == 24
+    assert store.get_wifi_network_detail("a")["frame_count"] == 24
+
+
 @pytest.mark.parametrize("age", [2, 5])
 def test_the_manual_wifi_roll_up_takes_whole_hours(client: TestClient, clock, age):
     store = client.app.state.detection_store

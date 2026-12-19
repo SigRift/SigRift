@@ -1124,7 +1124,7 @@ pre code { background: none; padding: 0; }
 <tr><td><code>purge_audit_log</code></td><td>Refused (409): archive with <code>POST /api/admin/audit/archive</code>, then <code>DELETE /api/admin/audit?days=N</code></td></tr>
 <tr><td><code>purge_iq_captures</code></td><td>Delete IQ capture files older than N days</td></tr>
 <tr><td><code>purge_pcap_captures</code></td><td>Delete pcap files older than N days</td></tr>
-<tr><td><code>aggregate_wifi</code></td><td>Roll up wifi_metadata into hourly summaries, for the hours that ended more than N hours ago (N is <code>retention_days</code>, at least 2)</td></tr>
+<tr><td><code>aggregate_wifi</code></td><td>Roll up wifi_metadata into hourly summaries, for the hours that ended more than N hours ago (N is <code>retention_days</code>, at least 2). It copies and deletes nothing; the reads count each frame once, and the next periodic cleanup purges the copied raw rows</td></tr>
 <tr><td><code>aggregate_detections</code></td><td>Roll up raw detections into hourly aggregates</td></tr>
 <tr><td><code>reeval_dismiss_rf</code></td><td>Re-evaluate RF anomalies, dismiss resolved</td></tr>
 <tr><td><code>reeval_dismiss_wifi</code></td><td>Re-evaluate WiFi anomalies, dismiss resolved</td></tr>
