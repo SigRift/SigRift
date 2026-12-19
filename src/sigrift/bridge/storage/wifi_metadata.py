@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -179,6 +180,10 @@ class WiFiMetadataStore:
     ) -> list[dict[str, Any]]:
         """Aggregate WiFi networks by BSSID (raw + hourly).
 
+        Frame counts and client counts are since the network was first
+        heard (raw rows plus the hourly totals that are kept). A client
+        heard in several hours counts once.
+
         Returns
         -------
         list[dict]
@@ -294,6 +299,16 @@ class WiFiMetadataStore:
         sorted_entries = sorted(
             merged.values(), key=lambda x: x["frame_count"], reverse=True
         )[:limit]
+        # The hourly client counts of one network add up its hours: count
+        # its clients again, each once, if any hourly row of the page has
+        # some (none without MLRF_SUMMARIZE=0, the summaries carry none).
+        with_clients = {h["bssid"] for h in hourly_rows if h["client_count"]}
+        if any(e["bssid"] in with_clients for e in sorted_entries):
+            clients = self._distinct_clients(
+                where, params, [e["bssid"] for e in sorted_entries]
+            )
+            for entry in sorted_entries:
+                entry["client_count"] = clients.get(entry["bssid"], 0)
         results = []
         for entry in sorted_entries:
             entry.pop("_raw_frames", None)
@@ -307,6 +322,38 @@ class WiFiMetadataStore:
             results.append(entry)
         self._ctx.cache.put(cache_key, results, ttl=30.0)
         return results
+
+    def _distinct_clients(
+        self, where: str, params: list[Any], bssids: list[str]
+    ) -> dict[str, int]:
+        """Return the distinct clients of each of *bssids*, raw and hourly.
+
+        *where* and *params* filter both tables (their columns have the same
+        names). One statement: it reads one snapshot, and a client counts
+        once whether its frames are raw, rolled up, or both.
+        """
+        if not bssids:
+            return {}
+        sql = f"""
+            SELECT bssid, COUNT(DISTINCT mac) AS clients FROM (
+                SELECT bssid, client_mac AS mac
+                FROM wifi_metadata
+                WHERE {where} AND client_mac != ''
+                  AND bssid IN (SELECT value FROM json_each(?))
+                UNION ALL
+                SELECT h.bssid, j.value
+                FROM wifi_metadata_hourly AS h,
+                     json_each(CASE WHEN json_valid(h.client_macs_json)
+                                    THEN h.client_macs_json ELSE '[]' END) AS j
+                WHERE {where} AND h.client_count > 0
+                  AND h.bssid IN (SELECT value FROM json_each(?))
+                  AND j.value != ''
+            )
+            GROUP BY bssid
+        """
+        page = json.dumps(bssids)
+        rows = self._ctx.get_conn().execute(sql, [*params, page, *params, page])
+        return {r["bssid"]: r["clients"] for r in rows}
 
     def get_wifi_network_detail(self, bssid: str) -> dict[str, Any] | None:
         """Return aggregated detail for a single WiFi network (raw + hourly).
@@ -399,6 +446,11 @@ class WiFiMetadataStore:
             node_str = network.get("node_ids", "")
             network["node_ids"] = [n for n in (node_str or "").split(",") if n]
 
+        if hourly_row is not None and hourly_row["client_count"]:
+            # Each client once, as in get_wifi_networks.
+            network["client_count"] = self._distinct_clients(
+                f"{tf_clause} AND bssid != ''", tf_params, [bssid]
+            ).get(bssid, 0)
         network["avg_signal_dbm"] = round(network.get("avg_signal_dbm") or 0.0, 1)
         return network
 

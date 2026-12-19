@@ -718,6 +718,92 @@ def test_an_hour_that_v021_split_counts_its_rolled_up_part_until_v022_rolls_it_u
     assert RADIOS[1].raw_rows(detection_store) == []
 
 
+def test_a_network_counts_each_client_once_across_hours(detection_store, clock):
+    # Client c1 in three hours, c2 in one, all rolled up; c3 still raw. And
+    # a network on another band, filtered out, with clients of its own.
+    rows = [
+        ("c1", T0 + timedelta(hours=h, minutes=m)) for h in range(3) for m in (5, 35)
+    ] + [("c2", T0 + timedelta(hours=1, minutes=10))]
+    records = [
+        {
+            "bssid": "a",
+            "channel": 6,
+            "band": "2.4GHz",
+            "client_mac": client,
+            "timestamp": at.isoformat(),
+            "node_id": "n1",
+        }
+        for client, at in rows
+    ]
+    records.append(
+        {
+            **records[0],
+            "client_mac": "c3",
+            "timestamp": (T0 + timedelta(hours=5)).isoformat(),
+        }
+    )
+    records.append(
+        {**records[0], "bssid": "b", "band": "5GHz", "channel": 36, "client_mac": "c9"}
+    )
+    detection_store.insert_wifi_metadata(records)
+    clock["now"] = T0 + timedelta(hours=5, minutes=10)
+    detection_store.roll_up_wifi(1)
+    assert len(RADIOS[0].raw_rows(detection_store)) == 1
+    (summed,) = (
+        detection_store.get_connection()
+        .execute("SELECT SUM(client_count) FROM wifi_metadata_hourly WHERE bssid = 'a'")
+        .fetchone()
+    )
+    assert summed == 4  # what the list used to show, plus the raw c3
+    networks = {
+        n["bssid"]: n["client_count"] for n in detection_store.get_wifi_networks()
+    }
+    assert networks == {"a": 3, "b": 1}
+    detection_store._ctx.cache.invalidate()
+    (network,) = detection_store.get_wifi_networks(band="2.4GHz")
+    assert network["client_count"] == 3
+    assert detection_store.get_wifi_network_detail("a")["client_count"] == 3
+    assert detection_store.get_wifi_network_detail("b")["client_count"] == 1
+
+
+def test_a_malformed_hourly_client_list_does_not_break_the_network_list(
+    detection_store,
+):
+    # The roll-up builds client_macs_json by concatenation, without escaping.
+    with detection_store._ctx.write_transaction() as conn:
+        conn.executemany(
+            "INSERT INTO wifi_metadata_hourly (hour, bssid, channel, band, node_id,"
+            " frame_count, client_count, client_macs_json, tenant_id) VALUES (?, 'a',"
+            " 6, '2.4GHz', 'n1', 5, 1, ?, 'default')",
+            [("2026-11-30T00:00:00", '["c"1"]'), ("2026-11-30T01:00:00", '["c2"]')],
+        )
+    (network,) = detection_store.get_wifi_networks()
+    assert (network["client_count"], network["frame_count"]) == (1, 10)
+
+
+def test_a_network_list_without_hourly_clients_needs_no_client_query(detection_store):
+    # Summary uploads (MLRF_SUMMARIZE=1, the default) store no client
+    # addresses: the raw count stands.
+    _insert_wifi(
+        detection_store, [("a", T0 + timedelta(minutes=m), -40.0) for m in range(3)]
+    )
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute(
+            "INSERT INTO wifi_metadata_hourly (hour, bssid, channel, band, node_id,"
+            " frame_count, client_count, tenant_id) VALUES ('2026-11-30T00:00:00', 'a',"
+            " 6, '2.4GHz', 'n1', 50, 0, 'default')"
+        )
+    statements: list[str] = []
+    conn = detection_store.get_connection()
+    conn.set_trace_callback(statements.append)
+    try:
+        (network,) = detection_store.get_wifi_networks()
+    finally:
+        conn.set_trace_callback(None)
+    assert (network["client_count"], network["frame_count"]) == (3, 53)
+    assert not [s for s in statements if "json_each" in s]
+
+
 @pytest.mark.parametrize("radio", RADIOS[1:], ids=lambda r: r.name)
 def test_the_daily_lifecycles_count_an_hour_in_both_tables_once(
     detection_store, radio, monkeypatch
