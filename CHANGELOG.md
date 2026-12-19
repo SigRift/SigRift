@@ -95,7 +95,7 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   Drone (5.8 GHz) (5645–5945 MHz, the analog FPV bands and the HackRF
   scan's 5660 MHz centre; it was 5725–5875 MHz). Three levels, now
   `low`: Narrowband Carrier (Beacon), Anomalous ISM 915 Burst and FHSS
-  Unknown Protocol. 35 descriptions, among them false claims about
+  Unknown Protocol. 36 descriptions, among them false claims about
   TETRA, FirstNet, passports and payment cards; the wide jammer ranges
   now say what else uses them.
 - **Existing installs get the new threat signatures at the first start.**
@@ -324,11 +324,12 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   flagged as a deprecated version. It now lists CVEs only for a reported
   version. No scanner reports one, so `/api/bluetooth/vulnerabilities`
   lists none for scanned devices, and its summary's `cve_frequency` and
-  `critical_devices` are empty. The CVE table now matches NVD: KNOB
+  `critical_devices` are empty. Several entries now follow NVD: KNOB
   covers BR/EDR up to 5.1, BIAS up to 5.2, BLURtooth starts at 4.2,
   BLUFFS is BR/EDR only, and CVE-2017-0781 and CVE-2017-0782 are remote
   code execution in Android's Bluetooth stack, no longer matched for
-  BLE-only devices.
+  BLE-only devices. SweynTooth and BrakTooth still carry placeholder
+  IDs, not CVE numbers.
 - **Re-scoring stored anomalies blocked the bridge.** The RF rescore and
   its simulation, the inline and bulk re-evaluation of RF and Wi-Fi
   anomalies, the two maintenance re-evaluate tasks and the scoring of

@@ -70,7 +70,7 @@ path to first detection.
 ## Running Tests
 
 All PRs must pass the full test suite and linters. The Python
-bridge suite is large (~8,100 bridge tests); the Rust (~1,140 tests)
+bridge suite is large (~8,400 bridge tests); the Rust (~1,190 tests)
 workspace suite runs separately.
 
 ```bash
