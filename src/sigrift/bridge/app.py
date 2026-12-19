@@ -420,7 +420,7 @@ async def _proxy_post_to_uppercrust(scope, receive, send) -> tuple[bool, bytes]:
     import urllib.request
 
     path = scope.get("path", "")
-    qs = scope.get("query_string", b"").decode()
+    qs = scope.get("query_string", b"").decode("latin-1")
     url = f"{_UPPERCRUST_URL}{path}"
     if qs:
         url += f"?{qs}"
@@ -439,7 +439,7 @@ async def _proxy_post_to_uppercrust(scope, receive, send) -> tuple[bool, bytes]:
     for hname in (b"content-type", b"content-encoding", b"x-api-key", b"authorization"):
         val = headers_raw.get(hname)
         if val:
-            fwd_headers[hname.decode()] = val.decode()
+            fwd_headers[hname.decode()] = val.decode("latin-1")
 
     try:
 
@@ -496,7 +496,7 @@ async def _proxy_post_to_uppercrust(scope, receive, send) -> tuple[bool, bytes]:
 async def _proxy_to_uppercrust(scope, receive, send, *, api_key: str = ""):
     """Forward a GET request to upperCrust and stream the response back."""
     path = scope.get("path", "")
-    qs = scope.get("query_string", b"").decode()
+    qs = scope.get("query_string", b"").decode("latin-1")
     url = f"{_UPPERCRUST_URL}{path}"
     if qs:
         url += f"?{qs}"
@@ -770,7 +770,7 @@ class CombinedMiddleware:
                 await response(scope, receive, send)
                 return
             # Forward the original API key header to upperCrust (not key_id)
-            _proxy_api_key = headers_raw.get(b"x-api-key", b"").decode()
+            _proxy_api_key = headers_raw.get(b"x-api-key", b"").decode("latin-1")
 
         # Proxy read-heavy dashboard queries
         if method == "GET" and path in _UPPERCRUST_PROXY_PATHS:

@@ -14,6 +14,7 @@ proxy auth integration, covering:
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -396,3 +397,104 @@ def client_no_auth(bridge_app):
     from fastapi.testclient import TestClient
 
     return TestClient(bridge_app)
+
+
+# ---------------------------------------------------------------------------
+# Bytes that are not UTF-8 in a proxied request
+# ---------------------------------------------------------------------------
+
+
+class TestUndecodableProxyInput:
+    """A header or query string that is not UTF-8 is no server error.
+
+    The proxy forwards them decoded as latin-1, as Starlette decodes
+    headers; when upperCrust is unreachable the request falls back to the
+    route. Driven with hand-built ASGI scopes: TestClient re-encodes
+    header values as UTF-8, so it cannot deliver the raw bytes.
+    """
+
+    @pytest.fixture
+    def session_token(self, detection_store) -> str:
+        detection_store.create_user("proxy-admin", "fixture-password-long", role="admin")
+        user = detection_store.users.get_user("proxy-admin")
+        return detection_store.create_session(user["id"])["session_token"]
+
+    @pytest.fixture
+    def upstream(self, monkeypatch):
+        """upperCrust is down; record what the proxy would have sent it."""
+        import urllib.error
+        import urllib.request
+
+        from sigrift.bridge import app as app_module
+
+        seen: dict = {}
+
+        def fetch(url, api_key=""):
+            seen["url"], seen["api_key"] = url, api_key
+            raise urllib.error.URLError("upperCrust down")
+
+        def urlopen(req, timeout=None):
+            seen["url"], seen["headers"] = req.full_url, dict(req.header_items())
+            raise urllib.error.URLError("upperCrust down")
+
+        monkeypatch.setattr(app_module, "_sync_fetch_uppercrust", fetch)
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        return seen
+
+    @staticmethod
+    def _call(app, method, path, headers, query=b"", body=b""):
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": method,
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode(),
+            "root_path": "",
+            "query_string": query,
+            "headers": [*headers, (b"content-length", str(len(body)).encode())],
+            "client": ("127.0.0.1", 5000),
+            "server": ("bridge", 80),
+        }
+        sent: list[dict] = []
+
+        async def receive() -> dict:
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message: dict) -> None:
+            sent.append(message)
+
+        asyncio.run(app(scope, receive, send))
+        return sent[0]["status"]
+
+    def _assert_no_error_logged(self, caplog):
+        assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+    def test_api_key_header(self, bridge_app, session_token, upstream, caplog):
+        headers = [(b"authorization", f"Bearer {session_token}".encode()),
+                   (b"x-api-key", b"\xff")]
+        with caplog.at_level(logging.WARNING):
+            status = self._call(bridge_app, "GET", "/api/detections/recent", headers)
+        assert status < 500
+        assert upstream["api_key"] == "\xff"
+        self._assert_no_error_logged(caplog)
+
+    def test_query_string(self, bridge_app, master_key, upstream, caplog):
+        headers = [(b"x-api-key", master_key.encode())]
+        with caplog.at_level(logging.WARNING):
+            status = self._call(bridge_app, "GET", "/api/detections/recent",
+                                headers, query=b"limit=5&tag=\xff")
+        assert status < 500
+        assert upstream["url"].endswith("?limit=5&tag=\xff")
+        self._assert_no_error_logged(caplog)
+
+    def test_batch_content_type(self, bridge_app, session_token, upstream, caplog):
+        headers = [(b"authorization", f"Bearer {session_token}".encode()),
+                   (b"content-type", b"application/json\xff")]
+        with caplog.at_level(logging.WARNING):
+            status = self._call(bridge_app, "POST", "/api/detections/batch",
+                                headers, body=b'{"node_id": "n1", "detections": []}')
+        assert status < 500
+        assert upstream["headers"]["Content-type"] == "application/json\xff"
+        self._assert_no_error_logged(caplog)
