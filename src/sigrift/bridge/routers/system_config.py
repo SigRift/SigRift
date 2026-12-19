@@ -35,7 +35,6 @@ from sigrift.bridge.detection_config import (
 )
 from sigrift.bridge.routers.admin import _config_diff
 from sigrift.bridge.state import AppState
-from sigrift.bridge.storage.base import sqlite_transaction
 from sigrift.bridge.utils import get_detection_store, utcnow
 
 logger = logging.getLogger(__name__)
@@ -162,6 +161,94 @@ async def update_detection_config(
 # ---------------------------------------------------------------------------
 
 
+def _rf_row_detection(row: Any) -> dict[str, Any]:
+    """The scorer's input for an rf_anomalies row (see the SELECTs below)."""
+    return {
+        "signal_class": row[1] or "",
+        "confidence": row[2] or 0.0,
+        "freq_hz": row[3] or 0.0,
+        "power_dbm": row[4],
+        "snr_db": row[5],
+        "timestamp": row[6],
+    }
+
+
+def _rescore_rf_rows(
+    store: Any, rf_scorer: Any, insert_threshold: float, conf_floor: float
+) -> dict[str, int]:
+    """Rescore every rf_anomalies row; runs in a worker thread.
+
+    Every row is scored first, outside any transaction, and the writes
+    are then applied in one transaction: a scorer error writes nothing,
+    and a write error rolls every row back.  The write lock is held only
+    while writing, so other writers (the gateway, ingest) are not kept
+    waiting while rows are scored.  The gateway may refresh a row (its
+    seen_count and timestamp change) while the rest are scored: each
+    write applies only while the row still has the values that were
+    scored, and a row changed meanwhile is left as it is (skipped).
+    """
+    import json as _json
+
+    conn = store.get_connection()
+    rows = conn.execute(
+        "SELECT id, signal_class, confidence, freq_hz, power_dbm, snr_db, "
+        "timestamp, anomaly_score, seen_count FROM rf_anomalies"
+    ).fetchall()
+
+    deletes: list[tuple[Any, ...]] = []
+    updates: list[tuple[Any, ...]] = []
+    for row in rows:
+        guard = (row[0], row[8], row[6])  # id, seen_count, timestamp
+        det = _rf_row_detection(row)
+
+        # Apply confidence floor — remove anomalies below it
+        if det["confidence"] < conf_floor:
+            deletes.append(guard)
+            continue
+
+        result = rf_scorer.score(det)
+
+        # Remove if below insert threshold
+        if result.score < insert_threshold:
+            deletes.append(guard)
+            continue
+
+        updates.append(
+            (
+                round(result.score, 4),
+                result.priority,
+                _json.dumps({k: round(v, 4) for k, v in result.dimensions.items()}),
+                _json.dumps(result.reasons),
+                *guard,
+            )
+        )
+
+    removed = 0
+    updated = 0
+    # One transaction: a failure part-way rolls back every rescored row.
+    with store._ctx.write_transaction() as wconn:
+        for params in deletes:
+            removed += wconn.execute(
+                "DELETE FROM rf_anomalies "
+                "WHERE id = ? AND seen_count = ? AND timestamp IS ?",
+                params,
+            ).rowcount
+        for params in updates:
+            updated += wconn.execute(
+                "UPDATE rf_anomalies SET anomaly_score = ?, priority = ?, "
+                "dimensions = ?, reasons = ? "
+                "WHERE id = ? AND seen_count = ? AND timestamp IS ?",
+                params,
+            ).rowcount
+
+    return {
+        "total": len(rows),
+        "updated": updated,
+        "removed": removed,
+        "skipped": len(deletes) + len(updates) - removed - updated,
+    }
+
+
 @router.post("/rescore-rf-anomalies")
 async def rescore_rf_anomalies(
     request: Request,
@@ -170,95 +257,104 @@ async def rescore_rf_anomalies(
     """Re-evaluate all RF anomalies using the current scoring engine.
 
     Reads every row from rf_anomalies, re-runs the scorer, and updates
-    anomaly_score, priority, dimensions, and reasons in place.
+    anomaly_score, priority, dimensions, and reasons in place.  Rows the
+    gateway refreshed while the rescore ran are left as they are and
+    counted as ``skipped``.
     """
-    import json as _json
-
     store = _get_detection_store(request)
     rf_scorer = getattr(request.app.state, "rf_scorer", None)
     if rf_scorer is None:
         raise HTTPException(status_code=503, detail="RF scorer not available")
 
-    conn = store.get_connection()
-
-    rows = conn.execute(
-        "SELECT id, signal_class, confidence, freq_hz, power_dbm, snr_db, "
-        "timestamp, anomaly_score FROM rf_anomalies"
-    ).fetchall()
-
-    updated = 0
-    removed = 0
     det_cfg = getattr(request.app.state, "detection_config", None) or {}
     insert_threshold = det_cfg.get("rf_anomaly_insert_threshold", 0.3)
     conf_floor = det_cfg.get("rf_min_confidence_floor", 0.0)
 
-    # One transaction: a failure part-way rolls back every rescored row.
-    with sqlite_transaction(conn):
-        for row in rows:
-            row_id = row[0]
-            confidence = row[2] or 0.0
+    counts = await asyncio.to_thread(
+        _rescore_rf_rows, store, rf_scorer, insert_threshold, conf_floor
+    )
+    total, updated, removed = counts["total"], counts["updated"], counts["removed"]
+    skipped = counts["skipped"]
 
-            # Apply confidence floor — remove anomalies below it
-            if confidence < conf_floor:
-                conn.execute("DELETE FROM rf_anomalies WHERE id = ?", (row_id,))
-                removed += 1
-                continue
-
-            det = {
-                "signal_class": row[1] or "",
-                "confidence": confidence,
-                "freq_hz": row[3] or 0.0,
-                "power_dbm": row[4],
-                "snr_db": row[5],
-                "timestamp": row[6],
-            }
-
-            result = rf_scorer.score(det)
-
-            # Remove if below insert threshold
-            if result.score < insert_threshold:
-                conn.execute("DELETE FROM rf_anomalies WHERE id = ?", (row_id,))
-                removed += 1
-                continue
-
-            conn.execute(
-                "UPDATE rf_anomalies SET anomaly_score = ?, priority = ?, "
-                "dimensions = ?, reasons = ? WHERE id = ?",
-                (
-                    round(result.score, 4),
-                    result.priority,
-                    _json.dumps({k: round(v, 4) for k, v in result.dimensions.items()}),
-                    _json.dumps(result.reasons),
-                    row_id,
-                ),
-            )
-            updated += 1
-
-    store.log_audit(
+    await asyncio.to_thread(
+        store.log_audit,
         action="admin_rescore_rf_anomalies",
         target_id="rf_anomalies",
         operator=_key_id,
         details={
             "severity": "critical",
-            "total": len(rows),
+            "total": total,
             "updated": updated,
             "removed": removed,
+            "skipped": skipped,
         },
-        note=f"CRITICAL: Rescored {len(rows)} RF anomalies — {updated} updated, {removed} removed",
+        note=f"CRITICAL: Rescored {total} RF anomalies — {updated} updated, {removed} removed",
     )
 
     logger.info(
-        "RF anomalies rescored by %s: %d updated, %d removed out of %d",
+        "RF anomalies rescored by %s: %d updated, %d removed, %d skipped "
+        "(changed meanwhile) out of %d",
         _key_id,
         updated,
         removed,
-        len(rows),
+        skipped,
+        total,
     )
     return {
         "status": "ok",
-        "total": len(rows),
+        "total": total,
         "updated": updated,
         "removed": removed,
+        "skipped": skipped,
+    }
+
+
+def _simulate_rescore_rf_rows(
+    store: Any, rf_scorer: Any, insert_threshold: float, conf_floor: float
+) -> dict[str, Any]:
+    """Predict what a rescore would change, writing nothing (worker thread)."""
+    conn = store.get_connection()
+    rows = conn.execute(
+        "SELECT id, signal_class, confidence, freq_hz, power_dbm, snr_db, "
+        "timestamp, anomaly_score, priority FROM rf_anomalies"
+    ).fetchall()
+
+    would_remove = 0
+    would_update = 0
+    unchanged = 0
+    priority_before: dict[str, int] = {}
+    priority_after: dict[str, int] = {}
+
+    for row in rows:
+        det = _rf_row_detection(row)
+        old_score = row[7] or 0.0
+        old_priority = row[8] or "normal"
+        priority_before[old_priority] = priority_before.get(old_priority, 0) + 1
+
+        if det["confidence"] < conf_floor:
+            would_remove += 1
+            continue
+
+        result = rf_scorer.score(det)
+
+        if result.score < insert_threshold:
+            would_remove += 1
+            continue
+
+        priority_after[result.priority] = priority_after.get(result.priority, 0) + 1
+        if result.priority != old_priority or abs(result.score - old_score) > 0.005:
+            would_update += 1
+        else:
+            unchanged += 1
+
+    return {
+        "total": len(rows),
+        "would_remove": would_remove,
+        "would_update": would_update,
+        "unchanged": unchanged,
+        "remaining": len(rows) - would_remove,
+        "priority_before": priority_before,
+        "priority_after": priority_after,
     }
 
 
@@ -273,75 +369,33 @@ async def simulate_rescore_rf(
     if rf_scorer is None:
         raise HTTPException(status_code=503, detail="RF scorer not available")
 
-    conn = store.get_connection()
-    rows = conn.execute(
-        "SELECT id, signal_class, confidence, freq_hz, power_dbm, snr_db, "
-        "timestamp, anomaly_score, priority FROM rf_anomalies"
-    ).fetchall()
-
     det_cfg = getattr(request.app.state, "detection_config", None) or {}
     insert_threshold = det_cfg.get("rf_anomaly_insert_threshold", 0.3)
     conf_floor = det_cfg.get("rf_min_confidence_floor", 0.0)
 
-    would_remove = 0
-    would_update = 0
-    unchanged = 0
-    priority_before: dict[str, int] = {}
-    priority_after: dict[str, int] = {}
+    summary = await asyncio.to_thread(
+        _simulate_rescore_rf_rows, store, rf_scorer, insert_threshold, conf_floor
+    )
 
-    for row in rows:
-        confidence = row[2] or 0.0
-        old_score = row[7] or 0.0
-        old_priority = row[8] or "normal"
-        priority_before[old_priority] = priority_before.get(old_priority, 0) + 1
-
-        if confidence < conf_floor:
-            would_remove += 1
-            continue
-
-        det = {
-            "signal_class": row[1] or "",
-            "confidence": confidence,
-            "freq_hz": row[3] or 0.0,
-            "power_dbm": row[4],
-            "snr_db": row[5],
-            "timestamp": row[6],
-        }
-        result = rf_scorer.score(det)
-
-        if result.score < insert_threshold:
-            would_remove += 1
-            continue
-
-        priority_after[result.priority] = priority_after.get(result.priority, 0) + 1
-        if result.priority != old_priority or abs(result.score - old_score) > 0.005:
-            would_update += 1
-        else:
-            unchanged += 1
-
-    store.log_audit(
+    await asyncio.to_thread(
+        store.log_audit,
         action="admin_simulate_rescore_rf",
         target_id="rf_anomalies",
         operator=_key_id,
         details={
             "severity": "warning",
-            "total": len(rows),
-            "would_remove": would_remove,
-            "would_update": would_update,
-            "remaining": len(rows) - would_remove,
+            "total": summary["total"],
+            "would_remove": summary["would_remove"],
+            "would_update": summary["would_update"],
+            "remaining": summary["remaining"],
         },
-        note=f"Simulated rescore of {len(rows)} RF anomalies — {would_remove} would be removed",
+        note=(
+            f"Simulated rescore of {summary['total']} RF anomalies — "
+            f"{summary['would_remove']} would be removed"
+        ),
     )
 
-    return {
-        "total": len(rows),
-        "would_remove": would_remove,
-        "would_update": would_update,
-        "unchanged": unchanged,
-        "remaining": len(rows) - would_remove,
-        "priority_before": priority_before,
-        "priority_after": priority_after,
-    }
+    return summary
 
 
 # ---------------------------------------------------------------------------

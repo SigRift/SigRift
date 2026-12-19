@@ -175,6 +175,44 @@ class MaintenanceRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _resolved_rf_anomaly_ids(
+    anomalies: list[dict[str, Any]], rf_scorer: Any
+) -> tuple[list[Any], int]:
+    """(ids that now score below 0.3, still active); runs in a worker thread."""
+    dismissed_ids = []
+    still_active = 0
+    for a in anomalies:
+        if rf_scorer:
+            try:
+                res = rf_scorer.score(a)
+                if res.score < 0.3:
+                    dismissed_ids.append(a["id"])
+                    continue
+            except Exception:
+                pass
+        still_active += 1
+    return dismissed_ids, still_active
+
+
+def _resolved_wifi_anomaly_ids(
+    anomalies: list[dict[str, Any]], wifi_scorer: Any
+) -> tuple[list[Any], int]:
+    """(ids no longer anomalous, still active); runs in a worker thread."""
+    dismissed_ids = []
+    still_active = 0
+    for a in anomalies:
+        if wifi_scorer:
+            try:
+                res = wifi_scorer.reevaluate(a)
+                if not res.get("still_anomalous", True):
+                    dismissed_ids.append(a["id"])
+                    continue
+            except Exception:
+                pass
+        still_active += 1
+    return dismissed_ids, still_active
+
+
 @router.post("/maintenance")
 async def run_maintenance(
     body: MaintenanceRequest,
@@ -354,18 +392,9 @@ async def _execute_maintenance(
             min_score=0.0,
             limit=100000,
         )
-        dismissed_ids = []
-        still_active = 0
-        for a in anomalies:
-            if rf_scorer:
-                try:
-                    res = rf_scorer.score(a)
-                    if res.score < 0.3:
-                        dismissed_ids.append(a["id"])
-                        continue
-                except Exception:
-                    pass
-            still_active += 1
+        dismissed_ids, still_active = await asyncio.to_thread(
+            _resolved_rf_anomaly_ids, anomalies, rf_scorer
+        )
         if dismissed_ids:
             await asyncio.to_thread(store.dismiss_rf_anomalies_bulk, dismissed_ids)
         result["processed"] = len(anomalies)
@@ -380,18 +409,9 @@ async def _execute_maintenance(
             min_score=0.0,
             limit=100000,
         )
-        dismissed_ids = []
-        still_active = 0
-        for a in anomalies:
-            if wifi_scorer:
-                try:
-                    res = wifi_scorer.reevaluate(a)
-                    if not res.get("still_anomalous", True):
-                        dismissed_ids.append(a["id"])
-                        continue
-                except Exception:
-                    pass
-            still_active += 1
+        dismissed_ids, still_active = await asyncio.to_thread(
+            _resolved_wifi_anomaly_ids, anomalies, wifi_scorer
+        )
         if dismissed_ids:
             await asyncio.to_thread(store.dismiss_wifi_anomalies_bulk, dismissed_ids)
         result["processed"] = len(anomalies)

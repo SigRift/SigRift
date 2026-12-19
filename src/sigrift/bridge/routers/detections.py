@@ -1380,22 +1380,8 @@ async def post_ingest(
     return result
 
 
-async def _insert_rf_anomalies(
-    state: Any,
-    app_state: AppState,
-    store: Any,
-    anomalous_dets: list[Any],
-) -> None:
-    """Score *anomalous_dets* and upsert them as ``rf_anomalies`` rows.
-
-    A threat signature counts only when the scorer found its required
-    evidence; the scorer then also gives its reason. The detection's
-    bandwidth (sent by the node or estimated at ingest) widens a
-    signature's range to half of it; rf_anomalies does not store it. It is
-    given to signature matching only: usually it is the estimate for the
-    class, not a measurement, so it must not score the bandwidth dimension.
-    """
-    rf_scorer = getattr(state, "rf_scorer", None)
+def _score_rf_anomaly_rows(rf_scorer: Any, anomalous_dets: list[Any]) -> list[dict]:
+    """The rf_anomalies rows for *anomalous_dets*, scored; worker thread."""
     rf_anomaly_dicts = []
     for det in anomalous_dets:
         d: dict[str, Any] = {
@@ -1430,6 +1416,29 @@ async def _insert_rf_anomalies(
                     exc,
                 )
         rf_anomaly_dicts.append(d)
+    return rf_anomaly_dicts
+
+
+async def _insert_rf_anomalies(
+    state: Any,
+    app_state: AppState,
+    store: Any,
+    anomalous_dets: list[Any],
+) -> None:
+    """Score *anomalous_dets* and upsert them as ``rf_anomalies`` rows.
+
+    A threat signature counts only when the scorer found its required
+    evidence; the scorer then also gives its reason. The detection's
+    bandwidth (sent by the node or estimated at ingest) widens a
+    signature's range to half of it; rf_anomalies does not store it. It is
+    given to signature matching only: usually it is the estimate for the
+    class, not a measurement, so it must not score the bandwidth dimension.
+    """
+    rf_scorer = getattr(state, "rf_scorer", None)
+    # Scoring reads baselines and the signature library: off the event loop.
+    rf_anomaly_dicts = await asyncio.to_thread(
+        _score_rf_anomaly_rows, rf_scorer, anomalous_dets
+    )
     # RF auto-snooze: if an anomaly has been seen many times with a
     # low score, it's a baseline signal — snooze it automatically.
     det_config = getattr(app_state, "_detection_config", None) or {}

@@ -886,7 +886,9 @@ def test_rescore_removes_below_floor_and_threshold_and_audits(
 
     resp = client.post("/api/admin/rescore-rf-anomalies")
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"status": "ok", "total": 3, "updated": 1, "removed": 2}
+    assert resp.json() == {
+        "status": "ok", "total": 3, "updated": 1, "removed": 2, "skipped": 0
+    }
     # The confidence floor drops a row before it is ever scored.
     assert scorer.calls == ["bpsk", "qam16"]
     assert _committed_rows(detection_store) == [

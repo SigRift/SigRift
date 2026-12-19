@@ -148,6 +148,71 @@ async def get_anomaly_summary(
 # ---------------------------------------------------------------------------
 
 
+def _reevaluate_rf_anomalies(
+    anomalies: list[dict[str, Any]],
+    rf_scorer: Any,
+    signal_whitelist: Any,
+    min_score: float,
+) -> dict[str, int]:
+    """Re-score *anomalies* in place (each gets ``reeval``); worker thread."""
+    still_count = 0
+    resolved_count = 0
+    for anomaly in anomalies:
+        try:
+            original_score = anomaly.get("anomaly_score", 0.0) or 0.0
+            new_result = rf_scorer.score(anomaly)
+            new_score = new_result.score
+            if signal_whitelist is not None:
+                new_score = signal_whitelist.apply_reduction(
+                    new_score,
+                    anomaly.get("freq_hz", 0.0),
+                    anomaly.get("signal_class", ""),
+                    node_id=anomaly.get("node_id"),
+                )
+            still = new_score >= min_score
+            anomaly["reeval"] = {
+                "still_anomalous": still,
+                "new_score": new_score,
+                "score_delta": round(new_score - original_score, 4),
+                "new_priority": new_result.priority,
+                "new_dimensions": new_result.dimensions,
+                "new_reasons": new_result.reasons,
+                "baseline_status": new_result.baseline_status,
+            }
+            if still:
+                still_count += 1
+            else:
+                resolved_count += 1
+        except Exception as exc:
+            logger.warning(
+                "RF reevaluate failed for %s: %s",
+                anomaly.get("detection_id"),
+                exc,
+            )
+    return {"still_anomalous": still_count, "resolved": resolved_count}
+
+
+def _resolved_rf_ids(
+    anomalies: list[dict[str, Any]], rf_scorer: Any, min_score: float
+) -> tuple[list[int], int, int]:
+    """(ids now below *min_score*, still anomalous, errors); worker thread."""
+    resolved_ids: list[int] = []
+    still_count = 0
+    errors = 0
+    for anomaly in anomalies:
+        try:
+            result = rf_scorer.score(anomaly)
+            if result.score < min_score:
+                aid = anomaly.get("id")
+                if aid is not None:
+                    resolved_ids.append(aid)
+            else:
+                still_count += 1
+        except Exception:
+            errors += 1
+    return resolved_ids, still_count, errors
+
+
 @router.get("/anomalies")
 async def get_anomalies(
     request: Request,
@@ -213,44 +278,13 @@ async def get_anomalies(
         rf_scorer = getattr(request.app.state, "rf_scorer", None)
         signal_whitelist = getattr(request.app.state, "signal_whitelist", None)
         if rf_scorer is not None:
-            still_count = 0
-            resolved_count = 0
-            for anomaly in results:
-                try:
-                    original_score = anomaly.get("anomaly_score", 0.0) or 0.0
-                    new_result = rf_scorer.score(anomaly)
-                    new_score = new_result.score
-                    if signal_whitelist is not None:
-                        new_score = signal_whitelist.apply_reduction(
-                            new_score,
-                            anomaly.get("freq_hz", 0.0),
-                            anomaly.get("signal_class", ""),
-                            node_id=anomaly.get("node_id"),
-                        )
-                    still = new_score >= min_score
-                    anomaly["reeval"] = {
-                        "still_anomalous": still,
-                        "new_score": new_score,
-                        "score_delta": round(new_score - original_score, 4),
-                        "new_priority": new_result.priority,
-                        "new_dimensions": new_result.dimensions,
-                        "new_reasons": new_result.reasons,
-                        "baseline_status": new_result.baseline_status,
-                    }
-                    if still:
-                        still_count += 1
-                    else:
-                        resolved_count += 1
-                except Exception as exc:
-                    logger.warning(
-                        "RF reevaluate failed for %s: %s",
-                        anomaly.get("detection_id"),
-                        exc,
-                    )
-            reeval_summary = {
-                "still_anomalous": still_count,
-                "resolved": resolved_count,
-            }
+            reeval_summary = await asyncio.to_thread(
+                _reevaluate_rf_anomalies,
+                results,
+                rf_scorer,
+                signal_whitelist,
+                min_score,
+            )
 
     resp: dict[str, Any] = {
         "count": len(results),
@@ -469,21 +503,9 @@ async def reeval_and_dismiss_all_rf(
         limit=100_000,
     )
 
-    resolved_ids: list[int] = []
-    still_count = 0
-    errors = 0
-
-    for anomaly in all_anomalies:
-        try:
-            result = rf_scorer.score(anomaly)
-            if result.score < min_score:
-                aid = anomaly.get("id")
-                if aid is not None:
-                    resolved_ids.append(aid)
-            else:
-                still_count += 1
-        except Exception:
-            errors += 1
+    resolved_ids, still_count, errors = await asyncio.to_thread(
+        _resolved_rf_ids, all_anomalies, rf_scorer, min_score
+    )
 
     dismissed_count = 0
     for i in range(0, len(resolved_ids), 500):
