@@ -12,16 +12,17 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 This patch release closes a race in the edge agent that could change
 another file's mode as root, stops the admin console from showing stored
 webhook signing secrets, masks the tokens in webhook URLs there except in
-the Edit form, and stops ordinary Wi-Fi, Bluetooth and empty channels
-from matching "critical" threat signatures. Many wrong labels, legends,
-panels and counters on the dashboard are corrected: the Spectrum Viewer
-shows only measured spectrum, five panels stay hidden while they have
-nothing to show, and `/metrics` counts detections. Some fields are still
-wrong (see Known limits). Hourly Wi-Fi, Bluetooth and Zigbee totals now
-count every row of the hour. New installs start with three default alert
-rules turned off: two that need classes the shipped model never outputs,
-and one that fires on hobby analog video. For people who train models,
-training now runs on Apple GPUs (MPS).
+the Edit form, adds a Rotate secret action for webhooks, and stops
+ordinary Wi-Fi, Bluetooth and empty channels from matching "critical"
+threat signatures. Many wrong labels, legends, panels and counters on the
+dashboard are corrected: the Spectrum Viewer shows only measured
+spectrum, five panels stay hidden while they have nothing to show, and
+`/metrics` counts detections. Some fields are still wrong (see Known
+limits). Hourly Wi-Fi, Bluetooth and Zigbee totals now count every row of
+the hour. New installs start with three default alert rules turned off:
+two that need classes the shipped model never outputs, and one that fires
+on hobby analog video; existing installs keep their rules as they are.
+For people who train models, training now runs on Apple GPUs (MPS).
 Upgrade as for v0.2.1: run this release's `install-release.sh`, or
 `git pull && scripts/quickstart.sh` in a source checkout. **Then re-run
 `edge-install.sh` on each edge node** (see Upgrade notes).
@@ -501,7 +502,10 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   the shipped threat signatures you have not edited (see Changed). The
   installer does not count that update as new data, so an upgrade that
   fails its health check still rolls back by itself, and `--rollback`
-  puts the previous signatures back with the rest of the database.
+  puts the database back as it was before the upgrade, the previous
+  signatures with it: detections, alerts, API keys and webhooks added
+  since are discarded. When anything would go, it lists it and needs a
+  confirmation first.
   Running v0.2.1 by hand on the upgraded database is not supported: it
   keeps the new definitions, ignores the evidence they ask for, and adds
   the Raven signature again under its old name.

@@ -110,6 +110,20 @@ def test_declared_version_renders_from_the_real_changelog(tmp_path, notes, suffi
     assert_safe(body, tag)
 
 
+def test_declared_version_notes_say_what_rollback_discards(notes):
+    """The fixed Upgrading section offers '--rollback   # undo the last
+    upgrade'. The workflow's own notes went on to say that a rollback
+    discards what was added since and asks first; the generated notes
+    replace that paragraph with the Upgrade notes, so they must say it."""
+    version = declared_version()
+    _, upgrade = notes.select_section(CHANGELOG.read_text(encoding="utf-8"), version)
+    assert upgrade
+    text = " ".join(upgrade.split())
+    assert "`--rollback`" in text
+    assert "added since" in text
+    assert re.search(r"\bdiscarded\b", text) and "confirmation" in text
+
+
 def test_generic_sections_match_the_release_workflow_text(tmp_path, notes):
     """The fixed sections are the release workflow's own notes text, with
     the version's bullet list replaced by the CHANGELOG summary and its
