@@ -255,3 +255,48 @@ def test_raw_rollup_component_is_not_replaced_by_one_from_fewer_detections(
     )
     assert summaries.rollup_from_raw(1) == 1
     assert _raw_rollup_counts(detection_store) == {key: 65}
+
+
+# ---------------------------------------------------------------------------
+# Detection aggregates (maintenance task)
+# ---------------------------------------------------------------------------
+
+
+def _aggregate_counts(store: DetectionStore) -> dict[str, int]:
+    rows = store.get_connection().execute(
+        "SELECT hour, detection_count FROM detection_aggregates"
+    )
+    return {r[0]: r[1] for r in rows}
+
+
+def test_detection_aggregate_boundary_hour_keeps_its_count_after_the_raw_purge(
+    detection_store, clock, monkeypatch
+):
+    import sigrift.bridge.storage.detection_analytics as analytics_module
+
+    monkeypatch.setattr(analytics_module, "datetime", clock.datetime)
+    hour = T0 - timedelta(days=7)
+    _insert_detections(
+        detection_store, [hour + timedelta(minutes=m) for m in range(60)]
+    )
+    key = hour.strftime("%Y-%m-%dT%H:00:00")
+    for minutes in (-40, -10, 20, 50, 80):
+        clock.now = T0 + timedelta(minutes=minutes)
+        detection_store.cleanup(7)
+        detection_store.aggregate_hourly()
+        assert _aggregate_counts(detection_store) == {key: 60}, clock.now
+
+
+def test_detection_aggregate_of_as_many_or_more_detections_replaces_the_stored_one(
+    detection_store, clock, monkeypatch
+):
+    import sigrift.bridge.storage.detection_analytics as analytics_module
+
+    monkeypatch.setattr(analytics_module, "datetime", clock.datetime)
+    clock.now = T0 + timedelta(hours=3)
+    _insert_detections(detection_store, [T0 + timedelta(minutes=m) for m in range(3)])
+    assert detection_store.aggregate_hourly() == 1
+    assert detection_store.aggregate_hourly() == 1
+    _insert_detections(detection_store, [T0 + timedelta(minutes=30)])
+    assert detection_store.aggregate_hourly() == 1
+    assert _aggregate_counts(detection_store) == {"2026-12-01T00:00:00": 4}
