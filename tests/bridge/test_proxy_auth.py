@@ -498,3 +498,14 @@ class TestUndecodableProxyInput:
         assert status < 500
         assert upstream["headers"]["Content-type"] == "application/json\xff"
         self._assert_no_error_logged(caplog)
+
+    def test_batch_query_string(self, bridge_app, master_key, upstream, caplog):
+        headers = [(b"x-api-key", master_key.encode()),
+                   (b"content-type", b"application/json")]
+        with caplog.at_level(logging.WARNING):
+            status = self._call(bridge_app, "POST", "/api/detections/batch",
+                                headers, query=b"tag=\xff",
+                                body=b'{"node_id": "n1", "detections": []}')
+        assert status < 500
+        assert upstream["url"].endswith("?tag=\xff")
+        self._assert_no_error_logged(caplog)
