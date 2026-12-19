@@ -275,8 +275,10 @@ pub fn get_stats(
 
     let active_anomalies: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM rf_anomalies WHERE tenant_id = 'default' AND dismissed = 0
-         AND (snoozed_until IS NULL OR COALESCE(julianday(snoozed_until) <= julianday('now'), 1))",
+            &format!(
+                "SELECT COUNT(*) FROM rf_anomalies WHERE tenant_id = 'default' AND {}",
+                RF_ACTIVE_FILTER
+            ),
             [],
             |row| row.get(0),
         )
@@ -304,12 +306,23 @@ pub fn get_stats(
 
 // ── Anomaly summary ──────────────────────────────────────────────────
 
+/// The RF anomalies the bridge's queue shows (its `_RF_ACTIVE_FILTER`): not
+/// dismissed, not snoozed, and not marked `stale-resolved` by the bridge's
+/// periodic cleanup, which keeps `dismissed` at 0 for those.
+const RF_ACTIVE_FILTER: &str = "dismissed = 0
+        AND (snoozed_until IS NULL OR COALESCE(julianday(snoozed_until) <= julianday('now'), 1))
+        AND (status IS NULL OR status = 'active')";
+
 #[derive(Serialize)]
 pub struct AnomalySummary {
     pub total: i64,
     pub by_priority: serde_json::Value,
     pub by_family: Vec<serde_json::Value>,
     pub by_node: Vec<serde_json::Value>,
+    /// Every named family counted, sorted (`by_family` keeps the top 10).
+    pub unique_families: Vec<String>,
+    /// Every named node counted, sorted.
+    pub unique_nodes: Vec<String>,
 }
 
 // Snooze filter: `snoozed_until` is stored as an ISO-8601 string with a
@@ -322,9 +335,11 @@ pub fn get_anomaly_summary(
     conn: &PooledConnection<SqliteConnectionManager>,
     min_score: f64,
 ) -> Result<AnomalySummary, rusqlite::Error> {
-    let where_clause = "WHERE tenant_id = 'default' AND dismissed = 0
-        AND (snoozed_until IS NULL OR COALESCE(julianday(snoozed_until) <= julianday('now'), 1))
-        AND anomaly_score >= ?1";
+    let where_clause = format!(
+        "WHERE tenant_id = 'default' AND {} AND anomaly_score >= ?1",
+        RF_ACTIVE_FILTER
+    );
+    let where_clause = where_clause.as_str();
 
     let total: i64 = conn
         .query_row(
@@ -372,11 +387,26 @@ pub fn get_anomaly_summary(
         rows.collect::<Result<Vec<_>, _>>()?
     };
 
+    // The names the dashboard counts ("N families", "N nodes"), as the
+    // bridge sends them: distinct, non-empty, sorted, with no limit.
+    let distinct = |column: &str| -> Result<Vec<String>, rusqlite::Error> {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT DISTINCT {column} FROM rf_anomalies {where_clause}
+             AND {column} != '' ORDER BY {column}"
+        ))?;
+        let rows = stmt.query_map(params![min_score], |row| row.get::<_, String>(0))?;
+        rows.collect()
+    };
+    let unique_families = distinct("family")?;
+    let unique_nodes = distinct("node_id")?;
+
     Ok(AnomalySummary {
         total,
         by_priority: serde_json::Value::Object(by_priority),
         by_family,
         by_node,
+        unique_families,
+        unique_nodes,
     })
 }
 
@@ -399,7 +429,7 @@ mod snooze_filter_tests {
         let conn = pool.get().unwrap();
         conn.execute_batch(
             "CREATE TABLE rf_anomalies (tenant_id TEXT, dismissed INTEGER, snoozed_until TEXT,
-                 anomaly_score REAL, priority TEXT, family TEXT, node_id TEXT);",
+                 anomaly_score REAL, priority TEXT, family TEXT, node_id TEXT, status TEXT);",
         )
         .unwrap();
         let now = chrono::Utc::now();
@@ -416,7 +446,7 @@ mod snooze_filter_tests {
             Some("not a timestamp".to_string()),
         ] {
             conn.execute(
-                "INSERT INTO rf_anomalies VALUES ('default', 0, ?1, 0.9, 'high', 'fsk', 'n1')",
+                "INSERT INTO rf_anomalies VALUES ('default', 0, ?1, 0.9, 'high', 'fsk', 'n1', NULL)",
                 [snoozed],
             )
             .unwrap();
@@ -425,5 +455,116 @@ mod snooze_filter_tests {
         // Active: never snoozed, snooze expired, unparseable (as the bridge
         // treats it). Hidden: snoozed until an hour from now.
         assert_eq!(summary.total, 3);
+    }
+}
+
+#[cfg(test)]
+mod anomaly_summary_tests {
+    use super::{get_anomaly_summary, get_stats};
+    use crate::db::manager::SqliteConnectionManager;
+    use serde_json::json;
+
+    type Pool = r2d2::Pool<SqliteConnectionManager>;
+    /// tenant, dismissed, snoozed_until, score, family, node, status
+    type Row<'a> = (
+        &'a str,
+        i64,
+        Option<&'a str>,
+        f64,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+    );
+
+    /// The bridge's rf_anomalies columns these queries read.
+    fn pool() -> Pool {
+        let pool = r2d2::Pool::builder()
+            .max_size(1)
+            .build(SqliteConnectionManager::memory())
+            .unwrap();
+        pool.get()
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE rf_anomalies (tenant_id TEXT, dismissed INTEGER,
+                     snoozed_until TEXT, anomaly_score REAL, priority TEXT, family TEXT,
+                     node_id TEXT, status TEXT);
+                 CREATE TABLE detections (tenant_id TEXT, timestamp TEXT, freq_hz REAL,
+                     node_id TEXT, signal_class TEXT, confidence REAL);",
+            )
+            .unwrap();
+        pool
+    }
+
+    fn insert(pool: &Pool, rows: &[Row]) {
+        let conn = pool.get().unwrap();
+        for (tenant, dismissed, snoozed, score, family, node, status) in rows {
+            conn.execute(
+                "INSERT INTO rf_anomalies VALUES (?1, ?2, ?3, ?4, 'high', ?5, ?6, ?7)",
+                rusqlite::params![tenant, dismissed, snoozed, score, family, node, status],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn anomaly_summary_lists_the_families_and_nodes_it_counts() {
+        let pool = pool();
+        let later = (chrono::Utc::now() + chrono::Duration::hours(1))
+            .format("%Y-%m-%dT%H:%M:%S%.6f+00:00")
+            .to_string();
+        insert(
+            &pool,
+            &[
+                ("default", 0, None, 0.9, "fsk", "a", None),
+                ("default", 0, None, 0.9, "fsk", "b", Some("active")),
+                ("default", 0, None, 0.9, "psk", "c", None),
+                ("default", 0, None, 0.9, "", "", None),
+                // Not counted: dismissed, stale-resolved, snoozed, below the
+                // score, another tenant.
+                ("default", 1, None, 0.9, "ofdm", "d", None),
+                ("default", 0, None, 0.9, "ook", "g", Some("stale-resolved")),
+                ("default", 0, Some(later.as_str()), 0.9, "chirp", "h", None),
+                ("default", 0, None, 0.1, "am", "e", None),
+                ("t2", 0, None, 0.9, "qam", "f", None),
+            ],
+        );
+        let conn = pool.get().unwrap();
+        let summary = serde_json::to_value(get_anomaly_summary(&conn, 0.3).unwrap()).unwrap();
+        assert_eq!(summary["unique_families"], json!(["fsk", "psk"]));
+        assert_eq!(summary["unique_nodes"], json!(["a", "b", "c"]));
+        assert_eq!(summary["total"], json!(4));
+        assert_eq!(summary["by_priority"], json!({"high": 4}));
+    }
+
+    #[test]
+    fn anomaly_summary_lists_every_family_past_the_top_ten() {
+        let pool = pool();
+        let families: Vec<String> = (0..12).map(|i| format!("fam{i:02}")).collect();
+        let rows: Vec<_> = families
+            .iter()
+            .map(|f| ("default", 0, None, 0.9, f.as_str(), "n1", None))
+            .collect();
+        insert(&pool, &rows);
+        let conn = pool.get().unwrap();
+        let summary = get_anomaly_summary(&conn, 0.0).unwrap();
+        assert_eq!(summary.by_family.len(), 10);
+        assert_eq!(summary.unique_families, families);
+        assert_eq!(summary.unique_nodes, ["n1"]);
+    }
+
+    #[test]
+    fn active_anomalies_leave_out_what_the_bridge_marked_stale_resolved() {
+        let pool = pool();
+        insert(
+            &pool,
+            &[
+                ("default", 0, None, 0.9, "fsk", "a", None),
+                ("default", 0, None, 0.9, "fsk", "a", Some("active")),
+                ("default", 0, None, 0.9, "fsk", "a", Some("stale-resolved")),
+                ("default", 1, None, 0.9, "fsk", "a", None),
+            ],
+        );
+        let conn = pool.get().unwrap();
+        assert_eq!(get_stats(&conn, 24).unwrap().active_anomalies, 2);
     }
 }
