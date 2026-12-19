@@ -71,6 +71,20 @@ class TestBleFallThrough:
         assert not popen.called
         assert [d["device_addr"] for d in devices] == ["AA:BB:CC:DD:EE:03"]
 
+    def test_bluetoothctl_address_alias_is_no_name(self, scanner: BtScanner):
+        """BlueZ lists an unnamed device under its address with '-' for ':'."""
+        btctl_out = ("Device 02:00:5E:00:00:01 02-00-5E-00-00-01\n"
+                     "Device 02:00:5E:00:00:02 Synthetic_Lamp\n"
+                     "Device 02:00:5E:00:00:03 <unknown>\n")
+        with (
+            mock.patch.object(subprocess, "run", return_value=_completed(stdout=btctl_out)),
+            mock.patch.object(subprocess, "Popen"),
+            mock.patch.object(scanner, "_get_rssi", return_value=-60.0),
+        ):
+            devices = scanner._scan_ble()
+
+        assert [d["device_name"] for d in devices] == ["", "Synthetic_Lamp", ""]
+
     def test_bluetoothctl_exception_falls_through(self, scanner: BtScanner):
         """A bluetoothctl failure (missing binary, D-Bus error) reaches lescan."""
         with (

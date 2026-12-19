@@ -820,6 +820,65 @@ class TestBtAnomalies:
 class TestBtScorer:
     """Unit tests for BtAnomalyScorer and BtBaselineManager."""
 
+    LAMP = "02:00:5e:00:00:01"  # synthetic, locally administered
+
+    @classmethod
+    def _spoof_after(cls, learned: str, then: str, extra: list | None = None):
+        """spoofed_identity for *then* after 40 sightings named *learned*."""
+        mgr = BtBaselineManager()
+        scorer = BtAnomalyScorer(mgr)
+
+        def rec(name):
+            return {"device_addr": cls.LAMP, "device_name": name,
+                    "device_type": "ble", "rssi_dbm": -60.0}
+
+        for _ in range(40):
+            scorer.score_batch([rec(learned)], "node-01")
+        results = scorer.score_batch([rec(then)] + [rec(n) for n in extra or []],
+                                     "node-01")
+        spoof = results[0].dimensions["spoofed_identity"] if results else 0.0
+        return spoof, mgr.get(cls.LAMP)
+
+    def test_bluez_address_alias_then_real_name_is_not_a_spoof(self):
+        spoof, baseline = self._spoof_after("02-00-5E-00-00-01", "Synthetic_Lamp")
+        assert spoof == 0.0
+        assert baseline.expected_name == "Synthetic_Lamp"
+
+    def test_real_name_then_bluez_alias_is_not_a_spoof(self):
+        spoof, baseline = self._spoof_after("Synthetic_Lamp", "02-00-5E-00-00-01")
+        assert spoof == 0.0
+        assert baseline.expected_name == "Synthetic_Lamp"
+
+    def test_unknown_placeholder_is_no_name(self):
+        spoof, baseline = self._spoof_after("<unknown>", "Synthetic_Lamp")
+        assert spoof == 0.0
+        assert baseline.expected_name == "Synthetic_Lamp"
+
+    def test_alias_then_real_name_in_one_batch_takes_the_real_name(self):
+        spoof, baseline = self._spoof_after(
+            "Synthetic_Lamp", "02-00-5E-00-00-01", extra=["Synthetic_Lamp"]
+        )
+        assert spoof == 0.0
+
+    def test_a_real_name_change_still_scores(self):
+        spoof, baseline = self._spoof_after("Lamp_A", "Lamp_B")
+        assert spoof == 0.7
+        assert baseline.expected_name == "Lamp_A"
+
+    def test_baseline_pinned_to_the_alias_heals(self):
+        """A baseline saved with the alias as its name (an older release)."""
+        mgr = BtBaselineManager()
+        scorer = BtAnomalyScorer(mgr)
+        rec = {"device_addr": self.LAMP, "device_name": "", "device_type": "ble",
+               "rssi_dbm": -60.0}
+        for _ in range(40):
+            scorer.score_batch([rec], "node-01")
+        mgr.get(self.LAMP).expected_name = "02-00-5E-00-00-01"
+        results = scorer.score_batch([dict(rec, device_name="Synthetic_Lamp")],
+                                     "node-01")
+        assert all(r.dimensions["spoofed_identity"] == 0.0 for r in results)
+        assert mgr.get(self.LAMP).expected_name == "Synthetic_Lamp"
+
     def test_new_device_detection(self):
         """A brand-new device gets a rogue_device dimension score of 1.0."""
         mgr = BtBaselineManager()
