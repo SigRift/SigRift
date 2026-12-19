@@ -712,6 +712,7 @@ class Tool:
             except SystemExit as e:
                 rc = e.code if isinstance(e.code, int) else 1
         res = json.loads(self.res.read_text()) if self.res.exists() else None
+        self.out = out.getvalue()
         return rc, res, err.getvalue()
 
 
@@ -757,16 +758,23 @@ def test_rp_create_volumes_edge_data_pki_and_the_exempt_node(tool, inst, host, t
     host.save()
     (host.volume(PROJECT + "_edge_data")).mkdir(parents=True, exist_ok=True)
     (host.volume(PROJECT + "_edge_data") / "journal.db").write_bytes(b"edge")
+    # A FIFO the RF scanner made in edge_data is left out and named, not
+    # a failed restore point.
+    os.mkfifo(host.volume(PROJECT + "_edge_data") / "scanner.fifo")
     rc, r, err = rp_create(tool, inst, "--volumes", "bridge_secrets,bridge_data,edge_data,pki",
                            "--exempt-nodes", "local-edge", "--install-type", "source",
                            "--git-commit", "a" * 40)
     assert rc == 0, err
+    assert "restore point: edge_data skipped 1 entries (FIFOs, devices, sockets, trees past " \
+        "32 levels or 512-byte paths)" in tool.out, tool.out
     m = json.loads((inst / ".sigrift" / "snapshots" / r["id"] / "manifest.json").read_text())
     assert [v["name"] for v in m["volumes"]] == ["bridge_secrets", "bridge_data", "edge_data",
                                                  "opt-sigrift-pki"]
     pv = m["volumes"][3]
     assert pv["docker_volume"] is None and pv["host_path"] == "/opt/sigrift/pki" and pv["owners"]
     assert m["volumes"][2]["docker_volume"] == PROJECT + "_edge_data"
+    assert (m["volumes"][2]["skipped"], m["volumes"][2]["skipped_count"]) == (["scanner.fifo"], 1)
+    assert m["volumes"][1]["skipped_count"] == 0
     assert m["rf_summary"]["exempt_nodes"] == ["local-edge"] and m["install_type"] == "source"
     assert m["git_commit"] == "a" * 40 and m["reason"] == "export"
     assert m["nodes"] == [{"node_id": "pi-1", "last_seen": "2026-11-27T10:00:00Z",

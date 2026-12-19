@@ -13471,8 +13471,12 @@ def cmd_rp_create(a):
                                                                if c in excludes])
                          if vol == "bridge_data" else [],
                          "classes": r.get("classes"), "ratio": r.get("ratio"),
-                         "skipped": r.get("skipped"), "uid_gid_seen": r.get("uid_gid_seen")},
+                         "skipped": r.get("skipped"), "skipped_count": r.get("skipped_count"),
+                         "uid_gid_seen": r.get("uid_gid_seen")},
                              **entry))
+            if vol == "edge_data" and r.get("skipped_count"):
+                say("    restore point: edge_data skipped %d entries (FIFOs, devices, sockets, "
+                    "trees past %d levels or %d-byte paths)" % (r["skipped_count"], 32, 512))
         files = []
         for f in fp.manifest.get("files") or []:
             rel = f["path"]
@@ -17583,6 +17587,12 @@ ST_PHASES = ("none", "out", "out-done", "in-done", "kept-done", "done",
 # and a volume's listing walks at most ST_WALK_LIMIT entries (its sizes are
 # then at least what was counted).
 ST_SMALL_JSON = 16 << 10
+# snapshot-volume: the skipped entries it names (the rest are counted in
+# skipped_count), and the deepest tree (levels, relative path bytes) it
+# copies from edge_data.
+ST_SKIPPED_MAX = 100
+ST_EDGE_DEPTH = 32
+ST_EDGE_PATH = 512
 ST_WALK_LIMIT = 1000000
 # The facts list at most this many lifecycle entries per volume and kind
 # (st_lifecycle's cap; the rest are counted in lifecycle.more).
@@ -18233,10 +18243,11 @@ def st_tree_bytes(path):
     return st_tree_size(path)[0]
 
 
-def st_walk(root, skip_top=None):
+def st_walk(root, skip_top=None, prune=None):
     """(rel, path, lstat) in walk order: the tuple of path components,
     compared as bytes (a directory's whole subtree before its next
-    sibling, so a/... comes before a.b and a-b)."""
+    sibling, so a/... comes before a.b and a-b). PRUNE(rel, lstat): true
+    leaves the entry out, and a directory's whole subtree with it."""
     def rec(d, rel):
         with os.scandir(d) as it:
             entries = sorted(it, key=lambda e: os.fsencode(e.name))
@@ -18245,6 +18256,8 @@ def st_walk(root, skip_top=None):
                 continue
             r = rel + "/" + e.name if rel else e.name
             st = os.lstat(e.path)
+            if prune is not None and prune(r, st):
+                continue
             yield r, e.path, st
             if stat.S_ISDIR(st.st_mode):
                 for x in rec(e.path, r):
@@ -19631,12 +19644,31 @@ def st_op_snapshot_volume(req, out):
     gz = gzip.GzipFile(fileobj=data, mode="wb", compresslevel=1, mtime=0)
     tar = tarfile.open(fileobj=gz, mode="w|", format=tarfile.PAX_FORMAT)
     raw, skipped, ids = 0, [], set()
+    skipped_count = [0]
     classes = {"db": 0, "captures": 0, "other": 0}
     gz_by = {"db": 0, "captures": 0, "other": 0}
-    for rel, path, s in st_walk(root, skip):
-        mode = s.st_mode
-        if stat.S_ISSOCK(mode):
+    # edge_data is the RF scanner's data directory, written by another
+    # container: a FIFO or a device there is left out (as a socket is in
+    # every volume), and so is a tree deeper than ST_EDGE_DEPTH levels or
+    # with a relative path over ST_EDGE_PATH bytes (recorded once at its
+    # top), which the walk could not copy. The other volumes stay strict.
+    edge = vol == "edge_data"
+
+    def skip_entry(rel):
+        skipped_count[0] += 1
+        if len(skipped) < ST_SKIPPED_MAX:
             skipped.append(rel)
+
+    def prune(rel, s):
+        if edge and (rel.count("/") >= ST_EDGE_DEPTH or len(os.fsencode(rel)) > ST_EDGE_PATH):
+            skip_entry(rel)
+            return True
+        return False
+    for rel, path, s in st_walk(root, skip, prune):
+        mode = s.st_mode
+        if stat.S_ISSOCK(mode) or (edge and not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)
+                                                 or stat.S_ISLNK(mode))):
+            skip_entry(rel)
             continue
         if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
             raise StError("unsafe", "%s is a FIFO or a device" % rel, "archive")
@@ -19699,7 +19731,7 @@ def st_op_snapshot_volume(req, out):
             "members": lines.count, "members_sha256": lines.h.hexdigest(), "bytes_raw": raw,
             "archive_bytes": data.total, "archive_sha256": data.h.hexdigest(),
             "classes": classes, "ratio": ratio, "skipped": skipped,
-            "uid_gid_seen": sorted(ids)}
+            "skipped_count": skipped_count[0], "uid_gid_seen": sorted(ids)}
 
 
 # -- stage, verify-staged ------------------------------------------------------------------
