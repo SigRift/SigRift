@@ -741,10 +741,14 @@ _THREAT_SEED_DATA: list[dict[str, Any]] = [
         "signal_class": "fpv-analog",
         "threat_category": "drone_surveillance",
         "threat_level": "medium",
-        "center_freq_hz": 5800e6,
-        "freq_min_hz": 5725e6,
-        "freq_max_hz": 5875e6,
-        "description": "Analog FPV video downlink — may carry covert surveillance camera",
+        # Analog FPV bands A, B, E, F and R span about 5645-5945 MHz.
+        "center_freq_hz": 5795e6,
+        "freq_min_hz": 5645e6,
+        "freq_max_hz": 5945e6,
+        "description": (
+            "Analog FM video at 5.8 GHz, as sent by FPV drones and some "
+            "wireless cameras."
+        ),
     },
     {
         "name": "Drone Telemetry (915 MHz)",

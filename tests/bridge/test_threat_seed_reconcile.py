@@ -175,11 +175,39 @@ def test_upgrading_v0_2_1_rows_to_this_release(store):
     _write_r1(store)
     counts = store.reconcile_seed_signatures()
     assert (counts["updated"], counts["deactivated"]) == (82, 7)
-    assert (len(CHANGED), len(UNCHANGED)) == (58, 24)
+    assert (len(CHANGED), len(UNCHANGED)) == (59, 23)
     rows = _rows(store)
     assert sum(r["active"] for r in rows) == 75
     assert all(r["created_by"] == SEED_CREATED_BY for r in rows)
     assert not any(r["active"] for r in rows if r["name"] in COUNTER_SURVEILLANCE)
+
+
+FPV = "FPV Racing Drone (5.8 GHz)"
+
+
+def test_upgrade_widens_an_unedited_fpv_row(store):
+    _write_r1(store)
+    store.reconcile_seed_signatures()
+    [row] = [r for r in _rows(store) if r["name"] == FPV]
+    assert (row["freq_min_hz"], row["freq_max_hz"]) == (5645e6, 5945e6)
+    assert row["updated_at"] == "2026-12-01T00:00:00+00:00"
+
+
+def test_rows_already_at_this_revision_are_never_compared(store):
+    """A row marked with the current revision counts as current as it is.
+
+    So a database seeded by a pre-release build of this revision keeps
+    that build's values (here the narrower FPV range): reset such a
+    database to its earlier restore point, or reinstall.
+    """
+    form = dict(TARGETS[FPV], freq_min_hz=5725e6, freq_max_hz=5875e6)
+    assert form["created_by"] == SEED_CREATED_BY
+    _write_rows(store, [(FPV, form)])
+    counts = store.reconcile_seed_signatures()
+    assert FPV not in counts["kept"]
+    [row] = [r for r in _rows(store) if r["name"] == FPV]
+    assert (row["freq_min_hz"], row["freq_max_hz"]) == (5725e6, 5875e6)
+    assert row["updated_at"] == "2026-12-01T00:00:00+00:00"
 
 
 def test_upgraded_and_fresh_installs_store_identical_rows(tmp_path):

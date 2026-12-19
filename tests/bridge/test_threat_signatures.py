@@ -187,6 +187,24 @@ class TestParameterMatching:
         assert isinstance(matches[0]["match_score"], float)
         assert matches[0]["match_score"] > 0.5
 
+    @pytest.mark.parametrize("freq_mhz", [5645, 5660, 5800, 5917, 5945])
+    def test_fpv_seed_covers_the_58ghz_fpv_bands(self, sig_store, freq_mhz):
+        """Analog FPV bands A, B, E, F and R span about 5645-5945 MHz."""
+        sig_store.seed_threat_signatures()
+        matches = sig_store.match_by_parameters(
+            freq_hz=freq_mhz * 1e6, signal_class="fpv-analog"
+        )
+        fpv = [m for m in matches if m["name"] == "FPV Racing Drone (5.8 GHz)"]
+        assert fpv and fpv[0]["match_kind"] == "band_hint"
+
+    @pytest.mark.parametrize("freq_mhz", [5600, 5990])
+    def test_fpv_seed_stops_outside_the_fpv_bands(self, sig_store, freq_mhz):
+        sig_store.seed_threat_signatures()
+        matches = sig_store.match_by_parameters(
+            freq_hz=freq_mhz * 1e6, signal_class="fpv-analog"
+        )
+        assert "FPV Racing Drone (5.8 GHz)" not in [m["name"] for m in matches]
+
     def test_freq_outside_range_no_match(self, sig_store):
         """Frequency far outside any range should not match."""
         sig_store.seed_threat_signatures()
