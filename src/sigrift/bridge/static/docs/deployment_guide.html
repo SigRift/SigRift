@@ -395,20 +395,20 @@ curl -k https://127.0.0.1:8444/health
 # Returns: "ok"</code></pre>
 
 <h4>Endpoints Served by the Gateway</h4>
+<p>The gateway answers these paths itself. Every other request, including <code>/api/status</code> and the Wi-Fi and Bluetooth summaries (<code>/api/wifi/*</code>, <code>/api/bluetooth/*</code>), is forwarded to The Bridge.</p>
 <table>
 <tr><th>Method</th><th>Path</th><th>Description</th></tr>
-<tr><td><code>POST</code></td><td><code>/batch</code></td><td>Batch detection ingest (gzip supported)</td></tr>
-<tr><td><code>POST</code></td><td><code>/api/detections/batch</code></td><td>Batch detection ingest (Bridge-compatible path)</td></tr>
-<tr><td><code>GET</code></td><td><code>/api/detections/recent</code></td><td>Recent detections query</td></tr>
-<tr><td><code>GET</code></td><td><code>/api/detections/timeline</code></td><td>Detection timeline data</td></tr>
-<tr><td><code>GET</code></td><td><code>/api/detections/distribution</code></td><td>Class distribution summary</td></tr>
-<tr><td><code>GET</code></td><td><code>/api/detections/heatmap</code></td><td>Frequency/time heatmap data</td></tr>
-<tr><td><code>GET</code></td><td><code>/api/detections/summary</code></td><td>Detection statistics summary</td></tr>
-<tr><td><code>GET</code></td><td><code>/api/detections/anomalies/summary</code></td><td>Anomaly summary data</td></tr>
-<tr><td><code>GET</code></td><td><code>/api/status</code></td><td>System status overview</td></tr>
-<tr><td><code>WS</code></td><td><code>/ws/feed</code></td><td>Real-time detection WebSocket feed</td></tr>
-<tr><td><code>WS</code></td><td><code>/ws/anomalies</code></td><td>Real-time anomaly WebSocket feed</td></tr>
-<tr><td><code>GET</code></td><td><code>/health</code></td><td>Health check (returns <code>"ok"</code>)</td></tr>
+<tr><td><code>POST</code></td><td><code>/batch</code>, <code>/api/detections/batch</code></td><td>Batch detection ingest (gzip supported)</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/detections/recent</code>, <code>/timeline</code>, <code>/distribution</code>, <code>/heatmap</code>, <code>/summary</code>, <code>/stats</code></td><td>Detection queries for the RF dashboard</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/detections/anomalies/summary</code></td><td>Active RF anomaly counts by priority, family and node</td></tr>
+<tr><td><code>POST</code></td><td><code>/api/auth/login</code>, <code>/logout</code>, <code>/change-password</code>, <code>/mfa/*</code></td><td>Sign-in, sign-out, password change and MFA</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/auth/me</code></td><td>The signed-in user or API key</td></tr>
+<tr><td><code>GET</code> and others</td><td><code>/api/admin/users</code>, <code>/api/admin/sessions</code>, <code>/api/admin/settings/mfa</code>, <code>/api/admin/settings/security</code></td><td>User, session and security administration (ADMIN)</td></tr>
+<tr><td><code>GET</code> and others</td><td><code>/api/admin/audit</code>, <code>/verify</code>, <code>/filters</code>, <code>/actions</code>, <code>/archive</code>, <code>/export</code></td><td>Audit log (ADMIN)</td></tr>
+<tr><td><code>GET</code></td><td><code>/api/alerts</code></td><td>Active RF and Wi-Fi anomalies scored 0.5 and up, as alerts (not the Bridge's alert store at <code>/api/alerts/</code>)</td></tr>
+<tr><td><code>WS</code></td><td><code>/ws/feed</code> (also <code>/api/detections/ws/feed</code>), <code>/ws/anomalies</code>, <code>/ws/audit</code></td><td>Real-time detection, anomaly and audit feeds</td></tr>
+<tr><td><code>WS</code></td><td><code>/ws/status</code>, <code>/ws/wifi</code>, <code>/ws/bluetooth</code>, <code>/ws/zigbee</code>, <code>/ws/spectrum</code>, <code>/ws/spectrum-monitor</code>, <code>/ws/alerts</code> (and their <code>/api/...</code> paths)</td><td>WebSocket feeds relayed to The Bridge</td></tr>
+<tr><td><code>GET</code></td><td><code>/health</code></td><td>Health check: <code>{"status": "ok", "post_ingest_hooks": {...}}</code></td></tr>
 </table>
 
 <div class="note"><strong>Note:</strong> The gateway performs periodic WAL checkpoints (every 5 minutes) and baseline saves automatically. No additional cron jobs are needed.</div>
