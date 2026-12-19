@@ -327,7 +327,7 @@ def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns,
 def test_st_rmtree_keeps_its_fd_cap_and_finishes_the_levels_it_opens_again(ns, tmp_path,
                                                                            monkeypatch):
     """Past ST_RMTREE_FDS levels st_rmtree closes the shallowest fds and
-    opens those levels again by name on the way up. At most
+    opens those levels again through ".." on the way up. At most
     ST_RMTREE_FDS + 2 fds of its own are open at once (the top's, and one
     more while it opens a level; os.scandir's own duplicate comes on top).
     Each level here lists its deeper level first, so every level it opens
@@ -373,6 +373,73 @@ def test_st_rmtree_keeps_its_fd_cap_and_finishes_the_levels_it_opens_again(ns, t
     assert not held
     assert seen["most"] <= cap + 2, seen
     assert seen["opens"] > dirs, seen  # levels were opened again
+
+
+class CountingOpens:
+    """os.open that counts every open, and calls ON_DOTDOT(dir_fd) before
+    each open of "..": a fixture for st_rmtree's way back up."""
+
+    def __init__(self, on_dotdot=None):
+        self.real = os.open
+        self.opens = 0
+        self.on_dotdot = on_dotdot
+
+    def __call__(self, path, flags, mode=0o777, *, dir_fd=None):
+        self.opens += 1
+        if path == ".." and self.on_dotdot is not None:
+            self.on_dotdot(dir_fd)
+        return self.real(path, flags, mode, dir_fd=dir_fd)
+
+
+@pytest.mark.parametrize("levels,window", [(300, 2), (1000, None)])
+def test_st_rmtree_opens_each_level_a_bounded_number_of_times(ns, tmp_path, monkeypatch,
+                                                               levels, window):
+    """A level whose fd was closed is opened again through ".." of the
+    level below it, not from the top: each level is opened at most twice,
+    so a deep chain costs O(depth) opens (opening every level again from
+    the top cost about 22,500 opens at depth 300 with 2 fds, and 8,300 at
+    depth 1000 with the default 64)."""
+    if window is not None:
+        monkeypatch.setitem(ns, "ST_RMTREE_FDS", window)
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    top.mkdir()
+    deep_tree(top, levels)
+    counting = CountingOpens()
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", counting)
+        ns["st_rmtree"](str(top))
+    assert not os.path.lexists(top)
+    assert counting.opens < 2 * levels + 16, counting.opens
+
+
+def test_st_rmtree_stops_when_a_closed_level_was_moved(ns, tmp_path, monkeypatch):
+    """A closed level moved out of the tree while st_rmtree is below it
+    (code in the scan container can rename in edge_data meanwhile): ".."
+    is then not the directory first opened there, so the removal stops.
+    Nothing in the directory it was moved into goes, and the levels above
+    the move stay (a later finish reports what is left)."""
+    monkeypatch.setitem(ns, "ST_RMTREE_FDS", 2)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("kept")
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    top.mkdir()
+    deep_tree(top, 12)
+    moved = []
+
+    def move_once(_fd):
+        if not moved:
+            level = top / "a" / "a" / "a"
+            level.rename(outside / "a")
+            moved.append(level)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", CountingOpens(move_once))
+        ns["st_rmtree"](str(top))
+    assert moved
+    assert (outside / "keep").read_text() == "kept"
+    assert (outside / "a").is_dir()
+    assert (top / "a" / "a").is_dir()
 
 
 def test_st_rmtree_removes_a_readable_but_not_searchable_directory(ns, tmp_path):

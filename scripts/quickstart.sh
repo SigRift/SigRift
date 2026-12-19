@@ -17966,7 +17966,13 @@ def st_rmtree(path):
     is removed too. Best effort, as before: what cannot be removed stays.
     A mode inside the tree is changed only through an fd or without
     following a symlink, so a symlink swapped in meanwhile never changes a
-    mode outside it (only PATH's parent is changed by its path)."""
+    mode outside it (only PATH's parent is changed by its path). A level
+    whose fd was closed is opened again through ".." of the level below it,
+    and only if that is still the directory first opened there (st_dev,
+    st_ino): each level is opened at most twice, so a deep chain costs
+    O(depth) opens (opening every level again from the top cost about
+    depth^2 / (2 * ST_RMTREE_FDS) and could pass the state tool's stall
+    watchdog). A level moved meanwhile stops the removal: the rest stays."""
     if not os.path.lexists(path):
         return
     if not os.path.isdir(path) or os.path.islink(path):
@@ -18013,6 +18019,26 @@ def st_rmtree(path):
                 except OSError:
                     return
 
+    def ident(fd):
+        st = os.fstat(fd)
+        return st.st_dev, st.st_ino
+
+    def parent_of(fd):
+        # ".." of an open level needs search permission on it: it is in
+        # the tree, so it is made 0700 once if that is missing.
+        for attempt in (0, 1):
+            try:
+                return os.open("..", flags, dir_fd=fd)
+            except PermissionError:
+                if attempt:
+                    return None
+                try:
+                    os.chmod(fd, 0o700)
+                except OSError:
+                    return None
+            except OSError:
+                return None
+
     def listing(fd):
         # An entry whose type cannot be read is taken for a file (its unlink
         # may fail, and it then stays); the others are still listed.
@@ -18037,36 +18063,16 @@ def st_rmtree(path):
         top = opendir(path, None)
         if top is None:
             return
-    # Each frame: [fd, its name in the parent frame, entries, next]. Only
-    # the last ST_RMTREE_FDS frames keep their fd (stack[lo:]; the top one
-    # always does): going down closes the shallowest, and on the way back
-    # up the frames are opened again by name from the top (never through
-    # "..", never through a symlink), the last ST_RMTREE_FDS of them kept.
-    stack = [[top, None, listing(top), 0]]
+    # Each frame: [fd, its name in the parent frame, entries, next, its
+    # (st_dev, st_ino)]. Only the last ST_RMTREE_FDS frames keep their fd
+    # (stack[lo:]; the top one always does): going down closes the
+    # shallowest, and on the way back up a closed frame is opened again
+    # through ".." of the frame below it (still open), never by name and
+    # never through a symlink. If that is not the directory first opened
+    # there (the tree was changed meanwhile), the removal stops.
+    stack = [[top, None, listing(top), 0, ident(top)]]
     lo = 1
-
-    def reopen():
-        nonlocal lo
-        last = len(stack) - 1
-        keep = max(1, last - ST_RMTREE_FDS + 1)
-        fd = stack[0][0]
-        for j in range(1, last + 1):
-            nfd = opendir(stack[j][1], fd)
-            if 1 <= j - 1 < keep:
-                os.close(fd)
-            if nfd is None:
-                # Moved or removed meanwhile: this frame and those below go.
-                del stack[j:]
-                break
-            if j >= keep:
-                stack[j][0] = nfd
-            fd = nfd
-        lo = min(keep, len(stack))
-
     while stack:
-        if 1 < len(stack) and len(stack) - 1 < lo:
-            reopen()
-            continue
         frame = stack[-1]
         fd, entries = frame[0], frame[2]
         if frame[3] < len(entries):
@@ -18077,21 +18083,33 @@ def st_rmtree(path):
                 continue
             sub = opendir(name, fd)
             if sub is not None:
-                stack.append([sub, name, listing(sub), 0])
+                stack.append([sub, name, listing(sub), 0, ident(sub)])
                 if len(stack) - lo > ST_RMTREE_FDS:
                     os.close(stack[lo][0])
                     stack[lo][0] = None
                     lo += 1
             continue
         stack.pop()
-        os.close(fd)
         if not stack:
+            os.close(fd)
             break
         parent = stack[-1]
-        if 1 < len(stack) and len(stack) - 1 < lo:
-            reopen()
-        if stack and stack[-1] is parent:
-            remove(frame[1], parent[0], True)
+        if parent[0] is None:
+            pfd = parent_of(fd)
+            if pfd is not None and ident(pfd) != parent[4]:
+                os.close(pfd)
+                pfd = None
+            if pfd is None:
+                # Moved, removed or replaced meanwhile: what is left stays.
+                os.close(fd)
+                for f in stack:
+                    if f[0] is not None:
+                        os.close(f[0])
+                return
+            parent[0] = pfd
+            lo -= 1
+        os.close(fd)
+        remove(frame[1], parent[0], True)
     try:
         os.rmdir(path)
     except OSError:
