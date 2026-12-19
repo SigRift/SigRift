@@ -302,7 +302,7 @@ test('Simulate Rescore shows what a rescore would change, can copy it, and only 
 });
 
 test('Rescore needs confirmation, reports what it changed, and needs a new simulation afterwards', async () => {
-    let answer = () => reply(200, { updated: 3, removed: 2, total: 10 });
+    let answer = () => reply(200, { updated: 3, removed: 2, skipped: 0, total: 10 });
     const page = await advancedTab({
         routes: { 'POST /api/admin/simulate-rescore-rf': () => reply(200, SIMULATION), 'POST /api/admin/rescore-rf-anomalies': () => answer() },
     });
@@ -319,6 +319,12 @@ test('Rescore needs confirmation, reports what it changed, and needs a new simul
     assert.deepEqual([status.textContent, status.style.color], ['3 updated, 2 removed (of 10 total)', 'var(--accent-green)']);
     assert.equal(page.byId('sdr-simulate-results').style.display, 'none');
     assert.deepEqual([rescore.disabled, rescore.textContent], [true, 'Rescore Anomalies']);
+
+    answer = () => reply(200, { updated: 60, removed: 35, skipped: 5, total: 100 });
+    await page.click(page.byId('sdr-simulate-btn'));
+    await page.click(rescore);
+    await page.click(page.button('Rescore'));
+    assert.equal(status.textContent, '60 updated, 35 removed, 5 skipped (changed meanwhile) (of 100 total)');
 
     answer = () => reply(500, { detail: 'database is locked' });
     await page.click(page.byId('sdr-simulate-btn'));

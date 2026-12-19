@@ -4843,7 +4843,10 @@ AdminPanel.prototype._rescoreRfAnomalies = function() {
             .then(function(d) {
                 if (statusEl) {
                     statusEl.style.color = "var(--accent-green)";
-                    statusEl.textContent = d.updated + " updated, " + d.removed + " removed (of " + d.total + " total)";
+                    // Rows the gateway refreshed during the rescore are left as they were.
+                    statusEl.textContent = d.updated + " updated, " + d.removed + " removed" +
+                        (d.skipped ? ", " + d.skipped + " skipped (changed meanwhile)" : "") +
+                        " (of " + d.total + " total)";
                 }
                 // Hide simulation results after rescore
                 if (simPanel) simPanel.style.display = "none";
