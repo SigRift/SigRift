@@ -879,6 +879,27 @@ class TestBtScorer:
         assert all(r.dimensions["spoofed_identity"] == 0.0 for r in results)
         assert mgr.get(self.LAMP).expected_name == "Synthetic_Lamp"
 
+    def test_reevaluate_with_the_bluez_alias_is_not_a_spoof(self):
+        """A stored row whose name is the address alias has no name."""
+        _, baseline = self._spoof_after("Synthetic_Lamp", "Synthetic_Lamp")
+        mgr = BtBaselineManager()
+        mgr.baselines[self.LAMP] = baseline
+        result = BtAnomalyScorer(mgr).reevaluate(
+            {"device_addr": self.LAMP, "device_name": "02-00-5E-00-00-01",
+             "device_type": "ble", "rssi_dbm": -60.0, "node_id": "node-01"}
+        )
+        assert result.dimensions["spoofed_identity"] == 0.0
+
+    def test_baseline_update_does_not_learn_the_bluez_alias(self):
+        """BtBaselineManager.update cleans the name itself, not only callers."""
+        mgr = BtBaselineManager()
+        mgr.update(self.LAMP, {"device_name": "02-00-5E-00-00-01",
+                               "rssi_dbm": -60.0})
+        mgr.update(self.LAMP, {"device_name": "(unknown)", "rssi_dbm": -60.0})
+        assert mgr.get(self.LAMP).expected_name == ""
+        mgr.update(self.LAMP, {"device_name": "Synthetic_Lamp", "rssi_dbm": -60.0})
+        assert mgr.get(self.LAMP).expected_name == "Synthetic_Lamp"
+
     def test_new_device_detection(self):
         """A brand-new device gets a rogue_device dimension score of 1.0."""
         mgr = BtBaselineManager()
