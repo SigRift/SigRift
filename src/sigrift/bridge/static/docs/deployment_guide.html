@@ -392,7 +392,7 @@ location / {
 <h4>Health Check</h4>
 <pre><code># Gateway health probe (no auth required)
 curl -k https://127.0.0.1:8444/health
-# Returns: "ok"</code></pre>
+# Returns: {"status": "ok", "post_ingest_hooks": {...}}</code></pre>
 
 <h4>Endpoints Served by the Gateway</h4>
 <p>The gateway answers these paths itself. Every other request, including <code>/api/status</code> and the Wi-Fi and Bluetooth summaries (<code>/api/wifi/*</code>, <code>/api/bluetooth/*</code>), is forwarded to The Bridge.</p>
@@ -456,7 +456,7 @@ curl -H "X-API-Key: $KEY" https://bridge.example.com/api/metrics</code></pre>
 
 <h3>Key Metrics to Monitor</h3>
 <ul>
-<li><strong>Health status:</strong> <code>GET /api/health</code> returns <code>"ok"</code></li>
+<li><strong>Health status:</strong> <code>GET /api/health</code> returns <code>"status": "ok"</code></li>
 <li><strong>Node connectivity:</strong> <code>active_nodes</code> vs <code>offline_nodes</code> in status</li>
 <li><strong>Ingest rate:</strong> <code>detections_per_second</code> in metrics</li>
 <li><strong>Database size:</strong> <code>db_size_mb</code> and <code>wal_size_mb</code> in metrics</li>

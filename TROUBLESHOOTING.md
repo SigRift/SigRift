@@ -697,6 +697,12 @@ and the entry the message named, for example:
     docker run --rm --network none -v sigrift_edge_data:/v alpine:3.22 \
         rm -rf /v/.sigrift-restore-20261201T120000Z
 
+Resume an interrupted `--rollback --finish` with the installer that
+started it (`bash /path/to/that/install-release.sh --resume`). After a
+rollback the install folder holds the earlier release's installer, and
+a v0.2.1 installer resumes only the listed copies: the counted ones and
+the staging directories stay until the next `--rollback --finish`.
+
 ---
 
 ## A restore marker without a journal
