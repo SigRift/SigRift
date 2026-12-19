@@ -199,8 +199,8 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   the graph does not depend on the training device.
 
 ### Fixed
-- **Hourly Wi-Fi, Bluetooth and Zigbee totals lost most of their
-  counts.** The periodic cleanup turns raw rows into hourly totals and
+- **Hourly Wi-Fi, Bluetooth and Zigbee totals kept only part of each
+  hour.** The periodic cleanup turns raw rows into hourly totals and
   then deletes them, every 30 minutes by default. It deleted part of an
   hour, and the next pass replaced that hour's total with one computed
   from the rows still there. For a network or device heard all the time,
@@ -509,10 +509,10 @@ Upgrade as for v0.2.1: run this release's `install-release.sh`, or
   returns.** New hours are counted in full, and the hours before them
   stay too low (see Fixed), so `frame_count` rises. A Bluetooth device's
   `observation_count` can also fall, since its latest rows no longer
-  count twice. The dashboard plots none of these counts, so a step in its
-  detection timelines has another cause. In the Wi-Fi tab the Networks
-  card can read higher, because raw rows are kept up to an hour longer,
-  and the Channel Utilization bars can shift.
+  count twice. The dashboard's timelines plot none of these counts, so a
+  step in them has another cause. In the Wi-Fi tab the Networks card can
+  read higher, because raw rows are kept up to an hour longer, and the
+  Channel Utilization bars can shift.
 
 ### Known limits
 - Training tooling: under `torchrun` each process decides early stopping
