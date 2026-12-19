@@ -348,6 +348,9 @@ def test_iq_session_is_made_once_its_hour_is_over_with_every_capture(iq, clock):
         waiting = waiting[len(arrived) :]
         _insert_captures(iq, arrived)
         iq.rollup_to_sessions(1)
+        # No session while the hour has been over for less than 1 h.
+        if clock.now < hour + timedelta(hours=2):
+            assert _sessions(iq) == {}, clock.now
     ((count, _),) = _sessions(iq).values()
     assert count == 60
 
@@ -434,7 +437,7 @@ def _insert_sightings(store: DetectionStore, radio: str, times: list[datetime]):
         with store._ctx.write_transaction() as conn:
             conn.executemany(
                 "INSERT INTO zigbee_devices (ieee_addr, device_type, lqi, timestamp,"
-                " node_id, tenant_id) VALUES ('00:15:8d:00:00:00:00:01', 'router',"
+                " node_id, tenant_id) VALUES ('aa:bb:cc:dd:00:00:00:01', 'router',"
                 " 200, ?, 'n1', 'default')",
                 [(at.isoformat(),) for at in times],
             )
@@ -493,7 +496,7 @@ def test_the_passes_build_the_day_as_the_hours_roll_up(
 def test_a_day_total_is_not_replaced_by_one_from_fewer_sightings(
     detection_store, day_clock, radio
 ):
-    device = "aa:bb:cc:00:00:01" if radio == "bt" else "00:15:8d:00:00:00:00:01"
+    device = "aa:bb:cc:00:00:01" if radio == "bt" else "aa:bb:cc:dd:00:00:00:01"
     with detection_store._ctx.write_transaction() as conn:
         conn.execute(
             "INSERT INTO device_lifecycles_daily (date, node_id, device_type,"

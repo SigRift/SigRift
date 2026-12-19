@@ -457,19 +457,31 @@ def test_the_wifi_roll_up_keeps_the_tenant(tmp_path, clock):
         store.close()
 
 
-def test_a_wifi_row_without_channel_or_band_is_rolled_up_once(detection_store):
+@pytest.mark.parametrize(
+    "others",
+    [(None, None), (0, "2.4GHz"), (None, "2.4GHz"), (0, None)],
+    ids=["all-blank", "blank-and-set", "channel-blank-and-set", "band-blank-and-set"],
+)
+def test_a_wifi_row_without_channel_or_band_is_rolled_up_once(detection_store, others):
+    # A row without a channel or band is stored under channel 0 and band
+    # 2.4GHz: in one hour it and the rows that carry those values make one
+    # total, not two that replace each other.
     detection_store.insert_wifi_metadata(
         [
             {
                 "bssid": "a",
-                "channel": None,
-                "band": None,
                 "timestamp": (T0 + timedelta(minutes=m)).isoformat(),
                 "node_id": "n1",
             }
             for m in range(10)
         ]
     )
+    with detection_store._ctx.write_transaction() as conn:
+        conn.execute("UPDATE wifi_metadata SET channel = NULL, band = NULL")
+        conn.execute(
+            "UPDATE wifi_metadata SET channel = ?, band = ? WHERE timestamp >= ?",
+            (*others, (T0 + timedelta(minutes=4)).isoformat()),
+        )
     end = "2026-12-01T01:00:00"
     assert detection_store.aggregate_wifi_hourly(before=end) == 1
     assert detection_store.aggregate_wifi_hourly(before=end) == 1
@@ -671,6 +683,47 @@ def test_raw_rows_of_another_node_still_count_next_to_a_stored_total(
     )
     _one_hour(detection_store, radio, range(30, 35), node="n2")
     assert _reads(detection_store, radio) == _expected(radio, 35)
+
+
+@each_merged_radio
+def test_raw_rows_of_another_tenant_still_count_next_to_a_stored_total(
+    detection_store, radio
+):
+    _one_hour(detection_store, radio, range(30))
+    getattr(detection_store, f"aggregate_{radio}_hourly")(
+        before=f"{HOUR0[:11]}01:00:00"
+    )
+    other = DetectionStore(db_path=detection_store._ctx.db_path, tenant_id="t2")
+    try:
+        _one_hour(other, radio, range(30, 35))
+        assert _reads(other, radio) == _expected(radio, 5)
+        assert _reads(detection_store, radio) == _expected(radio, 30)
+    finally:
+        other.close()
+
+
+def test_raw_wifi_rows_of_another_channel_still_count_next_to_a_stored_total(
+    detection_store,
+):
+    _one_hour(detection_store, "wifi", range(30))
+    detection_store.aggregate_wifi_hourly(before=f"{HOUR0[:11]}01:00:00")
+    detection_store.insert_wifi_metadata(
+        [
+            {
+                "detection_id": f"d{next(_ids)}",
+                "bssid": "a",
+                "ssid": "Net",
+                "channel": 11,
+                "band": "2.4GHz",
+                "signal_dbm": -40.0,
+                "client_mac": "c1",
+                "timestamp": (T0 + timedelta(minutes=m)).isoformat(),
+                "node_id": "n1",
+            }
+            for m in range(30, 35)
+        ]
+    )
+    assert _wifi_reads(detection_store) == _expected("wifi", 35)
 
 
 @pytest.mark.parametrize("minute", [0, 1, 14, 28])
@@ -949,21 +1002,21 @@ def test_the_zigbee_stats_count_the_last_24_hours(detection_store):
             " node_id, tenant_id) VALUES (?, ?, ?, ?, ?, 'default')",
             [
                 (
-                    "00:15:8d:00:00:00:00:01",
+                    "aa:bb:cc:dd:00:00:00:01",
                     "0x1a62",
                     "router",
                     _ago(6).isoformat(),
                     "n1",
                 ),
                 (
-                    "00:15:8d:00:00:00:00:02",
+                    "aa:bb:cc:dd:00:00:00:02",
                     "0x1a62",
                     "end_device",
                     _ago(6).isoformat(),
                     "n2",
                 ),
                 (
-                    "00:15:8d:00:00:00:00:03",
+                    "aa:bb:cc:dd:00:00:00:03",
                     "0x2b73",
                     "router",
                     _ago(0).isoformat(),
