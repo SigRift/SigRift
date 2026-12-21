@@ -1,5 +1,5 @@
-/* The admin console's shell (admin.js): tab deep links and keyboard focus
- * in its dialogs, in the admin_dom.cjs stub DOM. */
+/* The admin console's shell (admin.js): its name, tab deep links and
+ * keyboard focus in its dialogs, in the admin_dom.cjs stub DOM. */
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { adminPage, noUnexpectedConsoleErrors, reply, FakeEvent } = require('./admin_dom.cjs');
@@ -7,6 +7,12 @@ const { adminPage, noUnexpectedConsoleErrors, reply, FakeEvent } = require('./ad
 test.afterEach(noUnexpectedConsoleErrors);
 
 const panelShown = (page, name) => page.byId('tab-' + name).style.display !== 'none';
+
+test('the console is named for SigRift in the browser tab, with no older name left in the page', async () => {
+    const page = await adminPage();
+    assert.equal(page.doc.querySelector('title').textContent, 'Admin — SigRift');
+    assert.ok(!/The Bridge/.test(page.doc.documentElement.outerHTML), 'no "The Bridge" branding is left in the page');
+});
 
 test('a link to a tab opens that tab once signed in, and loads only that tab', async () => {
     const page = await adminPage({

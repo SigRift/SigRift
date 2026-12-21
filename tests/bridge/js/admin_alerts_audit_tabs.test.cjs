@@ -239,6 +239,22 @@ test('the condition rule list joins conditions with AND and fills in defaults fo
     assert.equal(page.byId('condition-rules-empty').style.display, 'none');
 });
 
+test('a default rule shows its description under its name; a rule without one shows only its name', async () => {
+    const GPS = {
+        rule_id: 'rule_gps', name: 'GPS Jammer Detected', severity: 'critical', enabled: false, cooldown_seconds: 30,
+        conditions: [{ field: 'signal_class', operator: 'eq', value: 'gps-jammer' }],
+        description: 'Needs a model that outputs the gps-jammer class. The shipped 16-class model does not.',
+    };
+    const page = await alertsTab({ rules: [GPS, { ...RULE, description: '' }, BARE_RULE, { ...BARE_RULE, rule_id: 'cr3', description: 7 }] });
+    const rows = page.byId('condition-rules-tbody').querySelectorAll('tr');
+    const description = row => cell(row, 'Name').querySelector('.condition-rule-description');
+    assert.equal(description(rows[0]).textContent, GPS.description);
+    assert.equal(cell(rows[0], 'Name').textContent, GPS.name + GPS.description);
+    assert.equal(cell(rows[0], 'Enabled').textContent, 'No');
+    for (const row of rows.slice(1)) assert.equal(description(row), null);
+    assert.deepEqual(rows.slice(1).map(row => cell(row, 'Name').textContent), ['Tx and Rx', 'Bare', 'Bare']);
+});
+
 test('testing a condition rule runs a dry run over the last hour and reports the matches', async () => {
     let answer = () => reply(200, { detections_scanned: 1000, matches: 7 });
     const page = await alertsTab({ rules: [RULE], routes: { 'POST /api/alerts/rules/conditions/cr%2F1/test': () => answer() } });

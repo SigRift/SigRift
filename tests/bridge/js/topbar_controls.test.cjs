@@ -97,6 +97,7 @@ test('only explicit enable asks once while permission is pending', async () => {
     f.Notification.permission = 'granted'; resolve('granted'); await settle();
     assert.equal(f.elements['browser-notification-toggle'].disabled, false); assert.equal(f.notices.length, 0);
     f.db._browserNotify('critical', '<b>Literal</b>'); assert.equal(f.notices[0].options.body, '<b>Literal</b>');
+    assert.equal(f.notices[0].title, 'SigRift alert — CRITICAL');
 });
 
 for (const permission of ['denied', 'default']) test('ungranted response remains off: ' + permission, async () => {

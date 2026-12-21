@@ -74,6 +74,17 @@ jobs:
               # sides drift apart with every job green.
               - 'src/gateway/crates/sigrift-gateway-core/testdata/**'
               - 'src/gateway/crates/sigrift-gateway-core/src/auth/api_key.rs'
+              # The dashboard's anomaly legend states the live scorer's
+              # weights and learning damping, and
+              # tests/bridge/test_anomaly_legend_weights.py reads them from
+              # these gateway files: a gateway-only PR that changes either
+              # must run it too, or the legend drifts with every job green.
+              - 'src/gateway/crates/sigrift-gateway-core/src/scoring/weights.rs'
+              - 'src/gateway/crates/sigrift-gateway-core/src/scoring/scorer.rs'
+              # The page/API contract (tests/bridge/test_page_api_contract.py)
+              # reads the gateway's route table: a gateway-only PR that adds
+              # or drops a GET route must check that the contract lists it.
+              - 'src/gateway/crates/sigrift-gateway-core/src/builder.rs'
             security:
               - 'src/gateway/crates/sigrift-gateway-core/src/auth/**'
               - 'src/gateway/crates/sigrift-gateway-core/src/middleware/**'

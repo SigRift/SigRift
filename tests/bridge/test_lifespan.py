@@ -449,11 +449,17 @@ class TestAdminPasswordFileLocation:
     See SEC-M18 + SECURITY.md § "Data volume isolation" for context.
     """
 
-    def test_password_file_not_in_data_dir(self, tmp_data_dir: Path):
+    def test_password_file_not_in_data_dir(
+        self, tmp_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
         """Running lifespan with no admin user must not write a
         password file into the data directory."""
         import tempfile as _tempfile
 
+        # gettempdir() of this test alone, so the file never lands in /tmp.
+        temp_dir = tmp_path / "tmp"
+        temp_dir.mkdir()
+        monkeypatch.setattr(_tempfile, "tempdir", str(temp_dir))
         app = _make_app_with_lifespan()
         env = _lifespan_env(tmp_data_dir)
         # Explicitly unset BRIDGE_ADMIN_PASSWORD so the auto-gen path
@@ -475,9 +481,6 @@ class TestAdminPasswordFileLocation:
                     "admin password file leaked into shared data dir "
                     "— this is the bug SEC-M18 fixed"
                 )
-                # The real file lives in /tmp under tempfile.gettempdir().
-                # We don't assert its presence here (it may have been
-                # auto-deleted by the 60s cleanup task already, and the
-                # path isn't deterministic under parallel xdist workers).
-                # The negative assertion above is the meaningful one.
-                _ = _tempfile.gettempdir()  # noqa: F841 (documents intent)
+                # The real file lives under tempfile.gettempdir() (/tmp in
+                # the container); the 60 s auto-delete has not run yet.
+                assert (temp_dir / "sigrift-admin-pw").exists()

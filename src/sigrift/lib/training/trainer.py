@@ -24,10 +24,11 @@ from typing import Any
 import torch
 import torch.nn as nn
 from torch.amp import GradScaler, autocast
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, IterableDataset
 
 from sigrift.lib.config import TrainingConfig
 from sigrift.lib.taxonomy import CLASSES
+from sigrift.lib.training.device import amp_settings, resolve_device
 from sigrift.lib.training.losses import (
     FocalLoss,
     HierarchicalFocalLoss,
@@ -151,6 +152,80 @@ def _get_provenance() -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _bare_model(model: nn.Module) -> nn.Module:
+    """The model inside a DistributedDataParallel (or DataParallel) wrapper."""
+    return getattr(model, "module", model)
+
+
+def strip_module_prefix(state_dict: dict[str, Any]) -> dict[str, Any]:
+    """Drop the ``module.`` key prefix a DDP-wrapped model's state dict has.
+
+    Checkpoints saved by v0.2.0 during a multi-process run carry it.
+    """
+    if state_dict and all(key.startswith("module.") for key in state_dict):
+        return {key[len("module.") :]: value for key, value in state_dict.items()}
+    return state_dict
+
+
+def _split_in_whole_batches(dataset: Any, batch_size: int) -> None:
+    """Have an iterable dataset split its epoch between workers in whole batches.
+
+    Applies to datasets with a ``set_batch_size`` method, such as
+    ``OnTheFlySignalDataset``. Without it each worker's share ends in a
+    short batch, and the number of batches per epoch depends on the
+    number of workers.
+    """
+    set_batch_size = getattr(dataset, "set_batch_size", None)
+    if isinstance(dataset, IterableDataset) and callable(set_batch_size):
+        set_batch_size(batch_size)
+
+
+def _iterable_epoch_size(dataset: Any) -> int | None:
+    """Samples per epoch of an iterable dataset that reports its length."""
+    if not isinstance(dataset, IterableDataset):
+        return None
+    try:
+        return len(dataset)
+    except TypeError:
+        return None
+
+
+def _stop_workers(iterator: Any, timeout: float = 10.0) -> None:
+    """Ask every worker of a DataLoader iterator to exit, and reap them.
+
+    DataLoader's own shutdown joins its workers one at a time with a 5 s
+    timeout. On macOS each worker's torch_shm_manager keeps the worker's
+    exit pipe open, so every one of those joins runs to its timeout even
+    though the worker has exited. A worker that has already been reaped
+    joins at once. This uses DataLoader internals; if they change, it does
+    nothing and the normal (slower) shutdown still runs.
+
+    With pinned memory (CUDA, so never macOS) DataLoader must stop its
+    pin-memory thread before the workers; that is left to its own
+    shutdown, which is quick there.
+    """
+    if getattr(iterator, "_pin_memory", False):
+        return
+    workers = getattr(iterator, "_workers", None)
+    index_queues = getattr(iterator, "_index_queues", None)
+    done_event = getattr(iterator, "_workers_done_event", None)
+    if not workers or index_queues is None or done_event is None:
+        return
+    done_event.set()
+    for queue in index_queues:
+        queue.put(None)
+    deadline = time.monotonic() + timeout
+    while any(worker.is_alive() for worker in workers):
+        if time.monotonic() > deadline:
+            break
+        time.sleep(0.02)
+
+
+# ---------------------------------------------------------------------------
 # Trainer
 # ---------------------------------------------------------------------------
 
@@ -173,7 +248,7 @@ class Trainer:
     config : TrainingConfig or None
         Training hyperparameters.  ``None`` uses defaults.
     device : torch.device or None
-        Device for training.  ``None`` auto-detects CUDA.
+        Device for training.  ``None`` picks CUDA, then MPS, then CPU.
     classes : list[str] or None
         Class name list.  ``None`` defaults to ``CLASSES``.
     hierarchical : bool or None
@@ -196,11 +271,18 @@ class Trainer:
         self.hierarchical = hierarchical
 
         # Device
-        if device is None:
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        else:
-            self.device = device
+        self.device = device if device is not None else resolve_device("auto")
         logger.info("Training device: %s", self.device)
+
+        # Mixed precision: fp16 autocast + gradient scaler on CUDA and MPS,
+        # plain fp32 on CPU.
+        self._amp = amp_settings(self.device, self.config.mixed_precision)
+        logger.info(
+            "Mixed precision: %s",
+            f"{self._amp.dtype} on {self._amp.device_type}"
+            if self._amp.enabled
+            else "off (fp32)",
+        )
 
         # Model
         self.model = model.to(self.device)
@@ -208,17 +290,25 @@ class Trainer:
         logger.info("Model parameters: %s", f"{param_count:,}")
 
         # Data loaders
+        for dataset in (train_dataset, val_dataset):
+            _split_in_whole_batches(dataset, self.config.batch_size)
         self.train_loader = DataLoader(
             train_dataset,
-            batch_size=self.config.batch_size,
-            num_workers=self.config.num_workers,
-            pin_memory=self.config.pin_memory,
+            **self._loader_options(train_dataset, self.config.num_workers),
+        )
+        # Validation uses half the workers; no workers means none here too
+        # (v0.2.0 still started one).
+        val_workers = (
+            max(self.config.num_workers // 2, 1) if self.config.num_workers > 0 else 0
         )
         self.val_loader = DataLoader(
             val_dataset,
-            batch_size=self.config.batch_size,
-            num_workers=max(self.config.num_workers // 2, 1),
-            pin_memory=self.config.pin_memory,
+            **self._loader_options(val_dataset, val_workers),
+        )
+        logger.info(
+            "Data workers: %d train / %d val",
+            self.train_loader.num_workers,
+            self.val_loader.num_workers,
         )
 
         # Optimizer and scheduler
@@ -244,8 +334,8 @@ class Trainer:
             label_smoothing=self.config.label_smoothing,
         ).to(self.device)
 
-        # Mixed precision
-        self.scaler = GradScaler("cuda", enabled=self.config.mixed_precision)
+        # Gradient scaler (a no-op unless mixed precision is on)
+        self.scaler = GradScaler(self._amp.device_type, enabled=self._amp.use_scaler)
 
         # Early stopping
         self.early_stopping = EarlyStopping(
@@ -258,6 +348,59 @@ class Trainer:
         self._best_val_acc: float = 0.0
         self._best_model_state: dict | None = None
         self._history: dict[str, list] = defaultdict(list)
+
+    def _loader_options(self, dataset: Any, num_workers: int) -> dict[str, Any]:
+        """DataLoader keyword arguments for *dataset* on this device.
+
+        Pinned memory is used only on CUDA, the one backend it speeds up.
+        With workers, they stay alive between epochs and queue
+        ``prefetch_factor`` batches each, so the device is not left waiting
+        for the CPU-side signal generator.
+
+        An iterable dataset that reports its length, such as
+        ``OnTheFlySignalDataset``, splits its samples between the workers,
+        so the worker count is capped at one full batch per worker: a
+        small epoch would otherwise leave workers with nothing to do.
+        """
+        batch_size = self.config.batch_size
+        samples = _iterable_epoch_size(dataset)
+        if samples is not None and num_workers > 0:
+            num_workers = max(1, min(num_workers, samples // batch_size))
+        options: dict[str, Any] = {
+            "batch_size": batch_size,
+            "num_workers": num_workers,
+            "pin_memory": bool(self.config.pin_memory and self.device.type == "cuda"),
+        }
+        if num_workers > 0:
+            options["persistent_workers"] = bool(self.config.persistent_workers)
+            options["prefetch_factor"] = max(int(self.config.prefetch_factor), 1)
+        return options
+
+    def close(self) -> None:
+        """Stop the data-loader workers now.
+
+        Persistent workers otherwise live until the trainer is freed, and
+        on macOS DataLoader then takes 5 s per worker to shut them down.
+        The loaders can still be iterated afterwards; they start new
+        workers.
+        """
+        for loader in (self.train_loader, self.val_loader):
+            iterator = getattr(loader, "_iterator", None)
+            if iterator is None:
+                continue
+            _stop_workers(iterator)
+            shutdown = getattr(iterator, "_shutdown_workers", None)
+            if shutdown is not None:
+                shutdown()
+            loader._iterator = None
+
+    def _autocast(self) -> autocast:
+        """Autocast context for this device (disabled on CPU)."""
+        return autocast(
+            self._amp.device_type,
+            dtype=self._amp.dtype,
+            enabled=self._amp.enabled,
+        )
 
     def _is_hierarchical(self, output: Any) -> bool:
         """Detect if model output is hierarchical (tuple of 4 logit tensors)."""
@@ -277,27 +420,32 @@ class Trainer:
             Metrics: ``loss``, ``accuracy``, ``lr``.
         """
         self.model.train()
-        total_loss = 0.0
-        correct = 0
+        # Running sums stay on the device: reading them back every batch
+        # (``.item()``) would make the host wait for each step to finish
+        # before it can queue the next one.
+        total_loss = torch.zeros((), device=self.device)
+        correct = torch.zeros((), dtype=torch.long, device=self.device)
         total = 0
         num_batches = 0
 
         for batch_x, batch_y in self.train_loader:
+            labels_host = batch_y
             batch_x = batch_x.to(self.device, non_blocking=True)
             batch_y = batch_y.to(self.device, non_blocking=True)
 
-            # Family-aware mixup
+            # Family-aware mixup (the alpha choice reads the host labels)
             mixed_x, y_a, y_b, lam = family_aware_mixup(
                 batch_x,
                 batch_y,
                 classes=self.classes,
                 alpha=self.config.mixup_alpha,
                 qam_apsk_alpha=self.config.mixup_qam_alpha,
+                y_host=labels_host,
             )
 
             self.optimizer.zero_grad(set_to_none=True)
 
-            with autocast("cuda", enabled=self.config.mixed_precision):
+            with self._autocast():
                 output = self.model(mixed_x)
 
                 # Auto-detect hierarchical mode on first batch
@@ -334,16 +482,19 @@ class Trainer:
             self.scaler.step(self.optimizer)
             self.scaler.update()
 
-            total_loss += loss.item()
+            total_loss += loss.detach().float()
             # Accuracy vs original (non-mixed) labels for monitoring
-            correct += (preds == batch_y).sum().item()
+            correct += (preds == batch_y).sum()
             total += batch_y.size(0)
             num_batches += 1
 
         self.scheduler.step(epoch)
 
-        avg_loss = total_loss / max(num_batches, 1)
-        accuracy = correct / max(total, 1)
+        if num_batches == 0:
+            logger.warning("Epoch %d had no training batches", epoch)
+
+        avg_loss = total_loss.item() / max(num_batches, 1)
+        accuracy = correct.item() / max(total, 1)
         current_lr = self.optimizer.param_groups[0]["lr"]
 
         return {
@@ -363,18 +514,21 @@ class Trainer:
             ``per_class_total``.
         """
         self.model.eval()
-        total_loss = 0.0
-        correct = 0
+        num_classes = len(self.classes)
+        total_loss = torch.zeros((), device=self.device)
+        correct = torch.zeros((), dtype=torch.long, device=self.device)
         total = 0
         num_batches = 0
-        per_class_correct = defaultdict(int)
-        per_class_total = defaultdict(int)
+        per_class_correct = torch.zeros(
+            num_classes, dtype=torch.long, device=self.device
+        )
+        per_class_total = torch.zeros(num_classes, dtype=torch.long, device=self.device)
 
         for batch_x, batch_y in self.val_loader:
             batch_x = batch_x.to(self.device, non_blocking=True)
             batch_y = batch_y.to(self.device, non_blocking=True)
 
-            with autocast("cuda", enabled=self.config.mixed_precision):
+            with self._autocast():
                 output = self.model(batch_x)
 
                 if self.hierarchical:
@@ -391,26 +545,33 @@ class Trainer:
                     loss = self._flat_loss.forward(output, batch_y)
                     preds = output.argmax(dim=1)
 
-            total_loss += loss.item()
-            correct += (preds == batch_y).sum().item()
+            hits = preds == batch_y
+            total_loss += loss.detach().float()
+            correct += hits.sum()
             total += batch_y.size(0)
             num_batches += 1
 
-            # Per-class tracking
-            for pred, target in zip(preds.cpu().tolist(), batch_y.cpu().tolist()):
-                per_class_total[target] += 1
-                if pred == target:
-                    per_class_correct[target] += 1
+            # Per-class tracking, on the device (labels outside the class
+            # list are not counted per class, as before)
+            in_range = (batch_y >= 0) & (batch_y < num_classes)
+            targets = batch_y[in_range]
+            per_class_total += torch.bincount(targets, minlength=num_classes)[
+                :num_classes
+            ]
+            per_class_correct += torch.bincount(
+                targets[hits[in_range]], minlength=num_classes
+            )[:num_classes]
 
-        avg_loss = total_loss / max(num_batches, 1)
-        accuracy = correct / max(total, 1)
+        avg_loss = total_loss.item() / max(num_batches, 1)
+        accuracy = correct.item() / max(total, 1)
 
         # Compute per-class accuracy
+        totals = per_class_total.tolist()
+        corrects = per_class_correct.tolist()
         per_class_acc = {}
-        for idx in range(len(self.classes)):
-            t = per_class_total.get(idx, 0)
-            c = per_class_correct.get(idx, 0)
-            per_class_acc[self.classes[idx]] = c / t if t > 0 else 0.0
+        for idx in range(num_classes):
+            t = totals[idx]
+            per_class_acc[self.classes[idx]] = corrects[idx] / t if t > 0 else 0.0
 
         return {
             "loss": avg_loss,
@@ -550,7 +711,9 @@ class Trainer:
 
         checkpoint = {
             "epoch": epoch,
-            "model_state_dict": self.model.state_dict(),
+            # Without a DDP wrapper's "module." prefix, so the checkpoint
+            # loads into a bare model.
+            "model_state_dict": _bare_model(self.model).state_dict(),
             "optimizer_state_dict": self.optimizer.state_dict(),
             "scheduler_state_dict": self.scheduler.state_dict(),
             "scaler_state_dict": self.scaler.state_dict(),
@@ -593,11 +756,15 @@ class Trainer:
         path = Path(path)
         checkpoint = torch.load(path, map_location=self.device, weights_only=True)
 
-        self.model.load_state_dict(checkpoint["model_state_dict"])
+        _bare_model(self.model).load_state_dict(
+            strip_module_prefix(checkpoint["model_state_dict"])
+        )
         self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         self.scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
 
-        if "scaler_state_dict" in checkpoint:
+        # A scaler saved while disabled (a CPU run, or mixed precision off)
+        # has an empty state, which an enabled scaler refuses to load.
+        if checkpoint.get("scaler_state_dict"):
             self.scaler.load_state_dict(checkpoint["scaler_state_dict"])
 
         self._best_val_acc = checkpoint.get("best_val_acc", 0.0)

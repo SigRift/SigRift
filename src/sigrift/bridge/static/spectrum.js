@@ -2,7 +2,8 @@
  * MLRF Gen4 Dashboard - Spectrum Viewer
  *
  * Canvas-based FFT and waterfall display with rtl_tcp connection
- * management and live signal identification overlay.
+ * management and an overlay of the known bands in view (a fixed band
+ * table, not detections).
  */
 
 "use strict";
@@ -123,6 +124,13 @@ function dbToColorIndex(db, minDb, maxDb) {
    SpectrumViewer Class
    ================================================================ */
 
+/* With no frame for this long on an open socket the badge drops from
+ * "Streaming" to "Connected": the rtl_tcp stream stopped, or a connection to
+ * a node without rtl_tcp replaced it, and the server tells open sockets
+ * neither. (A connection to another rtl_tcp node keeps frames coming: that
+ * node's.) The streamer sends several frames a second. */
+var SPECTRUM_FRAME_TIMEOUT_MS = 5000;
+
 function SpectrumViewer(dashboard) {
     this.dashboard = dashboard;
     this.connected = false;
@@ -136,6 +144,10 @@ function SpectrumViewer(dashboard) {
     this.averaging = 1;
     this._avgBuffer = [];
     this.signals = [];
+    this._live = false;  // true while spectrum frames arrive on this socket
+    this._shownMags = null;    // what the plot shows, to draw it again when it is resized
+    this._noSpectrum = false;  // the plot was cleared: the node has no live spectrum
+    this._frameTimer = null;  // runs out SPECTRUM_FRAME_TIMEOUT_MS after the last frame
     this._frameCount = 0;
     this._fpsTime = 0;
     this._fps = 0;
@@ -147,15 +159,21 @@ function SpectrumViewer(dashboard) {
 
     this.wsRetries = 0;
     this.wsMaxRetries = 10;
+    this._retryTimer = null;  // the pending reconnect, if any
 
     this._initControls();
     this._resizeCanvases();
     this._drawEmptyFFT();
     this._drawEmptyWaterfall();
 
-    // Resize canvases when window resizes
+    // Fit the plots to their panel when the window resizes and when the panel
+    // is first shown: the page opens on another tab, where it has no size.
     var self = this;
-    window.addEventListener("resize", function() { self._resizeCanvases(); });
+    window.addEventListener("resize", function() { self._fitPlots(); });
+    var display = this.fftCanvas && this.fftCanvas.parentElement;
+    if (display && typeof ResizeObserver === "function") {
+        new ResizeObserver(function() { self._fitPlots(); }).observe(display);
+    }
 }
 
 /* ----------------------------------------------------------------
@@ -163,22 +181,38 @@ function SpectrumViewer(dashboard) {
    ---------------------------------------------------------------- */
 
 SpectrumViewer.prototype._resizeCanvases = function() {
+    var changed = false;
     var containers = [
-        { canvas: this.fftCanvas, ctx: "fftCtx", h: 220 },
-        { canvas: this.waterfallCanvas, ctx: "wfCtx", h: 200 },
+        { canvas: this.fftCanvas, h: 220 },
+        { canvas: this.waterfallCanvas, h: 200 },
     ];
     for (var i = 0; i < containers.length; i++) {
         var c = containers[i];
         if (!c.canvas) continue;
-        var rect = c.canvas.getBoundingClientRect();
-        var w = Math.max(rect.width, 400);
-        if (c.canvas.width !== Math.floor(w) || c.canvas.height !== c.h) {
-            c.canvas.width = Math.floor(w);
+        var shown = c.canvas.getBoundingClientRect().width;
+        if (!shown) continue;  // hidden: no size to match yet
+        var w = Math.floor(Math.max(shown, 400));
+        if (c.canvas.width !== w || c.canvas.height !== c.h) {
+            c.canvas.width = w;
             c.canvas.height = c.h;
+            changed = true;
         }
     }
-    this.fftCtx = this.fftCanvas ? this.fftCanvas.getContext("2d") : null;
-    this.wfCtx = this.waterfallCanvas ? this.waterfallCanvas.getContext("2d") : null;
+    return changed;
+};
+
+/* Resizing a canvas clears it: draw again what the viewer was showing. The
+ * waterfall starts over. */
+SpectrumViewer.prototype._fitPlots = function() {
+    if (!this._resizeCanvases()) return;
+    if (this._noSpectrum) {
+        this._clearFFT();
+    } else if (this._shownMags) {
+        this._renderFFT(this._shownMags);
+    } else {
+        this._drawEmptyFFT();
+    }
+    this._drawEmptyWaterfall();
 };
 
 /* ----------------------------------------------------------------
@@ -304,6 +338,7 @@ SpectrumViewer.prototype.connect = function() {
             self.config.center_freq_hz = body.center_freq_hz;
             self.config.sample_rate_hz = body.sample_rate_hz;
             self.config.gain_db = body.gain_db;
+            self._forgetSpectrum();
             self._updateUI();
             self._connectWS();
             self._loadConfig();
@@ -374,9 +409,23 @@ SpectrumViewer.prototype._connectWS = function() {
     }
 
     self.ws.onmessage = function(ev) {
-        if (self.paused) return;
         try {
             var data = JSON.parse(ev.data);
+            if (data.type === "status") {
+                // No spectrum for this connection (a node without rtl_tcp):
+                // say so and clear the plots rather than show anything.
+                self._showNoSpectrum(data.message);
+                return;
+            }
+            // A frame shows the stream is live, paused or not.
+            if (data.magnitudes_db) self._frameArrived();
+            if (self.paused) return;
+            // The known bands in view belong to this frame: set them before
+            // it is drawn, so its markers are not the previous frame's.
+            if (data.signals) {
+                self.signals = data.signals;
+                self._renderSignalList();
+            }
             if (data.magnitudes_db) {
                 // FPS counter
                 self._frameCount++;
@@ -418,29 +467,34 @@ SpectrumViewer.prototype._connectWS = function() {
                 self._renderFFT(mags);
                 self._addWaterfallRow(mags);
             }
-            if (data.signals) {
-                self.signals = data.signals;
-                self._renderSignalList();
-            }
         } catch(e) {
             console.error("spectrum: onmessage error:", e);
         }
     };
 
+    // "Streaming" waits for the first frame: an open socket alone shows nothing.
     self.ws.onopen = function() {
         self.wsRetries = 0;
         console.log("spectrum: WS connected");
-        self._updateBadge("Streaming");
     };
     self.ws.onclose = function(ev) {
         console.log("spectrum: WS closed, code=" + ev.code);
         self.ws = null;
+        if (self._live) {
+            self._live = false;
+            self._updateBadge("Connected");
+        }
         if (self.connected && self.wsRetries < self.wsMaxRetries) {
             self.wsRetries++;
             var delay = Math.min(3000 * Math.pow(2, self.wsRetries - 1), 30000);
-            setTimeout(function() { self._connectWS(); }, delay);
+            self._retryTimer = setTimeout(function() {
+                self._retryTimer = null;
+                self._connectWS();
+            }, delay);
         } else if (self.wsRetries >= self.wsMaxRetries) {
+            // Out of reconnects: disconnected, as after the Disconnect button.
             self.connected = false;
+            self._disconnectWS();
             self._updateUI();
         }
     };
@@ -450,16 +504,92 @@ SpectrumViewer.prototype._connectWS = function() {
     };
 };
 
+/* Close the socket, cancel a pending reconnect and clear what the viewer
+ * says about the connection (status line, fps). A later Connect starts
+ * with its own reconnects. */
 SpectrumViewer.prototype._disconnectWS = function() {
+    if (this._retryTimer) {
+        clearTimeout(this._retryTimer);
+        this._retryTimer = null;
+    }
+    this.wsRetries = 0;
     if (this.ws) {
         this.ws.close();
         this.ws = null;
     }
+    if (this._frameTimer) {
+        clearTimeout(this._frameTimer);
+        this._frameTimer = null;
+    }
+    this._live = false;
+    this._showStatus("");
     this.peakData = null;
     this._avgBuffer = [];
+    this._clearFps();
+};
+
+/* A spectrum frame arrived: say "Streaming", and drop back to "Connected"
+ * if the next one is SPECTRUM_FRAME_TIMEOUT_MS late. */
+SpectrumViewer.prototype._frameArrived = function() {
+    var self = this;
+    if (!self._live) {
+        self._live = true;
+        self._showStatus("");
+        self._updateBadge("Streaming");
+    }
+    if (self._frameTimer) clearTimeout(self._frameTimer);
+    self._frameTimer = setTimeout(function() {
+        self._frameTimer = null;
+        if (!self._live) return;
+        self._live = false;
+        self._updateBadge("Connected");
+        self._clearFps();
+    }, SPECTRUM_FRAME_TIMEOUT_MS);
+};
+
+SpectrumViewer.prototype._clearFps = function() {
     this._fps = 0;
+    this._frameCount = 0;
     var fpsEl = document.getElementById("spec-fps");
     if (fpsEl) fpsEl.textContent = "";
+};
+
+SpectrumViewer.prototype._showStatus = function(message) {
+    var el = document.getElementById("spec-status");
+    if (!el) return;
+    el.textContent = message || "";
+    el.hidden = !message;
+};
+
+/* A new connection may be tuned elsewhere: the last one's spectrum must not
+ * be drawn again under the new frequency labels. */
+SpectrumViewer.prototype._forgetSpectrum = function() {
+    this._shownMags = null;
+    this._noSpectrum = false;
+    this.signals = [];
+    this._renderSignalList();
+    this._drawEmptyFFT();
+    this._drawEmptyWaterfall();
+};
+
+SpectrumViewer.prototype._showNoSpectrum = function(message) {
+    this._live = false;
+    this.peakData = null;
+    this._avgBuffer = [];
+    this.signals = [];
+    this._renderSignalList();
+    this._noSpectrum = true;
+    this._shownMags = null;
+    this._clearFFT();
+    this._drawEmptyWaterfall();
+    this._updateBadge("No live spectrum");
+    this._showStatus(message || "No live spectrum");
+};
+
+SpectrumViewer.prototype._clearFFT = function() {
+    if (!this.fftCtx) return;
+    this.fftCtx.fillStyle = "#0d1117";
+    this.fftCtx.fillRect(0, 0, this.fftCanvas.width, this.fftCanvas.height);
 };
 
 SpectrumViewer.prototype._computeAverage = function(buffers) {
@@ -499,16 +629,19 @@ SpectrumViewer.prototype._drawEmptyFFT = function() {
 SpectrumViewer.prototype._drawFFTAxes = function(ctx, w, h) {
     ctx.fillStyle = "#8b949e";
     ctx.font = "10px monospace";
-    ctx.textAlign = "center";
 
     var fc = this.config.center_freq_hz || 0;
     var bw = this.config.sample_rate_hz || 2048000;
     var fMin = (fc - bw / 2) / 1e6;
     var fMax = (fc + bw / 2) / 1e6;
 
-    for (var i = 0; i <= 4; i++) {
+    // Five labels, or three where five would run together (a phone above 1 GHz).
+    var labelWidth = ctx.measureText(fMax.toFixed(2) + " MHz").width;
+    var step = w / 4 < 1.5 * labelWidth + 8 ? 2 : 1;
+    for (var i = 0; i <= 4; i += step) {
         var x = w * i / 4;
         var f = fMin + (fMax - fMin) * i / 4;
+        ctx.textAlign = i === 0 ? "left" : i === 4 ? "right" : "center";  // keep the end labels inside
         ctx.fillText(f.toFixed(2) + " MHz", x, h - 4);
     }
 
@@ -521,6 +654,8 @@ SpectrumViewer.prototype._drawFFTAxes = function(ctx, w, h) {
 };
 
 SpectrumViewer.prototype._renderFFT = function(mags) {
+    this._shownMags = mags;
+    this._noSpectrum = false;
     if (!this.fftCtx) return;
     var ctx = this.fftCtx;
     var w = this.fftCanvas.width;
@@ -603,15 +738,22 @@ SpectrumViewer.prototype._drawSignalMarkers = function(ctx, w, h, fftLen) {
     for (var i = 0; i < this.signals.length; i++) {
         var sig = this.signals[i];
         var sigCenter = sig.center_hz || 0;
-        var sigBw = sig.bandwidth_hz || 0;
+        var sigBw = sig.bw_hz || 0;  // the streamer names a band's width bw_hz
 
-        if (sigCenter < fMin || sigCenter > fMax) continue;
+        // The streamer lists every band that overlaps the view, as the
+        // "Known bands in view" help says: shade the part of each in view.
+        if (sigCenter + sigBw / 2 < fMin || sigCenter - sigBw / 2 > fMax) continue;
 
         var xCenter = ((sigCenter - fMin) / (fMax - fMin)) * w;
         var xWidth = (sigBw / (fMax - fMin)) * w;
+        var xLeft = Math.max(0, xCenter - xWidth / 2);
+        var xRight = Math.min(w, xCenter + xWidth / 2);
 
         ctx.fillStyle = "rgba(163, 113, 247, 0.15)";
-        ctx.fillRect(xCenter - xWidth / 2, 0, xWidth, h - 20);
+        ctx.fillRect(xLeft, 0, xRight - xLeft, h - 20);
+
+        // The centre line and name mark the band's centre: only when in view.
+        if (sigCenter < fMin || sigCenter > fMax) continue;
 
         ctx.strokeStyle = "#a371f7";
         ctx.lineWidth = 1;
@@ -789,8 +931,12 @@ SpectrumViewer.prototype._drawColormapLegend = function(ctx, w, h) {
    Signal List
    ---------------------------------------------------------------- */
 
+/* The signal list is the fixed band table's entries that overlap the tuned
+ * range, under a "Known bands in view" heading: not detections. */
 SpectrumViewer.prototype._renderSignalList = function() {
     var container = document.getElementById("signal-list");
+    var heading = document.getElementById("spec-known-bands-heading");
+    if (heading) heading.hidden = !(this.signals && this.signals.length);
     if (!container) return;
 
     if (!this.signals || this.signals.length === 0) {

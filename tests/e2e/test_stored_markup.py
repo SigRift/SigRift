@@ -102,8 +102,8 @@ def markup_node(disposable, disposable_admin):
                         "device_name": name,
                         "device_type": "ble",
                         "manufacturer": manufacturer,
-                        # Strongest on the stack: the table shows the
-                        # strongest twenty first.
+                        # Heard last on the stack: the table shows the
+                        # newest twenty first.
                         "rssi_avg_dbm": -20,
                         "rssi_max_dbm": -20,
                         "observation_count": 1,
@@ -162,7 +162,7 @@ def node_row(page, node_id):
 
 def bluetooth_row(page, mac, suffix):
     page.locator('[data-tab="bluetooth"]').click()
-    # The table lists the strongest twenty; devices outlive their node, so
+    # The table lists the newest twenty; devices outlive their node, so
     # search for this one by the suffix its name and manufacturer carry.
     page.locator("#bt-manufacturer-search").fill(suffix)
     device = page.locator(f'#bt-device-tbody tr[data-addr="{mac}"]')

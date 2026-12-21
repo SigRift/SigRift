@@ -32,6 +32,7 @@ from sigrift.bridge import bundles
 from sigrift.bridge.constants import BRIDGE_RETENTION_DAYS
 from sigrift.bridge.dependencies import admin_rate_limit as _admin_rate_limit
 from sigrift.bridge.state import AppState
+from sigrift.bridge.storage.base import whole_hours_before
 from sigrift.bridge.utils import get_detection_store, utcnow
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,44 @@ class MaintenanceRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _resolved_rf_anomaly_ids(
+    anomalies: list[dict[str, Any]], rf_scorer: Any
+) -> tuple[list[Any], int]:
+    """(ids that now score below 0.3, still active); runs in a worker thread."""
+    dismissed_ids = []
+    still_active = 0
+    for a in anomalies:
+        if rf_scorer:
+            try:
+                res = rf_scorer.score(a)
+                if res.score < 0.3:
+                    dismissed_ids.append(a["id"])
+                    continue
+            except Exception:
+                pass
+        still_active += 1
+    return dismissed_ids, still_active
+
+
+def _resolved_wifi_anomaly_ids(
+    anomalies: list[dict[str, Any]], wifi_scorer: Any
+) -> tuple[list[Any], int]:
+    """(ids no longer anomalous, still active); runs in a worker thread."""
+    dismissed_ids = []
+    still_active = 0
+    for a in anomalies:
+        if wifi_scorer:
+            try:
+                res = wifi_scorer.reevaluate(a)
+                if not res.get("still_anomalous", True):
+                    dismissed_ids.append(a["id"])
+                    continue
+            except Exception:
+                pass
+        still_active += 1
+    return dismissed_ids, still_active
+
+
 @router.post("/maintenance")
 async def run_maintenance(
     body: MaintenanceRequest,
@@ -186,7 +225,8 @@ async def run_maintenance(
     - ``purge_detections``  -- delete raw detections older than retention_days
     - ``purge_rf_anomalies`` -- delete RF anomalies older than retention_days
     - ``purge_wifi_anomalies`` -- delete WiFi anomalies older than retention_days
-    - ``purge_wifi_metadata`` -- delete WiFi metadata (retention_days used as hours)
+    - ``purge_wifi_metadata`` -- roll up, then delete, the WiFi metadata of hours
+      that ended more than retention_hours (or retention_days * 24) ago
     - ``purge_wifi_hourly`` -- delete hourly WiFi summaries older than retention_days
     - ``purge_aircraft_tracks`` -- delete aircraft positions older than
       retention_hours (or retention_days * 24), and the rows the aircraft
@@ -273,7 +313,9 @@ async def _execute_maintenance(
     elif task == "purge_wifi_metadata":
         # Use retention_hours if provided, otherwise retention_days * 24
         hours = retention_hours if retention_hours is not None else days * 24
-        deleted = await asyncio.to_thread(store.cleanup_wifi_metadata, hours)
+        # Whole hours, rolled up first, as in the periodic cleanup: a purge
+        # must not cut an hour's total short.
+        _, deleted = await asyncio.to_thread(store.roll_up_wifi, hours)
         result["deleted"] = deleted
         result["note"] = f"Used {hours}h retention"
 
@@ -293,10 +335,18 @@ async def _execute_maintenance(
         result["note"] = f"Used {hours}h retention"
 
     elif task == "aggregate_wifi":
-        # cutoff_hours defaults to 2; use retention_days as cutoff_hours
-        aggregated = await asyncio.to_thread(store.aggregate_wifi_hourly, days)
+        # retention_days is the age in hours here. This task copies, it does
+        # not purge: the copied hours keep their raw rows until the next
+        # periodic cleanup, and the reads skip the raw rows of an hour whose
+        # total is stored, so no frame counts twice. At least 2: at the
+        # default interval, the periodic cleanup has moved those hours
+        # already.
+        hours = max(days, 2)
+        aggregated = await asyncio.to_thread(
+            store.aggregate_wifi_hourly, before=whole_hours_before(hours)
+        )
         result["aggregated"] = aggregated
-        result["note"] = f"Aggregated wifi rows older than {days}h"
+        result["note"] = f"Aggregated wifi rows of hours that ended over {hours}h ago"
 
     elif task == "purge_audit_log":
         # Deleting live audit rows breaks the HMAC chain and erases history
@@ -342,18 +392,9 @@ async def _execute_maintenance(
             min_score=0.0,
             limit=100000,
         )
-        dismissed_ids = []
-        still_active = 0
-        for a in anomalies:
-            if rf_scorer:
-                try:
-                    res = rf_scorer.score(a)
-                    if res.score < 0.3:
-                        dismissed_ids.append(a["id"])
-                        continue
-                except Exception:
-                    pass
-            still_active += 1
+        dismissed_ids, still_active = await asyncio.to_thread(
+            _resolved_rf_anomaly_ids, anomalies, rf_scorer
+        )
         if dismissed_ids:
             await asyncio.to_thread(store.dismiss_rf_anomalies_bulk, dismissed_ids)
         result["processed"] = len(anomalies)
@@ -368,18 +409,9 @@ async def _execute_maintenance(
             min_score=0.0,
             limit=100000,
         )
-        dismissed_ids = []
-        still_active = 0
-        for a in anomalies:
-            if wifi_scorer:
-                try:
-                    res = wifi_scorer.reevaluate(a)
-                    if not res.get("still_anomalous", True):
-                        dismissed_ids.append(a["id"])
-                        continue
-                except Exception:
-                    pass
-            still_active += 1
+        dismissed_ids, still_active = await asyncio.to_thread(
+            _resolved_wifi_anomaly_ids, anomalies, wifi_scorer
+        )
         if dismissed_ids:
             await asyncio.to_thread(store.dismiss_wifi_anomalies_bulk, dismissed_ids)
         result["processed"] = len(anomalies)
@@ -415,15 +447,13 @@ async def _execute_maintenance(
     elif task == "purge_old_data":
         # Use BRIDGE_RETENTION_DAYS as default, but allow body override
         policy_days = BRIDGE_RETENTION_DAYS
-        aggregated = await asyncio.to_thread(store.aggregate_wifi_hourly, 2)
         deleted_det = await asyncio.to_thread(store.cleanup, policy_days)
         deleted_rf = await asyncio.to_thread(store.cleanup_rf_anomalies, policy_days)
         deleted_wifi = await asyncio.to_thread(
             store.cleanup_wifi_anomalies, policy_days
         )
-        deleted_meta = await asyncio.to_thread(
-            store.cleanup_wifi_metadata,
-            policy_days * 24,
+        aggregated, deleted_meta = await asyncio.to_thread(
+            store.roll_up_wifi, policy_days * 24
         )
         deleted_hourly = await asyncio.to_thread(
             store.cleanup_wifi_hourly,
@@ -459,12 +489,12 @@ async def _execute_maintenance(
         result["audit_log_note"] = _AUDIT_RETENTION_DETAIL
 
     elif task == "full_cleanup":
-        # Aggregate wifi hourly BEFORE purging raw data
-        aggregated = await asyncio.to_thread(store.aggregate_wifi_hourly, 2)
         deleted_det = await asyncio.to_thread(store.cleanup, days)
         deleted_rf = await asyncio.to_thread(store.cleanup_rf_anomalies, days)
         deleted_wifi = await asyncio.to_thread(store.cleanup_wifi_anomalies, days)
-        deleted_meta = await asyncio.to_thread(store.cleanup_wifi_metadata, days * 24)
+        aggregated, deleted_meta = await asyncio.to_thread(
+            store.roll_up_wifi, days * 24
+        )
         deleted_hourly = await asyncio.to_thread(store.cleanup_wifi_hourly, 90)
 
         iq_deleted = 0

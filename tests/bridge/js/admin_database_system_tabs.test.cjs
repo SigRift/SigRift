@@ -1,10 +1,10 @@
 /* The admin console's Database, Logs and System tabs (admin.js): table
  * statistics, job history, maintenance results, backups, the log viewer and
- * the runtime metrics, driven through the controls of templates/admin.html
- * in the admin_dom.cjs stub DOM. */
+ * the runtime metrics and active sessions, driven through the controls of
+ * templates/admin.html in the admin_dom.cjs stub DOM. */
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { adminPage, noUnexpectedConsoleErrors, reply, assertCookieWrite, call } = require('./admin_dom.cjs');
+const { adminPage, noUnexpectedConsoleErrors, reply, assertCookieWrite, call, cell } = require('./admin_dom.cjs');
 
 test.afterEach(noUnexpectedConsoleErrors);
 
@@ -407,7 +407,7 @@ function systemRoutes(extra = {}) {
     return {
         'GET /api/metrics': () => reply(200, {}),
         'GET /api/admin/config': () => reply(200, {}),
-        'GET /api/admin/sessions': () => reply(200, { sessions: [] }),
+        'GET /api/admin/sessions': () => reply(200, []),
         'GET /api/admin/session-binding': () => reply(200, { saved: 'none', gateway_active: 'none', restart_required: false }),
         ...extra,
     };
@@ -460,6 +460,34 @@ test('the retention policy card says whether the retention comes from the enviro
     assert.deepEqual([page.byId('retention-days-value').textContent, badge.textContent, badge.style.background],
         ['7', 'DEFAULT', 'var(--accent-blue)']);
     assert.equal(page.byId('system-sessions').textContent, 'No active sessions');
+});
+
+test('active sessions: each session the gateway lists shows its user, role, token prefix, creation and expiry, not its address or browser', async () => {
+    let answer = [
+        { session_id: 7, username: 'alice', role: 'admin', ip_address: '198.51.100.7', user_agent: 'Probe/1.0',
+            created_at: '2026-12-13T08:00:00+00:00', expires_at: '2026-12-14T08:00:00+00:00', last_active: null, token_prefix: '3f2a9c1d' },
+        { session_id: 8, username: 'bob', role: 'viewer', ip_address: '', user_agent: '',
+            created_at: '2026-12-13T09:30:00+00:00', expires_at: '2026-12-14T09:30:00+00:00', last_active: null, token_prefix: '0b7e44aa' },
+    ];
+    const page = await adminPage({ routes: systemRoutes({ 'GET /api/admin/sessions': () => reply(200, answer) }) });
+    await page.tab('system');
+    const el = page.byId('system-sessions');
+    const rows = () => el.querySelectorAll('tbody tr').map(row => ['User', 'Role', 'Token', 'Created', 'Expires'].map(label => cell(row, label).textContent));
+    assert.deepEqual(el.querySelectorAll('th').map(th => th.textContent), ['User', 'Role', 'Token', 'Created', 'Expires']);
+    assert.deepEqual(rows(), answer.map(ss => [ss.username, ss.role, ss.token_prefix, page.context.fmtTime(ss.created_at), page.context.fmtTime(ss.expires_at)]));
+    for (const hidden of ['198.51.100.7', 'Probe/1.0']) assert.ok(!el.textContent.includes(hidden), hidden + ' is not shown');
+
+    // The bridge's own route, reached without the gateway, wraps its sessions and names the user by ID.
+    answer = { count: 1, sessions: [{ token_prefix: '3f2a9c1d...', user_id: 4, created: '2026-12-13T08:00:00+00:00', expires: null, ip_address: '198.51.100.7' }] };
+    await page.tab('system');
+    assert.deepEqual(rows(), [['4', '--', '3f2a9c1d...', page.context.fmtTime('2026-12-13T08:00:00+00:00'), '--']]);
+    assert.ok(!el.textContent.includes('198.51.100.7'));
+
+    for (const empty of [[], { sessions: [] }, {}]) {
+        answer = empty;
+        await page.tab('system');
+        assert.equal(el.textContent, 'No active sessions', JSON.stringify(empty));
+    }
 });
 
 test('a session binding the server cannot report says it failed to load', async () => {

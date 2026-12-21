@@ -257,7 +257,17 @@ class FHSSStore:
     # ------------------------------------------------------------------
 
     def dedup_to_summaries(self, window_hours: int = 1) -> int:
-        """Group FHSS events into hourly summary bins."""
+        """Group FHSS events into hourly summary bins.
+
+        Every pass recomputes each hour from the raw events still stored,
+        and ``cleanup_raw_fhss`` deletes the events older than 7 days, cut
+        at the second. So a stored summary is never replaced by one that
+        counts fewer events: the hour at the edge of the raw retention, or
+        any other hour whose events are partly gone, keeps its full count,
+        while an hour that is still growing is updated.
+
+        Returns the number of summary rows computed.
+        """
         import hashlib as _hashlib
         import json as _json
 
@@ -284,12 +294,21 @@ class FHSSStore:
         if not rows:
             return 0
 
+        # The key is that of idx_fhss_summary_unique.
         insert_sql = """
             INSERT OR REPLACE INTO fhss_event_summaries
                 (window_start, node_id, hop_rate_hz, hop_set_hash, bandwidth_hz,
                  signal_class, occurrence_count, avg_confidence, max_confidence,
                  avg_dwell_time_ms, total_duration_sec, first_seen, last_seen, tenant_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
+            WHERE NOT EXISTS (
+                SELECT 1 FROM fhss_event_summaries AS stored
+                WHERE stored.window_start = ?1
+                  AND stored.node_id = ?2
+                  AND stored.hop_set_hash = ?4
+                  AND stored.signal_class = ?6
+                  AND stored.occurrence_count > ?7
+            )
         """
         insert_rows = []
         for r in rows:

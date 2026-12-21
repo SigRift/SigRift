@@ -392,7 +392,7 @@ test('deep-dive feedback, baseline and corroboration use exact IDs and show clas
     f.el('dd-download-iq').click();
     assert.deepEqual(f.navigations, ['open:/api/detections/det%205%2Fa/iq?format=raw']);
     const baseline = f.el('dd-baseline');
-    assert.ok(baseline.textContent.includes('Match — dmr is expected'));
+    assert.ok(baseline.textContent.includes('Seen on the network in the last 24 h — dmr'), baseline.textContent);
     assert.ok(baseline.querySelectorAll('.baseline-class-tag').some(tag => tag.textContent === MARKUP));
     assert.deepEqual(injected(baseline), []);
     const checklist = f.el('dd-investigation-checklist');

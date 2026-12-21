@@ -513,6 +513,55 @@ class TestIngestHook:
         # The hook never inserts the detections: the gateway did.
         assert detection_store.row_count() == 0
 
+    _WIDE_RULE = {
+        "rule_id": "r-wide",
+        "name": "wide",
+        "enabled": True,
+        "cooldown_seconds": 0,
+        "conditions": [{"field": "bandwidth_hz", "operator": "gt", "value": 1e6}],
+        "trigger_count": 0,
+        "last_triggered_at": None,
+    }
+
+    def _wide_and_narrow(self):
+        """As the gateway stores them: the shipped scanner sends no bandwidth."""
+        return [
+            _gateway_detection(
+                "gw-ofdm", signal_class="ofdm", family="OFDM", freq_hz=2437e6
+            ),
+            _gateway_detection(
+                "gw-fsk", signal_class="fsk", family="FSK", freq_hz=433.92e6
+            ),
+        ]
+
+    def test_a_bandwidth_rule_uses_the_class_estimate_when_none_was_sent(
+        self, hook, persistence
+    ):
+        persistence.set_alert_rules([dict(self._WIDE_RULE)])
+        hook({"node_id": "edge-a", "detections": self._wide_and_narrow()})
+        fired = [a for a in persistence.get_alerts() if a.get("rule_id") == "r-wide"]
+        assert [a["detection_id"] for a in fired] == ["gw-ofdm"]
+
+    def test_the_rule_dry_run_estimates_a_missing_bandwidth_the_same_way(
+        self, client, persistence, detection_store
+    ):
+        from sigrift.bridge.models import DetectionRecord
+
+        persistence.set_alert_rules([dict(self._WIDE_RULE)])
+        detection_store.insert_batch(
+            [DetectionRecord(**d) for d in self._wide_and_narrow()]
+        )
+        resp = client.post(
+            "/api/alerts/rules/conditions/r-wide/test",
+            json={"minutes": 60, "limit": 1000},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert (body["detections_scanned"], body["matches"]) == (2, 1)
+        [match] = body["sample_matches"]
+        assert match["detection_id"] == "gw-ofdm"
+        assert match["bandwidth_hz"] is None  # shown as stored
+
     def test_anomaly_alert_from_the_gateway_score(self, hook, persistence):
         det = _gateway_detection("gw-det-hot", anomaly_score=0.95)
         assert hook({"node_id": "edge-a", "detections": [det]})["alerts_created"] == 1

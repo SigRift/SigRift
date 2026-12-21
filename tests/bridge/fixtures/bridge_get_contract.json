@@ -1,0 +1,96 @@
+{
+  "about": "Real answers of the bridge routes the dashboard reads behind the gateway, for the dashboard tests. Written and checked by tests/bridge/test_page_api_contract.py (SIGRIFT_UPDATE_CONTRACT=1 rewrites samples, seed and generated_at); query, auth and readers are kept by hand.",
+  "generated_at": "2026-12-19T18:24:37.053569+00:00",
+  "seed": {
+    "bt_devices": 2,
+    "bt_ble": 1,
+    "bt_classic": 1,
+    "bt_active_anomalies": 1
+  },
+  "routes": {
+    "/api/bluetooth/stats": {
+      "query": "",
+      "auth": [
+        "key"
+      ],
+      "readers": {
+        "admin.js": "the ML Advisor's Bluetooth advice (total_devices)",
+        "bluetooth.js": "the Bluetooth tab's Total, BLE, Classic and Anomalies cards and Summary's device count (total_devices, ble_count, classic_count, anomaly_count)",
+        "dashboard.js": "Summary's Bluetooth devices and anomalies and the Bluetooth tab badge (total_devices, anomaly_count)"
+      },
+      "samples": {
+        "key": {
+          "total_devices": 2,
+          "type_breakdown": {
+            "ble": 1,
+            "classic": 1
+          },
+          "top_manufacturers": [
+            {
+              "manufacturer": "Acme",
+              "device_count": 2
+            }
+          ],
+          "active_bt_nodes": [
+            "contract-n1"
+          ],
+          "ble_count": 1,
+          "classic_count": 1,
+          "anomaly_count": 1
+        }
+      }
+    },
+    "/api/bluetooth/devices": {
+      "query": "?limit=200&hours=24",
+      "auth": [
+        "key"
+      ],
+      "readers": {
+        "bluetooth.js": "the device table and its badge (device_addr, device_name, device_type, manufacturer, avg_rssi_dbm, node_ids, service_uuids, last_seen)"
+      },
+      "samples": {
+        "key": {
+          "count": 2,
+          "devices": [
+            {
+              "device_addr": "aa:bb:cc:00:00:01",
+              "device_name": "Contract Watch",
+              "device_type": "ble",
+              "device_class": 0,
+              "device_class_name": "",
+              "manufacturer": "Acme",
+              "vendor": "",
+              "avg_rssi_dbm": -51.0,
+              "observation_count": 3,
+              "last_seen": "2026-12-19T18:22:36.915375+00:00",
+              "node_ids": [
+                "contract-n1"
+              ],
+              "service_uuids": [
+                "180d"
+              ]
+            },
+            {
+              "device_addr": "aa:bb:cc:00:00:02",
+              "device_name": "Contract Speaker",
+              "device_type": "classic",
+              "device_class": 0,
+              "device_class_name": "",
+              "manufacturer": "Acme",
+              "vendor": "",
+              "avg_rssi_dbm": -51.0,
+              "observation_count": 3,
+              "last_seen": "2026-12-19T18:15:36.915375+00:00",
+              "node_ids": [
+                "contract-n1"
+              ],
+              "service_uuids": [
+                "110b"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

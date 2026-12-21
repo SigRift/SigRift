@@ -15,6 +15,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import struct
 import subprocess
@@ -197,6 +198,152 @@ def test_the_facts_list_edge_datas_copies_and_skip_what_they_cannot_read(v, ns):
                 if x["volume"] == "edge_data"]
 
 
+def plant_copies(root, kind, ids, phase="done"):
+    """Real directories .sigrift-<kind>-<id> under ROOT, one file each; a
+    replaced copy gets PHASE (None: no phase file)."""
+    for rid in ids:
+        p_ = root / (".sigrift-%s-%s" % ("replaced" if kind == "replaced" else "restore", rid))
+        p_.mkdir()
+        (p_ / "f").write_bytes(b"x" * 10)
+        if kind == "replaced" and phase is not None:
+            (p_ / ".sigrift-phase").write_text(json.dumps({"format": 1, "phase": phase}))
+
+
+def test_the_facts_list_at_most_32_entries_per_volume_and_count_the_rest(v, ns):
+    """The facts travel as one argv or environment string, which Linux caps
+    at 128 KiB: 2,000 valid-id plants in edge_data (the RF scanner's data
+    directory) once made them larger than that, and even --rollback
+    --finish refused. Each volume and kind lists at most 32 entries, the
+    newest ids first, plus every id the request names; the rest are
+    counted by phase in lifecycle.more without being sized. An id tail of
+    more than six digits is not a lifecycle id. The state engine's own
+    listing (st_lifecycle without a cap) still lists everything."""
+    old = ["19700101T000000Z-%06d" % i for i in range(1000)]
+    plant_copies(v.edge, "replaced", old[:960])
+    plant_copies(v.edge, "replaced", old[960:980], phase=None)
+    plant_copies(v.edge, "replaced", old[980:], phase="out")
+    plant_copies(v.edge, "replaced", ["19600101T000000Z-%d" % i for i in range(5)], phase="out")
+    plant_copies(v.edge, "staging", old)
+    plant_copies(v.edge, "replaced", ["19700101T000000Z-%07d" % i for i in range(50)])
+    plant_copies(v.edge, "staging", ["19700101T000000Z-%07d" % i for i in range(50)])
+    newest = "20261201T000000Z"
+    plant_copies(v.edge, "replaced", [newest])
+    plant_copies(v.data, "replaced", ["20261101T000000Z-%d" % i for i in range(40)])
+    req = {"data_dir": str(v.data), "secrets_dir": str(v.secrets), "edge_dir": str(v.edge)}
+    f = ns["op_facts"](dict(req, ids=[old[3], "not-an-id", 7]))
+    text = json.dumps(f)
+    assert f["ok"] and len(text) < 32 << 10, len(text)
+    assert "0000000" not in text  # the 7-digit tails: neither listed nor counted
+    lc = f["lifecycle"]
+
+    def listed(kind, vol):
+        return [x["id"] for x in lc[kind] if x["volume"] == vol]
+    edge_rep = listed("replaced", "edge_data")
+    assert len(edge_rep) == 33 and newest in edge_rep and old[3] in edge_rep, edge_rep
+    # The newest 31 of the old ones (plus the newest and the named one).
+    assert sorted(edge_rep) == sorted([old[3]] + old[-31:] + [newest])
+    assert edge_rep == sorted(edge_rep)  # still in name order
+    edge_stg = listed("staging", "edge_data")
+    assert len(edge_stg) == 33 and old[3] in edge_stg
+    assert len(listed("replaced", "bridge_data")) == 32
+    # Listed: the newest, the 20 in phase out and the 11 newest without a
+    # phase file, and the named old[3]; counted: the rest by phase.
+    assert lc["more"] == {
+        "edge_data": {"staging": 1000 - 33, "replaced_done": 960 - 1, "replaced_none": 20 - 11,
+                      "replaced_other": 5},
+        "bridge_data": {"staging": 0, "replaced_done": 8, "replaced_none": 0,
+                        "replaced_other": 0}}, lc["more"]
+    full = ns["st_lifecycle"]([("edge_data", str(v.edge))])
+    assert len(full["replaced"]) == 1006 and len(full["staging"]) == 1000
+    assert "more" not in full
+    # Nothing cut: no "more" key at all.
+    small = ns["op_facts"]({"data_dir": str(v.data), "secrets_dir": str(v.secrets)})
+    assert small["lifecycle"]["more"] == {"bridge_data": {
+        "staging": 0, "replaced_done": 8, "replaced_none": 0, "replaced_other": 0}}
+    for p_ in v.data.glob(".sigrift-replaced-20261101T000000Z-1*"):
+        shutil.rmtree(p_)
+    assert "more" not in ns["op_facts"]({"data_dir": str(v.data),
+                                         "secrets_dir": str(v.secrets)})["lifecycle"]
+
+
+def test_finish_removes_staging_no_journal_needs_and_nothing_else(v, ns):
+    """--rollback --finish also removes the staging copies no journal
+    names (finish's staging: a list of ids, or true for every one): only a
+    real directory with a valid id. A symlinked or invalid one stays; a
+    staging copy whose same-id replaced copy is in a phase other than done
+    (its swap began) refuses the op before anything is removed, and so
+    does a restore marker. Its bytes count in freed_bytes."""
+    plant_copies(v.edge, "staging", ["20261201T000000Z", "20261201T000001Z", "20261201T000002Z"])
+    (v.edge / ".sigrift-restore-not-an-id").mkdir()
+    (v.edge / ".sigrift-restore-20261201T000003Z").symlink_to(v.data)
+    (v.data / "keep").write_text("kept")
+    plant_copies(v.edge, "replaced", ["20261201T000002Z"], phase="out")
+    plant_copies(v.edge, "replaced", ["20261101T000000Z"])
+    edge = {"volume": "edge_data", "edge_dir": str(v.edge)}
+    rc, r, _ = v.call("finish", ids=[], staging=True, **edge)
+    assert rc == 1 and r["code"] == "phase" and "20261201T000002Z" in r["error"], r
+    assert len(list(v.edge.glob(".sigrift-restore-2026120*"))) == 4  # nothing removed
+    # A list names only those.
+    rc, r, _ = v.call("finish", ids=[], staging=["20261201T000001Z"], **edge)
+    assert rc == 0 and r["removed_staging"] == ["20261201T000001Z"] and r["removed"] == [], r
+    assert r["freed_bytes"] >= 10
+    (v.edge / ".sigrift-replaced-20261201T000002Z" / ".sigrift-phase").write_text(
+        json.dumps({"format": 1, "phase": "done"}))
+    marker = v.data / ".sigrift-restore-incomplete"
+    marker.write_text(json.dumps({"format": 1, "op": "rollback", "id": "20261201T000002Z"}))
+    rc, r, _ = v.call("finish", ids=[], staging=True, **edge)
+    assert rc == 1 and r["code"] == "marker", r
+    marker.unlink()
+    rc, r, _ = v.call("finish", ids=[], staging=["../x"], **edge)
+    assert rc == 1 and r["code"] == "unsafe", r
+    # Every one, with the replaced copies (ids None: every valid-id copy).
+    rc, r, _ = v.call("finish", staging=True, **edge)
+    assert rc == 0, r
+    assert r["removed_staging"] == ["20261201T000000Z", "20261201T000002Z"], r
+    assert r["removed"] == ["20261101T000000Z", "20261201T000002Z"], r
+    assert sorted(p_.name for p_ in v.edge.iterdir() if p_.name.startswith(".sigrift-")) == [
+        ".sigrift-restore-20261201T000003Z", ".sigrift-restore-not-an-id"]
+    assert (v.data / "keep").read_text() == "kept"
+    # Without staging, finish never touches a staging copy.
+    plant_copies(v.edge, "staging", ["20261201T000004Z"])
+    rc, r, _ = v.call("finish", ids=[], **edge)
+    assert rc == 0 and r["removed_staging"] == [] and (
+        v.edge / ".sigrift-restore-20261201T000004Z").is_dir(), r
+
+
+def test_finish_takes_staging_whose_same_id_copy_without_a_phase_file_it_removes(v, ns):
+    """A replaced copy with no phase file is one finish removes (phase
+    none). Past the listing cap --rollback --finish makes one call for
+    every copy and every staging directory, and that call checked the
+    staging before it removed anything: a staging directory beside a
+    same-id copy without a phase file refused the whole op, and every
+    --resume refused again. The call that removes the copy takes its
+    staging too; a call that keeps the copy still refuses."""
+    rid = "20261201T000005Z"
+    edge = {"volume": "edge_data", "edge_dir": str(v.edge)}
+    plant_copies(v.edge, "staging", [rid])
+    plant_copies(v.edge, "replaced", [rid], phase=None)
+    rc, r, _ = v.call("finish", ids=[], staging=True, **edge)
+    assert rc == 1 and r["code"] == "phase" and rid in r["error"], r
+    assert (v.edge / (".sigrift-restore-" + rid)).is_dir()
+    assert (v.edge / (".sigrift-replaced-" + rid)).is_dir()
+    rc, r, _ = v.call("finish", staging=True, **edge)
+    assert rc == 0, r
+    assert r["removed"] == [rid] and r["removed_staging"] == [rid], r
+    assert not [p_ for p_ in v.edge.iterdir() if p_.name.startswith(".sigrift-")]
+    # The same with the id named on both sides.
+    plant_copies(v.edge, "staging", [rid])
+    plant_copies(v.edge, "replaced", [rid], phase=None)
+    rc, r, _ = v.call("finish", ids=[rid], staging=[rid], **edge)
+    assert rc == 0 and r["removed"] == [rid] and r["removed_staging"] == [rid], r
+    # A copy in phase out (its swap began) still refuses, ids None or not.
+    plant_copies(v.edge, "staging", [rid])
+    plant_copies(v.edge, "replaced", [rid], phase="out")
+    rc, r, _ = v.call("finish", staging=True, **edge)
+    assert rc == 1 and r["code"] == "phase", r
+    assert (v.edge / (".sigrift-restore-" + rid)).is_dir()
+
+
 def deep_tree(top, levels):
     """LEVELS nested directories under TOP, made through directory fds (a
     path that long is past PATH_MAX); a file at the bottom."""
@@ -327,7 +474,7 @@ def test_st_rmtree_removes_deep_and_locked_trees_and_never_follows_a_symlink(ns,
 def test_st_rmtree_keeps_its_fd_cap_and_finishes_the_levels_it_opens_again(ns, tmp_path,
                                                                            monkeypatch):
     """Past ST_RMTREE_FDS levels st_rmtree closes the shallowest fds and
-    opens those levels again by name on the way up. At most
+    opens those levels again through ".." on the way up. At most
     ST_RMTREE_FDS + 2 fds of its own are open at once (the top's, and one
     more while it opens a level; os.scandir's own duplicate comes on top).
     Each level here lists its deeper level first, so every level it opens
@@ -373,6 +520,73 @@ def test_st_rmtree_keeps_its_fd_cap_and_finishes_the_levels_it_opens_again(ns, t
     assert not held
     assert seen["most"] <= cap + 2, seen
     assert seen["opens"] > dirs, seen  # levels were opened again
+
+
+class CountingOpens:
+    """os.open that counts every open, and calls ON_DOTDOT(dir_fd) before
+    each open of "..": a fixture for st_rmtree's way back up."""
+
+    def __init__(self, on_dotdot=None):
+        self.real = os.open
+        self.opens = 0
+        self.on_dotdot = on_dotdot
+
+    def __call__(self, path, flags, mode=0o777, *, dir_fd=None):
+        self.opens += 1
+        if path == ".." and self.on_dotdot is not None:
+            self.on_dotdot(dir_fd)
+        return self.real(path, flags, mode, dir_fd=dir_fd)
+
+
+@pytest.mark.parametrize("levels,window", [(300, 2), (1000, None)])
+def test_st_rmtree_opens_each_level_a_bounded_number_of_times(ns, tmp_path, monkeypatch,
+                                                               levels, window):
+    """A level whose fd was closed is opened again through ".." of the
+    level below it, not from the top: each level is opened at most twice,
+    so a deep chain costs O(depth) opens (opening every level again from
+    the top cost about 22,500 opens at depth 300 with 2 fds, and 8,300 at
+    depth 1000 with the default 64)."""
+    if window is not None:
+        monkeypatch.setitem(ns, "ST_RMTREE_FDS", window)
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    top.mkdir()
+    deep_tree(top, levels)
+    counting = CountingOpens()
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", counting)
+        ns["st_rmtree"](str(top))
+    assert not os.path.lexists(top)
+    assert counting.opens < 2 * levels + 16, counting.opens
+
+
+def test_st_rmtree_stops_when_a_closed_level_was_moved(ns, tmp_path, monkeypatch):
+    """A closed level moved out of the tree while st_rmtree is below it
+    (code in the scan container can rename in edge_data meanwhile): ".."
+    is then not the directory first opened there, so the removal stops.
+    Nothing in the directory it was moved into goes, and the levels above
+    the move stay (a later finish reports what is left)."""
+    monkeypatch.setitem(ns, "ST_RMTREE_FDS", 2)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("kept")
+    top = tmp_path / ".sigrift-replaced-20261201T000000Z"
+    top.mkdir()
+    deep_tree(top, 12)
+    moved = []
+
+    def move_once(_fd):
+        if not moved:
+            level = top / "a" / "a" / "a"
+            level.rename(outside / "a")
+            moved.append(level)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", CountingOpens(move_once))
+        ns["st_rmtree"](str(top))
+    assert moved
+    assert (outside / "keep").read_text() == "kept"
+    assert (outside / "a").is_dir()
+    assert (top / "a" / "a").is_dir()
 
 
 def test_st_rmtree_removes_a_readable_but_not_searchable_directory(ns, tmp_path):
@@ -531,6 +745,7 @@ class Tool:
             except SystemExit as e:
                 rc = e.code if isinstance(e.code, int) else 1
         res = json.loads(self.res.read_text()) if self.res.exists() else None
+        self.out = out.getvalue()
         return rc, res, err.getvalue()
 
 
@@ -576,16 +791,23 @@ def test_rp_create_volumes_edge_data_pki_and_the_exempt_node(tool, inst, host, t
     host.save()
     (host.volume(PROJECT + "_edge_data")).mkdir(parents=True, exist_ok=True)
     (host.volume(PROJECT + "_edge_data") / "journal.db").write_bytes(b"edge")
+    # A FIFO the RF scanner made in edge_data is left out and named, not
+    # a failed restore point.
+    os.mkfifo(host.volume(PROJECT + "_edge_data") / "scanner.fifo")
     rc, r, err = rp_create(tool, inst, "--volumes", "bridge_secrets,bridge_data,edge_data,pki",
                            "--exempt-nodes", "local-edge", "--install-type", "source",
                            "--git-commit", "a" * 40)
     assert rc == 0, err
+    assert "restore point: edge_data skipped 1 entries (FIFOs, devices, sockets, trees past " \
+        "32 levels or 512-byte paths)" in tool.out, tool.out
     m = json.loads((inst / ".sigrift" / "snapshots" / r["id"] / "manifest.json").read_text())
     assert [v["name"] for v in m["volumes"]] == ["bridge_secrets", "bridge_data", "edge_data",
                                                  "opt-sigrift-pki"]
     pv = m["volumes"][3]
     assert pv["docker_volume"] is None and pv["host_path"] == "/opt/sigrift/pki" and pv["owners"]
     assert m["volumes"][2]["docker_volume"] == PROJECT + "_edge_data"
+    assert (m["volumes"][2]["skipped"], m["volumes"][2]["skipped_count"]) == (["scanner.fifo"], 1)
+    assert m["volumes"][1]["skipped_count"] == 0
     assert m["rf_summary"]["exempt_nodes"] == ["local-edge"] and m["install_type"] == "source"
     assert m["git_commit"] == "a" * 40 and m["reason"] == "export"
     assert m["nodes"] == [{"node_id": "pi-1", "last_seen": "2026-11-27T10:00:00Z",

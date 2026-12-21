@@ -18,7 +18,7 @@ import stat
 import tempfile
 import threading
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -1992,6 +1992,69 @@ def _refuse_newer_schema(conn: sqlite3.Connection) -> None:
         )
 
 
+def whole_hours_before(hours: int, now: datetime | None = None) -> str:
+    """Return the cut-off that an hourly roll-up and its raw purge share.
+
+    An hourly roll-up replaces the stored row of an hour with one computed
+    from the raw rows that are left. That is right only while every raw row
+    of the hour is still there. So ``DetectionStore.roll_up_wifi`` and its
+    Bluetooth and Zigbee counterparts roll an hour up once it is over, and
+    then delete its raw rows as a whole, up to this one cut-off. After a
+    pass a raw row is in one of the two tables, not in both. The two steps
+    of one hour are separate transactions, and the purge can fail, so the
+    reads that add raw rows and hourly totals also skip the raw rows of a
+    key whose hourly total is stored, and run their SELECTs in one
+    snapshot (``SharedContext.read_snapshot``): they count each row once.
+
+    Parameters
+    ----------
+    hours : int
+        Minimum time, in hours, since the newest hour below the cut-off ended.
+    now : datetime or None
+        The current time (timezone-aware). Read from the clock if omitted.
+
+    Returns
+    -------
+    str
+        The start of the UTC hour that was running *hours* ago, as
+        ``YYYY-MM-DDTHH:00:00``. Without an offset it sorts before every
+        ISO timestamp of that hour, the one exactly on the hour included.
+    """
+    at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    return (at - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:00:00")
+
+
+def recent_window(hours: int = 24, now: datetime | None = None) -> tuple[str, str]:
+    """Return the cut-offs of a read that covers the last *hours* hours.
+
+    The raw radio rows of the last hours and the hourly totals of the
+    hours before are read together: count the raw rows with ``timestamp >=``
+    the first value and the hourly rows with ``hour >=`` the second. The
+    second is the start of the UTC hour the window starts in, so that hour
+    counts whole once it is rolled up: a raw row in the window always finds
+    its hour's total in the window too, which the reads that skip the raw
+    rows of a stored total (``WIFI_RAW_NOT_ROLLED_UP`` and the Bluetooth and
+    Zigbee conditions) rely on.
+
+    Parameters
+    ----------
+    hours : int
+        Length of the window.
+    now : datetime or None
+        The current time (timezone-aware). Read from the clock if omitted.
+
+    Returns
+    -------
+    tuple[str, str]
+        ``(raw_since, hourly_since)``: an ISO timestamp in UTC, and
+        ``YYYY-MM-DDTHH:00:00``.
+    """
+    start = ((now or datetime.now(timezone.utc)) - timedelta(hours=hours)).astimezone(
+        timezone.utc
+    )
+    return start.isoformat(), whole_hours_before(0, start)
+
+
 class SharedContext:
     """Shared infrastructure passed to every sub-store.
 
@@ -2969,6 +3032,27 @@ class SharedContext:
         :meth:`write_transaction`.
         """
         return sqlite_transaction(self.get_conn(), immediate=immediate)
+
+    @contextlib.contextmanager
+    def read_snapshot(self) -> Iterator[sqlite3.Connection]:
+        """Run the enclosed SELECTs on one snapshot of the database.
+
+        A read that adds raw rows and hourly totals runs two SELECTs, and
+        the periodic roll-up can commit an hour's total between them: the
+        second would then count rows the first has counted. Inside this
+        block every SELECT sees the database as it was at the first one.
+        The block ends with a rollback, so it must not write. Inside a
+        transaction of this thread it adds nothing.
+        """
+        conn = self.get_conn()
+        if self.transaction_active:
+            yield conn
+            return
+        conn.execute("BEGIN")
+        try:
+            yield conn
+        finally:
+            _rollback_quietly(conn)
 
     @contextlib.contextmanager
     def write_transaction(

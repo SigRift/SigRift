@@ -437,15 +437,39 @@ class IncidentStore:
     # ------------------------------------------------------------------
 
     def get_sla_metrics(self, tenant_id: str = "default") -> dict[str, Any]:
-        """Compute SLA metrics: MTTA, MTTR, open/resolved counts."""
+        """Compute SLA metrics: MTTA, MTTR and the count in each state.
+
+        MTTA (mean time to acknowledge) runs from an incident's creation to
+        the first event on its timeline other than its creation or a linked
+        detection: an assignment, a state change, a note, evidence, or its
+        escalation, resolution or closure. Linking a detection is left out
+        because a client may do it as part of creating the incident.
+        Incidents nobody has acted on yet do not count. MTTR runs from
+        creation to ``resolved_at``. Each is ``None`` until there is
+        something to average.
+        """
         conn = self._ctx.get_conn()
 
-        open_count = self.count_incidents(status="open", tenant_id=tenant_id)
-        investigating = self.count_incidents(
-            status="investigating", tenant_id=tenant_id
+        counts = {
+            state: self.count_incidents(status=state, tenant_id=tenant_id)
+            for state in INCIDENT_STATES
+        }
+
+        # Mean time to acknowledge
+        row = conn.execute(
+            "SELECT AVG(ack.first_jd - JULIANDAY(i.created_at)) * 24 AS avg_hours "
+            "FROM incidents i JOIN ("
+            "  SELECT incident_id, MIN(JULIANDAY(created_at)) AS first_jd "
+            "  FROM incident_events "
+            "  WHERE event_type NOT IN ('created', 'detection_linked') "
+            "  GROUP BY incident_id"
+            ") ack ON ack.incident_id = i.incident_id "
+            "WHERE i.tenant_id = ?",
+            (tenant_id,),
+        ).fetchone()
+        mtta_hours = (
+            round(row["avg_hours"], 2) if row and row["avg_hours"] is not None else None
         )
-        resolved = self.count_incidents(status="resolved", tenant_id=tenant_id)
-        closed = self.count_incidents(status="closed", tenant_id=tenant_id)
 
         # Mean time to resolve (for resolved/closed incidents)
         row = conn.execute(
@@ -453,13 +477,17 @@ class IncidentStore:
             "FROM incidents WHERE resolved_at IS NOT NULL AND tenant_id = ?",
             (tenant_id,),
         ).fetchone()
-        mttr_hours = round(row["avg_hours"], 2) if row and row["avg_hours"] else None
+        mttr_hours = (
+            round(row["avg_hours"], 2) if row and row["avg_hours"] is not None else None
+        )
 
         return {
-            "open": open_count,
-            "investigating": investigating,
-            "resolved": resolved,
-            "closed": closed,
-            "total": open_count + investigating + resolved + closed,
+            "open": counts["open"],
+            "investigating": counts["investigating"],
+            "escalated": counts["escalated"],
+            "resolved": counts["resolved"],
+            "closed": counts["closed"],
+            "total": sum(counts.values()),
+            "mtta_hours": mtta_hours,
             "mttr_hours": mttr_hours,
         }

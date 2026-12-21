@@ -14,13 +14,34 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sigrift.bridge.cache import MISSING, TTLCache
+from sigrift.bridge.storage.base import recent_window
 
 logger = logging.getLogger(__name__)
+
+#: SQL condition on a raw ``wifi_metadata`` row, ``{r}`` being the table or
+#: its alias: false when the hourly total of its key (hour, network, channel,
+#: band, node, tenant) is stored. A read that adds raw rows and hourly totals
+#: skips such rows, so an hour that is in both tables (between its roll-up
+#: and its purge, after a failed purge, or after the aggregate_wifi task)
+#: counts once. Rows newer than the newest stored hour need no lookup.
+WIFI_RAW_NOT_ROLLED_UP = """CASE WHEN {r}.timestamp >= (
+                SELECT COALESCE(strftime('%Y-%m-%dT%H:00:00', MAX(hour), '+1 hour'), '')
+                FROM wifi_metadata_hourly)
+            THEN 1 ELSE NOT EXISTS (
+                SELECT 1 FROM wifi_metadata_hourly AS rolled
+                WHERE rolled.hour = strftime('%Y-%m-%dT%H:00:00', {r}.timestamp)
+                  AND rolled.bssid = {r}.bssid
+                  AND rolled.channel = COALESCE({r}.channel, 0)
+                  AND rolled.band = COALESCE({r}.band, '2.4GHz')
+                  AND rolled.node_id = {r}.node_id
+                  AND rolled.tenant_id = {r}.tenant_id)
+            END"""
 
 
 class WiFiMetadataStore:
@@ -160,6 +181,10 @@ class WiFiMetadataStore:
     ) -> list[dict[str, Any]]:
         """Aggregate WiFi networks by BSSID (raw + hourly).
 
+        Frame counts and client counts are since the network was first
+        heard (raw rows plus the hourly totals that are kept). A client
+        heard in several hours counts once.
+
         Returns
         -------
         list[dict]
@@ -205,7 +230,7 @@ class WiFiMetadataStore:
                 GROUP_CONCAT(DISTINCT node_id) as node_ids,
                 MAX(vendor) as vendor
             FROM wifi_metadata
-            WHERE {where}
+            WHERE {where} AND {WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")}
             GROUP BY bssid
         """
 
@@ -231,9 +256,9 @@ class WiFiMetadataStore:
             GROUP BY bssid
         """
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, params).fetchall()
 
         # -- Merge by bssid --
         merged: dict[str, dict[str, Any]] = {}
@@ -275,6 +300,16 @@ class WiFiMetadataStore:
         sorted_entries = sorted(
             merged.values(), key=lambda x: x["frame_count"], reverse=True
         )[:limit]
+        # The hourly client counts of one network add up its hours: count
+        # its clients again, each once, if any hourly row of the page has
+        # some (none without MLRF_SUMMARIZE=0, the summaries carry none).
+        with_clients = {h["bssid"] for h in hourly_rows if h["client_count"]}
+        if any(e["bssid"] in with_clients for e in sorted_entries):
+            clients = self._distinct_clients(
+                where, params, [e["bssid"] for e in sorted_entries]
+            )
+            for entry in sorted_entries:
+                entry["client_count"] = clients.get(entry["bssid"], 0)
         results = []
         for entry in sorted_entries:
             entry.pop("_raw_frames", None)
@@ -288,6 +323,38 @@ class WiFiMetadataStore:
             results.append(entry)
         self._ctx.cache.put(cache_key, results, ttl=30.0)
         return results
+
+    def _distinct_clients(
+        self, where: str, params: list[Any], bssids: list[str]
+    ) -> dict[str, int]:
+        """Return the distinct clients of each of *bssids*, raw and hourly.
+
+        *where* and *params* filter both tables (their columns have the same
+        names). One statement: it reads one snapshot, and a client counts
+        once whether its frames are raw, rolled up, or both.
+        """
+        if not bssids:
+            return {}
+        sql = f"""
+            SELECT bssid, COUNT(DISTINCT mac) AS clients FROM (
+                SELECT bssid, client_mac AS mac
+                FROM wifi_metadata
+                WHERE {where} AND client_mac != ''
+                  AND bssid IN (SELECT value FROM json_each(?))
+                UNION ALL
+                SELECT h.bssid, j.value
+                FROM wifi_metadata_hourly AS h,
+                     json_each(CASE WHEN json_valid(h.client_macs_json)
+                                    THEN h.client_macs_json ELSE '[]' END) AS j
+                WHERE {where} AND h.client_count > 0
+                  AND h.bssid IN (SELECT value FROM json_each(?))
+                  AND j.value != ''
+            )
+            GROUP BY bssid
+        """
+        page = json.dumps(bssids)
+        rows = self._ctx.get_conn().execute(sql, [*params, page, *params, page])
+        return {r["bssid"]: r["clients"] for r in rows}
 
     def get_wifi_network_detail(self, bssid: str) -> dict[str, Any] | None:
         """Return aggregated detail for a single WiFi network (raw + hourly).
@@ -303,49 +370,50 @@ class WiFiMetadataStore:
             Network info dict, or None if not found in either source.
         """
         tf_clause, tf_params = self._ctx.tenant_filter()
-        conn = self._ctx.get_conn()
+        skip = WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")
 
-        raw_row = conn.execute(
-            f"""
-            SELECT
-                bssid,
-                MAX(ssid) as ssid,
-                MAX(channel) as channel,
-                MAX(channel_width) as channel_width,
-                MAX(band) as band,
-                MAX(security) as security,
-                AVG(signal_dbm) as avg_signal_dbm,
-                COUNT(DISTINCT CASE WHEN client_mac != '' THEN client_mac END) as client_count,
-                COUNT(*) as frame_count,
-                MAX(timestamp) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
-            FROM wifi_metadata
-            WHERE {tf_clause} AND bssid = ?
-            GROUP BY bssid
-            """,
-            tf_params + [bssid],
-        ).fetchone()
+        with self._ctx.read_snapshot() as conn:
+            raw_row = conn.execute(
+                f"""
+                SELECT
+                    bssid,
+                    MAX(ssid) as ssid,
+                    MAX(channel) as channel,
+                    MAX(channel_width) as channel_width,
+                    MAX(band) as band,
+                    MAX(security) as security,
+                    AVG(signal_dbm) as avg_signal_dbm,
+                    COUNT(DISTINCT CASE WHEN client_mac != '' THEN client_mac END) as client_count,
+                    COUNT(*) as frame_count,
+                    MAX(timestamp) as last_seen,
+                    GROUP_CONCAT(DISTINCT node_id) as node_ids
+                FROM wifi_metadata
+                WHERE {tf_clause} AND bssid = ? AND {skip}
+                GROUP BY bssid
+                """,
+                tf_params + [bssid],
+            ).fetchone()
 
-        hourly_row = conn.execute(
-            f"""
-            SELECT
-                bssid,
-                MAX(ssid) as ssid,
-                MAX(channel) as channel,
-                MAX(channel_width) as channel_width,
-                MAX(band) as band,
-                MAX(security) as security,
-                SUM(frame_count * avg_signal_dbm) / SUM(frame_count) as avg_signal_dbm,
-                SUM(client_count) as client_count,
-                SUM(frame_count) as frame_count,
-                MAX(hour) as last_seen,
-                GROUP_CONCAT(DISTINCT node_id) as node_ids
-            FROM wifi_metadata_hourly
-            WHERE {tf_clause} AND bssid = ?
-            GROUP BY bssid
-            """,
-            tf_params + [bssid],
-        ).fetchone()
+            hourly_row = conn.execute(
+                f"""
+                SELECT
+                    bssid,
+                    MAX(ssid) as ssid,
+                    MAX(channel) as channel,
+                    MAX(channel_width) as channel_width,
+                    MAX(band) as band,
+                    MAX(security) as security,
+                    SUM(frame_count * avg_signal_dbm) / SUM(frame_count) as avg_signal_dbm,
+                    SUM(client_count) as client_count,
+                    SUM(frame_count) as frame_count,
+                    MAX(hour) as last_seen,
+                    GROUP_CONCAT(DISTINCT node_id) as node_ids
+                FROM wifi_metadata_hourly
+                WHERE {tf_clause} AND bssid = ?
+                GROUP BY bssid
+                """,
+                tf_params + [bssid],
+            ).fetchone()
 
         if raw_row is None and hourly_row is None:
             return None
@@ -379,6 +447,11 @@ class WiFiMetadataStore:
             node_str = network.get("node_ids", "")
             network["node_ids"] = [n for n in (node_str or "").split(",") if n]
 
+        if hourly_row is not None and hourly_row["client_count"]:
+            # Each client once, as in get_wifi_networks.
+            network["client_count"] = self._distinct_clients(
+                f"{tf_clause} AND bssid != ''", tf_params, [bssid]
+            ).get(bssid, 0)
         network["avg_signal_dbm"] = round(network.get("avg_signal_dbm") or 0.0, 1)
         return network
 
@@ -438,7 +511,7 @@ class WiFiMetadataStore:
                 WHERE {tf_clause} AND ssid != '' AND ssid IS NOT NULL
                 GROUP BY bssid
             ) n ON c.bssid = n.bssid
-            WHERE {where}
+            WHERE {where} AND {WIFI_RAW_NOT_ROLLED_UP.format(r="c")}
             GROUP BY c.client_mac, c.bssid
         """
 
@@ -465,10 +538,10 @@ class WiFiMetadataStore:
             GROUP BY j.value, h.bssid
         """
 
-        conn = self._ctx.get_conn()
-        # raw_sql has tf_params for subquery + params for main WHERE
-        raw_rows = conn.execute(raw_sql, list(tf_params) + params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            # raw_sql has tf_params for subquery + params for main WHERE
+            raw_rows = conn.execute(raw_sql, list(tf_params) + params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
 
         # -- Merge by (client_mac, bssid) --
         merged: dict[tuple[str, str], dict[str, Any]] = {}
@@ -564,7 +637,7 @@ class WiFiMetadataStore:
                 AVG(signal_dbm) as avg_signal_dbm,
                 COUNT(DISTINCT bssid) as network_count
             FROM wifi_metadata
-            WHERE {where}
+            WHERE {where} AND {WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")}
             GROUP BY channel
         """
 
@@ -580,9 +653,9 @@ class WiFiMetadataStore:
             GROUP BY channel
         """
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, params).fetchall()
 
         # Merge by channel
         merged: dict[int, dict[str, Any]] = {}
@@ -648,13 +721,18 @@ class WiFiMetadataStore:
         if cached is not MISSING:
             return cached
 
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        cutoff_hour = cutoff[:19]  # Truncate for hourly comparison
+        # Hourly totals from the start of the hour the window starts in:
+        # the raw rows of a stored hour are skipped (WIFI_RAW_NOT_ROLLED_UP).
+        cutoff, cutoff_hour = recent_window(hours)
 
         tf_clause, tf_params = self._ctx.tenant_filter()
 
         # -- Raw query --
-        raw_clauses = [tf_clause, "timestamp >= ?"]
+        raw_clauses = [
+            tf_clause,
+            "timestamp >= ?",
+            WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata"),
+        ]
         raw_params: list[Any] = list(tf_params) + [cutoff]
         if bssid is not None:
             raw_clauses.append("bssid = ?")
@@ -691,9 +769,9 @@ class WiFiMetadataStore:
             GROUP BY hour
         """
 
-        conn = self._ctx.get_conn()
-        raw_rows = conn.execute(raw_sql, raw_params).fetchall()
-        hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
+        with self._ctx.read_snapshot() as conn:
+            raw_rows = conn.execute(raw_sql, raw_params).fetchall()
+            hourly_rows = conn.execute(hourly_sql, h_params).fetchall()
 
         # Merge by hour -- raw takes precedence for overlapping hours
         merged: dict[str, dict[str, Any]] = {}
@@ -749,7 +827,10 @@ class WiFiMetadataStore:
     # ------------------------------------------------------------------
 
     def get_wifi_stats(self) -> dict[str, Any]:
-        """Summary WiFi statistics (bounded to recent data).
+        """Summary WiFi statistics over the last 24 hours (raw + hourly).
+
+        See ``storage.base.recent_window`` for the window. The active node
+        IDs are those of the last hour.
 
         Returns
         -------
@@ -763,34 +844,67 @@ class WiFiMetadataStore:
 
         tf_clause, tf_params = self._ctx.tenant_filter()
         conn = self._ctx.get_conn()
-        # Bound all queries to recent data -- wifi_metadata grows ~200k rows/hour
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
-        ts_clause = "timestamp >= ?"
+        since, hour_since = recent_window(24)
+        raw = f"FROM wifi_metadata WHERE {tf_clause} AND timestamp >= ?"
+        hourly = f"FROM wifi_metadata_hourly WHERE {tf_clause} AND hour >= ?"
+        both = [*tf_params, since, *tf_params, hour_since]
+        # Distinct counts read both tables whole; the frame counts skip the
+        # raw rows of an hour whose total is stored. One statement each.
+        skip = WIFI_RAW_NOT_ROLLED_UP.format(r="wifi_metadata")
 
-        # Single combined query: networks, clients, busiest channel, band breakdown
         row = conn.execute(
-            f"SELECT COUNT(DISTINCT bssid) as net, "
-            f"COUNT(DISTINCT CASE WHEN client_mac != '' THEN client_mac END) as cli "
-            f"FROM wifi_metadata WHERE {tf_clause} AND bssid != '' AND {ts_clause}",
-            tf_params + [cutoff],
+            f"""
+            SELECT
+                (SELECT COUNT(DISTINCT bssid) FROM (
+                    SELECT bssid {raw} AND bssid != ''
+                    UNION ALL
+                    SELECT bssid {hourly} AND bssid != '')) AS net,
+                (SELECT COUNT(DISTINCT mac) FROM (
+                    SELECT client_mac AS mac {raw} AND client_mac != ''
+                    UNION ALL
+                    SELECT j.value
+                    FROM wifi_metadata_hourly AS h,
+                         json_each(CASE WHEN json_valid(h.client_macs_json)
+                                        THEN h.client_macs_json ELSE '[]' END) AS j
+                    WHERE {tf_clause} AND hour >= ? AND h.client_count > 0
+                      AND j.value != '')) AS cli
+            """,
+            both + both,
         ).fetchone()
         total_networks = row["net"] if row else 0
         total_clients = row["cli"] if row else 0
 
         # Busiest channel
         row = conn.execute(
-            f"SELECT channel, COUNT(*) as cnt FROM wifi_metadata "
-            f"WHERE {tf_clause} AND channel > 0 AND {ts_clause} "
-            f"GROUP BY channel ORDER BY cnt DESC LIMIT 1",
-            tf_params + [cutoff],
+            f"""
+            SELECT channel, SUM(frames) AS cnt FROM (
+                SELECT channel, COUNT(*) AS frames {raw} AND {skip}
+                GROUP BY channel
+                UNION ALL
+                SELECT channel, SUM(frame_count) {hourly} GROUP BY channel)
+            WHERE channel > 0
+            GROUP BY channel ORDER BY cnt DESC LIMIT 1
+            """,
+            both,
         ).fetchone()
         busiest_channel = row["channel"] if row else 0
 
         # Band breakdown
         band_rows = conn.execute(
-            f"SELECT band, COUNT(DISTINCT bssid) as network_count, COUNT(*) as frame_count "
-            f"FROM wifi_metadata WHERE {tf_clause} AND bssid != '' AND {ts_clause} GROUP BY band",
-            tf_params + [cutoff],
+            f"""
+            SELECT band, COUNT(DISTINCT bssid) AS network_count,
+                   SUM(frames) AS frame_count
+            FROM (
+                SELECT COALESCE(band, '2.4GHz') AS band, bssid, COUNT(*) AS frames
+                {raw} AND bssid != '' AND {skip}
+                GROUP BY 1, bssid
+                UNION ALL
+                SELECT band, bssid, SUM(frame_count)
+                {hourly} AND bssid != ''
+                GROUP BY band, bssid)
+            GROUP BY band
+            """,
+            both,
         ).fetchall()
         band_breakdown = {
             r["band"]: {
@@ -823,20 +937,29 @@ class WiFiMetadataStore:
     # Hourly aggregation
     # ------------------------------------------------------------------
 
-    def aggregate_wifi_hourly(self, cutoff_hours: int = 2) -> int:
+    def aggregate_wifi_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
         """Roll up raw wifi_metadata into hourly summaries.
 
         Aggregates wifi_metadata rows older than *cutoff_hours* into
         ``wifi_metadata_hourly``.  Uses INSERT OR REPLACE on the
         unique ``(hour, bssid, channel, band, node_id)`` index so
-        re-runs are idempotent.
+        re-runs are idempotent.  A stored row is never replaced by one
+        computed from fewer frames: part of that hour's raw rows are gone.
+        A missing channel or band counts as the column default (0,
+        2.4GHz), so that the guard finds the stored row, and the row keeps
+        the store's tenant.
 
         Parameters
         ----------
         cutoff_hours : int
             Only aggregate rows whose timestamp is older than this
-            many hours ago.  Default 2 provides a safety margin before
-            the 4-hour raw purge.
+            many hours ago.
+        before : str or None
+            Aggregate the rows below this timestamp instead.  The caller
+            that purges the raw rows next passes the same cut-off to both
+            (see ``storage.base.whole_hours_before``).
 
         Returns
         -------
@@ -844,22 +967,25 @@ class WiFiMetadataStore:
             Number of aggregate rows written.
         """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)).isoformat()
+        )
 
         sql = """
             INSERT OR REPLACE INTO wifi_metadata_hourly
                 (hour, bssid, ssid, channel, channel_width, band, security,
                  node_id, avg_signal_dbm, min_signal_dbm, max_signal_dbm,
                  avg_noise_dbm, frame_count, client_count,
-                 avg_data_rate_mbps, retry_count, client_macs_json, vendor)
+                 avg_data_rate_mbps, retry_count, client_macs_json, vendor,
+                 tenant_id)
+            SELECT * FROM (
             SELECT
                 strftime('%Y-%m-%dT%H:00:00', timestamp) as hour,
                 bssid,
                 MAX(ssid) as ssid,
-                channel,
+                COALESCE(channel, 0) as channel,
                 MAX(channel_width) as channel_width,
-                band,
+                COALESCE(band, '2.4GHz') as band,
                 MAX(security) as security,
                 node_id,
                 AVG(signal_dbm) as avg_signal_dbm,
@@ -874,10 +1000,22 @@ class WiFiMetadataStore:
                     GROUP_CONCAT(DISTINCT CASE WHEN client_mac != '' THEN '"' || client_mac || '"' END),
                     ''
                 ) || ']' as client_macs_json,
-                MAX(vendor) as vendor
+                MAX(vendor) as vendor,
+                tenant_id
             FROM wifi_metadata
             WHERE timestamp < ? AND tenant_id = ?
-            GROUP BY hour, bssid, channel, band, node_id
+            GROUP BY hour, bssid, COALESCE(channel, 0), COALESCE(band, '2.4GHz'),
+                     node_id
+            ) AS fresh
+            WHERE NOT EXISTS (
+                SELECT 1 FROM wifi_metadata_hourly AS stored
+                WHERE stored.hour = fresh.hour
+                  AND stored.bssid = fresh.bssid
+                  AND stored.channel = fresh.channel
+                  AND stored.band = fresh.band
+                  AND stored.node_id = fresh.node_id
+                  AND stored.frame_count > fresh.frame_count
+            )
         """
 
         with self._ctx.write_transaction() as conn:
@@ -892,7 +1030,9 @@ class WiFiMetadataStore:
     # Cleanup
     # ------------------------------------------------------------------
 
-    def cleanup_wifi_metadata(self, max_age_hours: int = 24) -> int:
+    def cleanup_wifi_metadata(
+        self, max_age_hours: int = 24, *, before: str | None = None
+    ) -> int:
         """Delete WiFi metadata rows older than *max_age_hours*.
 
         wifi_metadata grows rapidly (~400k rows/hour from edge scans).
@@ -903,6 +1043,8 @@ class WiFiMetadataStore:
         ----------
         max_age_hours : int
             Maximum age in hours for WiFi metadata rows.
+        before : str or None
+            Delete the rows below this timestamp instead.
 
         Returns
         -------
@@ -910,8 +1052,9 @@ class WiFiMetadataStore:
             Number of rows deleted.
         """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
+        )
 
         tf_clause, tf_params = self._ctx.tenant_filter()
         total_deleted = 0
@@ -933,9 +1076,9 @@ class WiFiMetadataStore:
         if total_deleted > 0:
             self._ctx.cache.invalidate()
             logger.info(
-                "Cleaned up %d wifi metadata rows older than %d hours",
+                "Cleaned up %d wifi metadata rows older than %s",
                 total_deleted,
-                max_age_hours,
+                cutoff,
             )
         return total_deleted
 

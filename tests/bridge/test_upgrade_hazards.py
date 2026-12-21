@@ -322,6 +322,8 @@ def test_derived_tables_have_no_direct_writer(rb):
 
 
 def test_the_bridges_own_rollup_and_cleanup_jobs_leave_compare_nothing_new(rb):
+    from sigrift.bridge.storage.iq_metadata import IQMetadataStore
+
     rb.take()
     store = rb.live_store()
     try:
@@ -330,9 +332,37 @@ def test_the_bridges_own_rollup_and_cleanup_jobs_leave_compare_nothing_new(rb):
         store.aggregate_bt_hourly()
         store.aggregate_zigbee_hourly()
         store._detection_summaries.rollup_from_raw()
+        store._fhss.dedup_to_summaries()
+        IQMetadataStore(store._ctx).rollup_to_sessions()
+        store._device_lifecycle.run_daily_rollup()
         store.cleanup()
         store.cleanup_wifi_metadata()
         store.cleanup_spectrum_snapshots()
+    finally:
+        store.close()
+    r = rb.compare()
+    assert r["checkable"] is True and r["nothing_new"] is True, (r["discards"], r["carries"])
+
+
+def test_updating_the_shipped_threat_signatures_leaves_compare_nothing_new(rb):
+    """The first start of a release with new seed definitions rewrites every
+    unedited shipped signature. That is the bridge's own write, derived from
+    the release, so a failed upgrade must still roll back by itself."""
+    from sigrift.bridge.storage.signature_library import SignatureLibraryStore
+
+    from .test_threat_seed_reconcile import R1, _write_r1
+
+    store = rb.live_store()
+    try:
+        _write_r1(SignatureLibraryStore(store._ctx))
+    finally:
+        store.close()
+    rb.take()
+    store = rb.live_store()
+    try:
+        library = SignatureLibraryStore(store._ctx)
+        assert library.seed_threat_signatures() == 0
+        assert library.reconcile_seed_signatures()["updated"] == len(R1)
     finally:
         store.close()
     r = rb.compare()
@@ -841,6 +871,8 @@ OWN_UPDATES = {
     "crypto_keys": "in the security projection (revoked_at)",
     "tenant_settings": "has updated_at",
     "audit_anchor": "the audit chain anchor moves with the head, which is compared",
+    "iq_capture_sessions": "the session roll-up completes a session from its iq_metadata "
+                           "rows, which are counted; the rowid stays",
 }
 
 

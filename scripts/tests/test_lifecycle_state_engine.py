@@ -1340,3 +1340,92 @@ def test_import_compare_matches_rows_against_the_staged_copy_and_dates_unrecorde
     # The live projection names the creation times it found.
     st = seeded.ok("state")["security"]["created"]
     assert st["registry"] == {"101": "2026-11-01T00:00:00Z", "102": "2026-11-01T00:00:00Z"}
+
+
+def test_sizes_keep_the_partial_flag_of_a_copy_past_the_walk_cap(v, monkeypatch):
+    """A replaced or staging copy whose size walk reached ST_WALK_LIMIT is
+    sized as at least what was counted ("partial"); st_sizes (the space
+    plan's input) keeps that flag instead of passing the size off as exact."""
+    monkeypatch.setitem(v.ns, "ST_WALK_LIMIT", 5)
+    P = v.data / ".sigrift-replaced-20261201T000000Z"
+    S = v.data / ".sigrift-restore-20261201T000001Z"
+    for d in (P, S):
+        d.mkdir()
+        for i in range(20):
+            (d / ("f%d" % i)).write_bytes(b"x" * 10)
+    (P / ".sigrift-phase").write_text(json.dumps({"format": 1, "phase": "done"}))
+    sizes = v.ns["st_sizes"](str(v.data), str(v.secrets), [])["bridge_data"]
+    [rep] = sizes["replaced"]
+    assert rep["partial"] is True and 0 < rep["bytes"] < 200, rep
+    [stg] = sizes["staging"]
+    assert stg["partial"] is True and stg["bytes"] == 0, stg
+    monkeypatch.setitem(v.ns, "ST_WALK_LIMIT", 1000)
+    sizes = v.ns["st_sizes"](str(v.data), str(v.secrets), [])["bridge_data"]
+    assert "partial" not in sizes["replaced"][0] and sizes["replaced"][0]["bytes"] >= 200
+
+
+def test_an_edge_snapshot_skips_fifos_and_trees_too_deep_to_copy(v, tmp_path, monkeypatch):
+    """edge_data is the RF scanner's data directory, written by another
+    container: a FIFO, a device or a socket there is left out of the
+    restore point, as is a tree deeper than 32 levels or with a relative
+    path over 512 bytes (recorded once at its top). Each failed the
+    snapshot (and with it every source restore point and the guarded
+    upgrade). What is copied stages and verifies; bridge_data stays strict
+    (a FIFO there is still refused)."""
+    edge = tmp_path / "edge"
+    edge.mkdir()
+    (edge / "journal.db").write_bytes(b"journal")
+    os.mkfifo(edge / "fifo")
+    d = edge / "chain"
+    for _ in range(40):
+        d = d / "d"
+    d.mkdir(parents=True)
+    (d / "x").write_text("deep")
+    long_ = edge / ("n" * 250) / ("o" * 250) / ("p" * 250)
+    long_.mkdir(parents=True)
+    (long_ / "x").write_text("long")
+    monkeypatch.chdir(edge)
+    sock = socket.socket(socket.AF_UNIX)
+    sock.bind("s.sock")
+    try:
+        rc, r, frames = v.call("snapshot-volume", volume="edge_data", edge_dir=str(edge),
+                               excludes=[])
+    finally:
+        sock.close()
+    assert rc == 0, r
+    deep_top = "chain/" + "/".join(["d"] * 32)
+    assert r["skipped"] == [deep_top, "fifo", "n" * 250 + "/" + "o" * 250 + "/" + "p" * 250,
+                            "s.sock"], r["skipped"]
+    assert r["skipped_count"] == 4
+    arch = b"".join(p for k, p in frames if k == b"D")
+    mem = b"".join(p for k, p in frames if k == b"M")
+    with tarfile.open(fileobj=io.BytesIO(gzip.decompress(arch)), mode="r:") as tar:
+        names_ = [m.name for m in tar.getmembers()]
+    assert "journal.db" in names_ and "chain/" + "/".join(["d"] * 31) in names_
+    assert not [n for n in names_ if n.startswith(deep_top) or n.count("/") >= 32]
+    assert "n" * 250 + "/" + "o" * 250 in names_
+    rc, staged, _ = v.stage("edge_data", arch, mem, r, edge_dir=str(edge))
+    assert rc == 0, staged
+    req = dict(volume="edge_data", rb_id=RB, members_file_sha256=r["members_sha256"],
+               edge_dir=str(edge))
+    assert v.ok("verify-staged", section(mem), **req)["ok_staged"] is True
+    assert (edge / (".sigrift-restore-" + RB) / "journal.db").read_bytes() == b"journal"
+    os.mkfifo(v.data / "f")
+    v.err("snapshot-volume", "unsafe", volume="bridge_data", excludes=[])
+
+
+def test_the_snapshot_names_at_most_100_skipped_entries_and_counts_them_all(v, monkeypatch):
+    """The skipped list rides in one reply frame and lands in the manifest:
+    at most 100 names, and skipped_count counts them all."""
+    monkeypatch.chdir(v.data)
+    socks = []
+    try:
+        for i in range(150):
+            s = socket.socket(socket.AF_UNIX)
+            s.bind("s%03d" % i)
+            socks.append(s)
+        arch, mem, r = v.snapshot("bridge_data", excludes=[])
+    finally:
+        for s in socks:
+            s.close()
+    assert r["skipped"] == ["s%03d" % i for i in range(100)] and r["skipped_count"] == 150

@@ -166,20 +166,14 @@
                 el = document.getElementById('inc-stat-investigating');
                 if (el) el.textContent = data.investigating != null ? data.investigating : '--';
                 el = document.getElementById('inc-stat-escalated');
-                if (el) {
-                    var escCount = 0;
-                    if (data.by_status && data.by_status.escalated != null) {
-                        escCount = data.by_status.escalated;
-                    }
-                    el.textContent = escCount;
-                }
+                if (el) el.textContent = data.escalated != null ? data.escalated : '--';
                 el = document.getElementById('inc-stat-mtta');
                 if (el) el.textContent = data.mtta_hours != null ? fmtDuration(data.mtta_hours) : '--';
                 el = document.getElementById('inc-stat-mttr');
                 if (el) el.textContent = data.mttr_hours != null ? fmtDuration(data.mttr_hours) : '--';
 
-                // Update tab badge with open count
-                var openCount = (data.open || 0) + (data.investigating || 0);
+                // Update tab badge with the unresolved count
+                var openCount = (data.open || 0) + (data.investigating || 0) + (data.escalated || 0);
                 updateTabBadge(openCount);
             })
             .catch(function (e) { console.error('Incident metrics error:', e); });

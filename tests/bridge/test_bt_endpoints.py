@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -439,6 +440,86 @@ class TestBtDevices:
         assert data["count"] >= 2
         assert isinstance(data["devices"], list)
 
+    def test_devices_window_type_filter_and_services(
+        self, client: TestClient, detection_store
+    ):
+        """One row per device heard in the window, newest first, with services."""
+        now = datetime.now(timezone.utc)
+        detection_store.insert_bt_devices(
+            [
+                {
+                    "device_addr": addr,
+                    "device_type": kind,
+                    "rssi_dbm": -50.0 - i,
+                    "service_uuids": services,
+                    "timestamp": (now - timedelta(minutes=minutes + i)).isoformat(),
+                    "node_id": "n1",
+                }
+                for addr, kind, services, minutes in (
+                    ("aa:bb:cc:00:00:01", "ble", ["180d"], 5),
+                    ("aa:bb:cc:00:00:02", "classic", ["110b", "110e"], 1),
+                )
+                for i in range(3)
+            ]
+            + [
+                {
+                    "device_addr": "aa:bb:cc:00:00:03",
+                    "device_type": "ble",
+                    "timestamp": (now - timedelta(hours=30)).isoformat(),
+                    "node_id": "n1",
+                }
+            ]
+        )
+        resp = client.get("/api/bluetooth/devices?limit=200&hours=24")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["count"] == 2
+        assert [d["device_addr"] for d in data["devices"]] == [
+            "aa:bb:cc:00:00:02",
+            "aa:bb:cc:00:00:01",
+        ]
+        first = data["devices"][0]
+        assert first["observation_count"] == 3
+        assert first["avg_rssi_dbm"] == -51.0
+        assert first["node_ids"] == ["n1"]
+        assert first["service_uuids"] == ["110b", "110e"]
+        assert first["last_seen"].endswith("+00:00")
+        # Without hours the route still lists the last 24 hours.
+        assert client.get("/api/bluetooth/devices").json() == data
+
+        ble = client.get("/api/bluetooth/devices?limit=200&hours=24&device_type=ble")
+        assert [d["device_addr"] for d in ble.json()["devices"]] == [
+            "aa:bb:cc:00:00:01"
+        ]
+        week = client.get("/api/bluetooth/devices?hours=168&device_type=ble").json()
+        assert [d["device_addr"] for d in week["devices"]] == [
+            "aa:bb:cc:00:00:01",
+            "aa:bb:cc:00:00:03",
+        ]
+        for query in ("hours=0", "hours=2161", "limit=501"):
+            assert client.get(f"/api/bluetooth/devices?{query}").status_code == 422
+
+    def test_the_vulnerability_report_reads_every_stored_device(
+        self, client: TestClient, detection_store, monkeypatch
+    ):
+        """/vulnerabilities keeps the unwindowed list, without services."""
+        calls = []
+        real = detection_store.get_bt_devices
+
+        def spy(*args, **kwargs):
+            calls.append(kwargs)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(detection_store, "get_bt_devices", spy)
+        assert client.get("/api/bluetooth/vulnerabilities").status_code == 200
+        assert client.get("/api/bluetooth/vulnerabilities/summary").status_code == 200
+        assert client.get("/api/bluetooth/devices").status_code == 200
+        assert [(c.get("hours"), c.get("with_services", False)) for c in calls] == [
+            (None, False),
+            (None, False),
+            (24, True),
+        ]
+
     def test_get_devices_filter_type(self, client: TestClient, bt_node: str):
         """Filtering by device_type=ble returns only BLE devices."""
         client.post(
@@ -487,6 +568,32 @@ class TestBtDevices:
 # ---------------------------------------------------------------------------
 
 
+class TestBtVulnerabilities:
+    """GET /api/bluetooth/vulnerabilities and /vulnerabilities/summary."""
+
+    def test_stored_devices_get_no_cve_without_a_reported_version(
+        self, client: TestClient, bt_node: str
+    ):
+        resp = client.post("/api/bluetooth/ingest", json={
+            "node_id": bt_node,
+            "records": [
+                _make_bt_record(device_addr="aa:bb:cc:00:00:01", device_type="classic"),
+                _make_bt_record(device_addr="aa:bb:cc:00:00:02", device_type="dual"),
+                _make_bt_record(device_addr="aa:bb:cc:00:00:03", device_type="ble"),
+            ],
+        })
+        assert resp.status_code == 201, resp.text
+
+        data = client.get("/api/bluetooth/vulnerabilities").json()
+        assert data["count"] == 3
+        for assessment in data["assessments"]:
+            assert assessment["bt_version"] == ""
+            assert assessment["matched_cves"] == []
+
+        summary = client.get("/api/bluetooth/vulnerabilities/summary").json()
+        assert summary["cve_frequency"] == {}
+
+
 class TestBtStats:
     """Tests for GET /api/bluetooth/stats."""
 
@@ -511,6 +618,43 @@ class TestBtStats:
         assert isinstance(data["type_breakdown"], dict)
         assert isinstance(data["top_manufacturers"], list)
         assert isinstance(data["active_bt_nodes"], list)
+
+    def test_stats_count_ble_classic_and_the_active_anomaly_queue(
+        self, client: TestClient, detection_store
+    ):
+        """The Bluetooth cards read ble_count, classic_count and anomaly_count."""
+        detection_store.insert_bt_devices(
+            [
+                {"device_addr": f"aa:bb:cc:00:00:0{i}", "device_type": kind}
+                for i, kind in enumerate(("ble", "ble", "classic", "dual"))
+            ]
+        )
+        # One anomaly per device: the store keeps one row per address.
+        ids = detection_store.insert_bt_anomalies_batch(
+            [
+                {
+                    "device_addr": f"aa:bb:cc:00:01:0{i}",
+                    "anomaly_score": score,
+                    "node_id": "n1",
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                }
+                for i, score in enumerate((0.9, 0.5, 0.2, 0.8))
+            ]
+        )
+        assert (
+            client.put(f"/api/bluetooth/anomalies/{ids[3]}/dismiss").status_code == 200
+        )
+        stats = client.get("/api/bluetooth/stats").json()
+        assert stats["total_devices"] == 4
+        assert (stats["ble_count"], stats["classic_count"]) == (2, 1)
+        assert stats["anomaly_count"] == 2
+        queue = client.get("/api/bluetooth/anomalies?min_score=0.3").json()
+        assert stats["anomaly_count"] == queue["total"]
+        # A dismissal shows on the next request, with no wait.
+        assert (
+            client.put(f"/api/bluetooth/anomalies/{ids[1]}/dismiss").status_code == 200
+        )
+        assert client.get("/api/bluetooth/stats").json()["anomaly_count"] == 1
 
     def test_get_stats_empty(self, client: TestClient):
         """Stats returns zeros when no data has been ingested."""
@@ -675,6 +819,86 @@ class TestBtAnomalies:
 
 class TestBtScorer:
     """Unit tests for BtAnomalyScorer and BtBaselineManager."""
+
+    LAMP = "02:00:5e:00:00:01"  # synthetic, locally administered
+
+    @classmethod
+    def _spoof_after(cls, learned: str, then: str, extra: list | None = None):
+        """spoofed_identity for *then* after 40 sightings named *learned*."""
+        mgr = BtBaselineManager()
+        scorer = BtAnomalyScorer(mgr)
+
+        def rec(name):
+            return {"device_addr": cls.LAMP, "device_name": name,
+                    "device_type": "ble", "rssi_dbm": -60.0}
+
+        for _ in range(40):
+            scorer.score_batch([rec(learned)], "node-01")
+        results = scorer.score_batch([rec(then)] + [rec(n) for n in extra or []],
+                                     "node-01")
+        spoof = results[0].dimensions["spoofed_identity"] if results else 0.0
+        return spoof, mgr.get(cls.LAMP)
+
+    def test_bluez_address_alias_then_real_name_is_not_a_spoof(self):
+        spoof, baseline = self._spoof_after("02-00-5E-00-00-01", "Synthetic_Lamp")
+        assert spoof == 0.0
+        assert baseline.expected_name == "Synthetic_Lamp"
+
+    def test_real_name_then_bluez_alias_is_not_a_spoof(self):
+        spoof, baseline = self._spoof_after("Synthetic_Lamp", "02-00-5E-00-00-01")
+        assert spoof == 0.0
+        assert baseline.expected_name == "Synthetic_Lamp"
+
+    def test_unknown_placeholder_is_no_name(self):
+        spoof, baseline = self._spoof_after("<unknown>", "Synthetic_Lamp")
+        assert spoof == 0.0
+        assert baseline.expected_name == "Synthetic_Lamp"
+
+    def test_alias_then_real_name_in_one_batch_takes_the_real_name(self):
+        spoof, baseline = self._spoof_after(
+            "Synthetic_Lamp", "02-00-5E-00-00-01", extra=["Synthetic_Lamp"]
+        )
+        assert spoof == 0.0
+
+    def test_a_real_name_change_still_scores(self):
+        spoof, baseline = self._spoof_after("Lamp_A", "Lamp_B")
+        assert spoof == 0.7
+        assert baseline.expected_name == "Lamp_A"
+
+    def test_baseline_pinned_to_the_alias_heals(self):
+        """A baseline saved with the alias as its name (an older release)."""
+        mgr = BtBaselineManager()
+        scorer = BtAnomalyScorer(mgr)
+        rec = {"device_addr": self.LAMP, "device_name": "", "device_type": "ble",
+               "rssi_dbm": -60.0}
+        for _ in range(40):
+            scorer.score_batch([rec], "node-01")
+        mgr.get(self.LAMP).expected_name = "02-00-5E-00-00-01"
+        results = scorer.score_batch([dict(rec, device_name="Synthetic_Lamp")],
+                                     "node-01")
+        assert all(r.dimensions["spoofed_identity"] == 0.0 for r in results)
+        assert mgr.get(self.LAMP).expected_name == "Synthetic_Lamp"
+
+    def test_reevaluate_with_the_bluez_alias_is_not_a_spoof(self):
+        """A stored row whose name is the address alias has no name."""
+        _, baseline = self._spoof_after("Synthetic_Lamp", "Synthetic_Lamp")
+        mgr = BtBaselineManager()
+        mgr.baselines[self.LAMP] = baseline
+        result = BtAnomalyScorer(mgr).reevaluate(
+            {"device_addr": self.LAMP, "device_name": "02-00-5E-00-00-01",
+             "device_type": "ble", "rssi_dbm": -60.0, "node_id": "node-01"}
+        )
+        assert result.dimensions["spoofed_identity"] == 0.0
+
+    def test_baseline_update_does_not_learn_the_bluez_alias(self):
+        """BtBaselineManager.update cleans the name itself, not only callers."""
+        mgr = BtBaselineManager()
+        mgr.update(self.LAMP, {"device_name": "02-00-5E-00-00-01",
+                               "rssi_dbm": -60.0})
+        mgr.update(self.LAMP, {"device_name": "(unknown)", "rssi_dbm": -60.0})
+        assert mgr.get(self.LAMP).expected_name == ""
+        mgr.update(self.LAMP, {"device_name": "Synthetic_Lamp", "rssi_dbm": -60.0})
+        assert mgr.get(self.LAMP).expected_name == "Synthetic_Lamp"
 
     def test_new_device_detection(self):
         """A brand-new device gets a rogue_device dimension score of 1.0."""

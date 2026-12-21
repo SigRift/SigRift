@@ -104,13 +104,58 @@ def _find_signature_library(repo: Path) -> Path | None:
     return sized[0][1]
 
 
-def count_tscm_threat_signatures(repo: Path) -> int:
+def _threat_seed_entries(repo: Path) -> list[ast.expr] | None:
+    """Return the entries of the ``_THREAT_SEED_DATA`` list literal.
+
+    None when the module or the assignment cannot be found or parsed.
+    """
     path = _find_signature_library(repo)
     if path is None:
         log.warning("signature_library.py not found")
+        return None
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, OSError) as exc:
+        log.warning("signature_library.py parse failed: %s", exc)
+        return None
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            named = any(
+                isinstance(t, ast.Name) and t.id == "_THREAT_SEED_DATA" for t in targets
+            )
+            if named and isinstance(node.value, ast.List):
+                return list(node.value.elts)
+    log.warning("_THREAT_SEED_DATA list literal not found in %s", path)
+    return None
+
+
+def _seed_is_inactive(entry: ast.expr) -> bool:
+    """Whether a seed entry ships inactive, as the seeder stores it.
+
+    The seeder stores ``active`` as 0 for any false value, so a literal
+    False, 0, None or "" is inactive. A value that is not a literal cannot
+    be read here and counts as active.
+    """
+    if not isinstance(entry, ast.Dict):
+        return False
+    for key, value in zip(entry.keys, entry.values):
+        if isinstance(key, ast.Constant) and key.value == "active":
+            return isinstance(value, ast.Constant) and not value.value
+    return False
+
+
+def count_tscm_threat_signatures(repo: Path) -> int:
+    entries = _threat_seed_entries(repo)
+    return len(entries) if entries is not None else 0
+
+
+def count_tscm_threat_signatures_active(repo: Path) -> int:
+    """Seed entries that ship active (no false ``"active"`` value)."""
+    entries = _threat_seed_entries(repo)
+    if entries is None:
         return 0
-    pattern = re.compile(r'"name"\s*:')
-    return _count_lines_matching(path, pattern)
+    return sum(1 for entry in entries if not _seed_is_inactive(entry))
 
 
 def _scorer_weight_split(repo: Path) -> tuple[int | None, int | None]:
@@ -201,6 +246,7 @@ def collect(repo: Path, commit: str | None) -> dict:
         },
         "signatures": {
             "tscm_threat_signatures": count_tscm_threat_signatures(repo),
+            "tscm_threat_signatures_active": count_tscm_threat_signatures_active(repo),
         },
         "scoring": {
             "python_anomaly_dimensions": active,

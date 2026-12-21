@@ -15,8 +15,9 @@ helpers of ``test_lifespan``).  Covers what ``test_lifespan``,
 * shutdown with ``BRIDGE_BACKGROUND_TASKS`` disabled: it runs to its end
   (the final save); enabled: every periodic task is stopped before it;
 * the generated admin password file: owner-only, removed on shutdown, a
-  write failure still leaves a must-change admin and no partial file, a
-  planted symlink or file at its name is replaced, never written through.
+  write failure refuses start-up, creates no admin and leaves no partial
+  file, a removal that fails is logged, a planted symlink or file at its
+  name is replaced, never written through.
 """
 
 from __future__ import annotations
@@ -541,6 +542,37 @@ def permissive_umask() -> Iterator[None]:
         os.umask(previous)
 
 
+def _unlink_refused_for(target: Path):
+    """A ``Path.unlink`` that cannot remove *target* (as for another user's
+    file in a sticky ``/tmp``) and removes everything else.
+
+    Patched in rather than made with permissions, so it binds as root too.
+    """
+    real_unlink = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == target:
+            raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    return unlink
+
+
+def _assert_no_admin_was_created(data: Path) -> None:
+    """The refused start left no user behind.
+
+    The bridge seeds an admin only while no user exists: the next start,
+    with BRIDGE_ADMIN_PASSWORD set, creates it from that password.
+    """
+    with _booted(data) as client:
+        users = client.app.state.detection_store.users
+        assert users.user_count() == 1
+        assert client.app.state.detection_store.verify_password(
+            "admin", _ADMIN_PASSWORD
+        )
+        assert users.get_user("admin")["must_change_password"] is False
+
+
 class TestAdminPasswordFile:
     def test_it_is_owner_only_and_removed_on_shutdown(
         self, data, temp_dir, permissive_umask
@@ -557,17 +589,23 @@ class TestAdminPasswordFile:
             assert store.users.get_user("admin")["must_change_password"] is True
         assert not pw_file.exists()
 
-    def test_a_write_failure_still_leaves_a_must_change_admin(
+    def test_a_write_failure_refuses_to_start_and_creates_no_admin(
         self, data, tmp_path, monkeypatch, caplog
     ):
+        # Nobody would ever see the generated password: an admin made with
+        # it (and a forced change at first login) could never sign in, and
+        # no later start would seed another.
         missing = tmp_path / "no-such-dir"
         monkeypatch.setattr(tempfile, "tempdir", str(missing))
-        with _booted(data, BRIDGE_ADMIN_PASSWORD="") as client:
-            user = client.app.state.detection_store.users.get_user("admin")
-            assert user is not None
-            assert user["must_change_password"] is True
-        assert "Could not write admin password file" in caplog.text
+        with pytest.raises(RuntimeError, match="no admin account was created") as info:
+            _start(data, BRIDGE_ADMIN_PASSWORD="")
+        message = str(info.value)
+        assert str(missing / _PW_FILE_NAME) in message
+        assert "Set BRIDGE_ADMIN_PASSWORD" in message
+        assert "Password written to None" not in caplog.text
+        assert "Created default admin user" not in caplog.text
         assert not missing.exists()
+        _assert_no_admin_was_created(data)
 
     @pytest.mark.parametrize("step", ["fchmod", "write"])
     def test_a_failed_write_leaves_no_partial_file(self, tmp_path, monkeypatch, step):
@@ -617,6 +655,64 @@ class TestAdminPasswordFile:
         with pytest.raises(OSError) as closed:
             os.fstat(fd)
         assert closed.value.errno == errno.EBADF
+
+    def test_a_cleanup_that_cannot_remove_the_file_says_so(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        # The write failed and so did removing the half-made file: say so,
+        # since it may hold part of a password, and raise the write's error,
+        # not the cleanup's.
+        path = tmp_path / _PW_FILE_NAME
+
+        def failing_fchmod(fd: int, mode: int) -> None:
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "fchmod", failing_fchmod)
+            mp.setattr(Path, "unlink", _unlink_refused_for(path))
+            with pytest.raises(OSError) as raised:
+                app_module._write_owner_only_file(path, "username: admin\n")
+        assert raised.value.errno == errno.EPERM
+        assert "Could not remove" in caplog.text
+        assert str(path) in caplog.text
+        assert os.path.lexists(path)
+
+    def test_a_cleanup_of_a_file_already_gone_is_quiet(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        path = tmp_path / _PW_FILE_NAME
+
+        def fchmod_after_a_removal(fd: int, mode: int) -> None:
+            os.remove(path)  # removed by someone else in the meantime
+            raise OSError(errno.EPERM, "Operation not permitted")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "fchmod", fchmod_after_a_removal)
+            with pytest.raises(OSError) as raised:
+                app_module._write_owner_only_file(path, "username: admin\n")
+        assert raised.value.errno == errno.EPERM
+        assert "Could not remove" not in caplog.text
+        assert not os.path.lexists(path)
+
+    def test_a_file_that_cannot_be_removed_at_shutdown_is_reported(
+        self, data, temp_dir, monkeypatch, caplog
+    ):
+        pw_file = temp_dir / _PW_FILE_NAME
+        with monkeypatch.context() as mp:
+            with _booted(data, BRIDGE_ADMIN_PASSWORD=""):
+                assert pw_file.exists()
+                mp.setattr(Path, "unlink", _unlink_refused_for(pw_file))
+        assert "Failed to remove admin password file on shutdown" in caplog.text
+        assert pw_file.exists()
+
+    def test_a_file_removed_before_shutdown_is_not_reported(
+        self, data, temp_dir, caplog
+    ):
+        pw_file = temp_dir / _PW_FILE_NAME
+        with _booted(data, BRIDGE_ADMIN_PASSWORD=""):
+            os.remove(pw_file)  # read and removed by hand
+        assert "Failed to remove" not in caplog.text
+        assert not pw_file.exists()
 
     def test_a_supplied_password_writes_no_file(self, data, temp_dir):
         with _booted(data) as client:
@@ -673,15 +769,56 @@ class TestAdminPasswordFile:
         assert handle.read_text() == "planted\n"
         assert not pw_file.exists()
 
-    def test_an_entry_that_cannot_be_replaced_gets_no_password(
-        self, data, temp_dir, caplog
-    ):
+    def test_an_entry_that_cannot_be_replaced_refuses_to_start(self, data, temp_dir):
         # A directory at the name (as for another user's file in a sticky
-        # /tmp, the bridge cannot remove it): nothing is written.
+        # /tmp, the bridge cannot remove it): nothing is written, and no
+        # admin is created with a password nobody can read.
         blocker = temp_dir / _PW_FILE_NAME
         blocker.mkdir()
-        with _booted(data, BRIDGE_ADMIN_PASSWORD="") as client:
-            user = client.app.state.detection_store.users.get_user("admin")
-            assert user["must_change_password"] is True
-        assert "Could not write admin password file" in caplog.text
+        with pytest.raises(RuntimeError, match="no admin account was created") as info:
+            _start(data, BRIDGE_ADMIN_PASSWORD="")
+        assert str(blocker) in str(info.value)
         assert blocker.is_dir() and list(blocker.iterdir()) == []
+        _assert_no_admin_was_created(data)
+
+    def test_another_users_file_at_the_name_refuses_to_start(
+        self, data, temp_dir, monkeypatch
+    ):
+        # Another user's file in a sticky /tmp: the bridge may not remove it
+        # (patched, so it binds as root too).  It is left alone.
+        planted = temp_dir / _PW_FILE_NAME
+        planted.write_text("planted\n")
+        with monkeypatch.context() as mp:
+            mp.setattr(Path, "unlink", _unlink_refused_for(planted))
+            with pytest.raises(
+                RuntimeError, match="no admin account was created"
+            ) as info:
+                _start(data, BRIDGE_ADMIN_PASSWORD="")
+        assert str(planted) in str(info.value)
+        assert planted.read_text() == "planted\n"
+        _assert_no_admin_was_created(data)
+
+    def test_a_name_that_vanishes_before_its_removal_is_still_written(
+        self, data, temp_dir, monkeypatch
+    ):
+        # Another process removed the entry between the bridge finding it
+        # and removing it: the bridge creates the file as usual.
+        pw_file = temp_dir / _PW_FILE_NAME
+        pw_file.write_text("left by an earlier run\n")
+        real_unlink = Path.unlink
+        raced: list[Path] = []
+
+        def unlink_after_someone_else(self: Path, missing_ok: bool = False) -> None:
+            if self == pw_file and not raced:
+                raced.append(self)
+                real_unlink(self)  # the other process
+            real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink_after_someone_else)
+        with _booted(data, BRIDGE_ADMIN_PASSWORD="") as client:
+            lines = dict(
+                line.split(": ", 1) for line in pw_file.read_text().splitlines()
+            )
+            store = client.app.state.detection_store
+            assert store.verify_password("admin", lines["password"])
+        assert raced == [pw_file]

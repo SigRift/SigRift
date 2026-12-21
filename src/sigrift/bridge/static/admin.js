@@ -1088,13 +1088,17 @@ AdminPanel.prototype._showRawKeyReveal = function(opts) {
     var keyId = opts.keyId || "";
     var rawKey = opts.rawKey || "";
     var extraHtml = opts.extraHtml || "";
+    // What is revealed ("key" by default; a webhook's "signing secret") and
+    // the label of the identifier shown with it.
+    var noun = opts.noun || "key";
+    var idLabel = opts.idLabel || "Key ID";
 
     var body = document.createElement("div");
     body.innerHTML = ""
         + "<div style=\"margin-bottom:10px;\">"
-        + "  <strong>This key will not be shown again.</strong> Copy it now and store it somewhere safe."
+        + "  <strong>This " + esc(noun) + " will not be shown again.</strong> Copy it now and store it somewhere safe."
         + "</div>"
-        + "<div style=\"margin-bottom:8px;\"><strong>Key ID:</strong> <code>" + esc(keyId) + "</code></div>"
+        + "<div style=\"margin-bottom:8px;\"><strong>" + esc(idLabel) + ":</strong> <code>" + esc(keyId) + "</code></div>"
         + "<div style=\"display:flex;gap:8px;align-items:center;margin-bottom:10px;\">"
         + "  <code id=\"admin-rawkey-code\" style=\"flex:1;padding:8px;background:var(--bg-input,#0d1117);"
         + "border:1px solid var(--border,#444);border-radius:4px;word-break:break-all;font-family:monospace;\">"
@@ -1103,7 +1107,7 @@ AdminPanel.prototype._showRawKeyReveal = function(opts) {
         + "</div>"
         + "<label style=\"display:flex;gap:8px;align-items:flex-start;font-weight:normal;\">"
         + "  <input type=\"checkbox\" id=\"admin-rawkey-ack\" style=\"width:auto;margin-top:3px;\">"
-        + "  <span>I have stored this key securely &mdash; hide it now.</span>"
+        + "  <span>I have stored this " + esc(noun) + " securely &mdash; hide it now.</span>"
         + "</label>"
         + extraHtml;
 
@@ -2124,11 +2128,16 @@ AdminPanel.prototype._renderConditionRules = function(rules) {
                 + (Array.isArray(cv.value) ? cv.value.join(",") : String(cv.value));
         }
         var condStr = condText ? esc(condText) : "<em>no conditions</em>";
+        // A default rule says what it fires on, or which classes it needs.
+        var desc = typeof r.description === "string" ? r.description : "";
+        var descHtml = desc
+            ? "<div class=\"condition-rule-description\">" + esc(desc) + "</div>"
+            : "";
         // PR-14: dual-code severity via window.severityIcon() shape glyph.
         var sevIcon = (typeof window.severityIcon === "function") ? window.severityIcon(sv) : "";
         h += "<tr>"
             + "<td data-label=\"Rule ID\"><code>" + esc(r.rule_id) + "</code></td>"
-            + "<td data-label=\"Name\">" + esc(decodeHtmlEscapedText(r.name)) + "</td>"
+            + "<td data-label=\"Name\">" + esc(decodeHtmlEscapedText(r.name)) + descHtml + "</td>"
             + "<td data-label=\"Severity\"><span class=\"severity-badge " + sv + "\">" + sevIcon + sv + "</span></td>"
             + "<td data-label=\"Conditions\" style=\"max-width:250px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;\" title=\"" + esc(condText || "no conditions") + "\">" + condStr + "</td>"
             + "<td data-label=\"Enabled\">" + (r.enabled ? "Yes" : "No") + "</td>"
@@ -2808,16 +2817,62 @@ AdminPanel.prototype._saveWebhook = function() {
     } else {
         s.apiFetch("/api/admin/webhooks", {
             method: "POST", body: body
-        }).then(function() {
+        }).then(function(d) {
             var form = document.getElementById("admin-webhook-form");
             if (form) form.style.display = "none";
             s._loadNotifications();
             notify("Webhook created", "success");
+            // Of the webhook routes only create and rotate-secret return the
+            // signing secret: the list and updates leave it out.
+            if (d && d.signing_secret) {
+                var wh = d.webhook || {};
+                s._showRawKeyReveal({
+                    title: "Webhook created — save its signing secret now",
+                    noun: "signing secret",
+                    idLabel: "Webhook",
+                    // The name as typed (the server stores it HTML-escaped),
+                    // else the server's default: the masked URL.
+                    keyId: webhookDisplayName(name || wh.name || wh.id),
+                    rawKey: d.signing_secret,
+                    extraHtml: WEBHOOK_SIGNATURE_NOTE
+                });
+            }
         }).catch(function(e) {
             notify("Failed to create webhook: " + (e.detail || e.message || "Unknown error"), "error");
         });
     }
 };
+
+/* Shown with a webhook's signing secret, on creation and on rotation. */
+var WEBHOOK_SIGNATURE_NOTE = "<div style=\"margin-top:8px;color:var(--text-secondary);\">"
+    + "Each delivery carries <code>X-Bridge-Signature: sha256=&lt;hex&gt;</code>, the HMAC-SHA256 "
+    + "of the request body keyed with this secret. Give it to the receiver so it can check that "
+    + "deliveries come from this server.</div>";
+
+/* A webhook URL as the table shows it: scheme, host and port, with any path,
+   query or fragment replaced by "/***" and user information dropped, like
+   the server's redact_webhook_url in the audit log. Chat webhooks carry
+   their token in the path. Anything that is not an http(s) URL with a host
+   shows as "[redacted]". */
+function maskWebhookUrl(url) {
+    var u, text = String(url == null ? "" : url).trim();
+    // As for the server's urlsplit, only "scheme://" starts a host: the
+    // browser would read "https:tok3n" as host "tok3n".
+    if (!/^https?:\/\//i.test(text)) return "[redacted]";
+    try { u = new URL(text); } catch (_) { return "[redacted]"; }
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return "[redacted]";
+    var rest = (u.pathname && u.pathname !== "/") || u.search || u.hash;
+    return u.protocol + "//" + u.host + (rest ? "/***" : "");
+}
+
+/* A webhook's name as the console shows it. Before 0.2.0 a webhook created
+   without a name was named after its full URL, and such names are still
+   stored; a name that is an http(s) URL is masked like the URL itself, as
+   the server's webhook_log_name does in its logs. */
+function webhookDisplayName(name) {
+    var text = String(name == null ? "" : name);
+    return /^\s*https?:/i.test(text) ? maskWebhookUrl(text) : text;
+}
 
 AdminPanel.prototype._renderWebhooks = function(webhooks) {
     var tb = document.getElementById("admin-webhooks-tbody");
@@ -2849,8 +2904,8 @@ AdminPanel.prototype._renderWebhooks = function(webhooks) {
         var toggleLabel = w.enabled ? "Disable" : "Enable";
 
         h += "<tr>"
-            + "<td data-label=\"Name\">" + esc(w.name) + "</td>"
-            + "<td data-label=\"URL\"><code style=\"font-size:11px;\">" + esc(w.url) + "</code></td>"
+            + "<td data-label=\"Name\">" + esc(webhookDisplayName(w.name)) + "</td>"
+            + "<td data-label=\"URL\"><code style=\"font-size:11px;\">" + esc(maskWebhookUrl(w.url)) + "</code></td>"
             + "<td data-label=\"Severity\">" + sevBadges + "</td>"
             + "<td data-label=\"Enabled\">" + enabledLabel + "</td>"
             + "<td data-label=\"Sent\" style=\"text-align:right;\">" + fmtNum(w.delivery_count || 0) + "</td>"
@@ -2860,6 +2915,7 @@ AdminPanel.prototype._renderWebhooks = function(webhooks) {
             + "<button class=\"btn btn-sm\" data-wh-toggle=\"" + esc(w.id) + "\" data-wh-enabled=\"" + (w.enabled ? "1" : "0") + "\">" + esc(toggleLabel) + "</button> "
             + "<button class=\"btn btn-sm\" data-wh-test=\"" + esc(w.id) + "\">Test</button> "
             + "<button class=\"btn btn-sm\" data-wh-edit=\"" + esc(w.id) + "\">Edit</button> "
+            + "<button class=\"btn btn-sm\" data-wh-rotate=\"" + esc(w.id) + "\">Rotate secret</button> "
             + "<button class=\"btn btn-sm btn-danger\" data-wh-delete=\"" + esc(w.id) + "\">Delete</button>"
             + "</td></tr>";
     }
@@ -2927,6 +2983,46 @@ AdminPanel.prototype._renderWebhooks = function(webhooks) {
         });
     });
 
+    // Rotate a webhook's signing secret: the new one is shown once, in the
+    // dialog a new webhook's secret is shown in.
+    tb.querySelectorAll("[data-wh-rotate]").forEach(function(btn) {
+        btn.addEventListener("click", function() {
+            var wid = this.getAttribute("data-wh-rotate");
+            var label = wid;
+            for (var k = 0; k < webhooks.length; k++) {
+                if (webhooks[k].id === wid) { label = webhooks[k].name || wid; break; }
+            }
+            label = webhookDisplayName(label);
+            confirmModal({
+                title: "Rotate signing secret",
+                message: "Give \"" + label + "\" a new signing secret?\n\n"
+                    + "Deliveries are signed with the new secret at once and the current one stops working: "
+                    + "a receiver that checks X-Bridge-Signature needs the new one. "
+                    + "Failed deliveries waiting for a retry are dropped.",
+                confirmLabel: "Rotate",
+                destructive: true
+            }).then(function(ok) {
+                if (!ok) return;
+                s.apiFetch("/api/admin/webhooks/" + encodeURIComponent(wid) + "/rotate-secret", { method: "POST" })
+                    .then(function(d) {
+                        s._loadNotifications();
+                        notify("Signing secret rotated", "success");
+                        if (d && d.signing_secret) {
+                            s._showRawKeyReveal({
+                                title: "Signing secret rotated — save the new secret now",
+                                noun: "signing secret",
+                                idLabel: "Webhook",
+                                keyId: label,
+                                rawKey: d.signing_secret,
+                                extraHtml: WEBHOOK_SIGNATURE_NOTE
+                            });
+                        }
+                    })
+                    .catch(function(e) { notify("Failed to rotate the signing secret: " + (e.detail || e.message || "Unknown error"), "error"); });
+            });
+        });
+    });
+
     // Delete webhook
     tb.querySelectorAll("[data-wh-delete]").forEach(function(btn) {
         btn.addEventListener("click", function() {
@@ -2970,7 +3066,7 @@ AdminPanel.prototype._renderDeliveryLog = function(entries) {
         var sevIcon = (typeof window.severityIcon === "function") ? window.severityIcon(e.severity) : "";
         h += "<tr>"
             + "<td data-label=\"Time\">" + fmtTime(e.timestamp) + "</td>"
-            + "<td data-label=\"Webhook\">" + esc(e.webhook_name || e.webhook_id) + "</td>"
+            + "<td data-label=\"Webhook\">" + esc(webhookDisplayName(e.webhook_name || e.webhook_id)) + "</td>"
             + "<td data-label=\"Alert\"><code>" + esc(e.alert_id || "--") + "</code></td>"
             + "<td data-label=\"Severity\"><span class=\"severity-badge " + esc(e.severity || "") + "\">" + sevIcon + esc(e.severity || "--") + "</span></td>"
             + "<td data-label=\"Status\" style=\"" + statusCls + "\">" + esc(statusTxt) + "</td>"
@@ -3468,18 +3564,24 @@ AdminPanel.prototype._loadSystem = function() {
     s.apiFetch("/api/admin/sessions").then(function(d) {
         var el = document.getElementById("system-sessions");
         if (!el) return;
-        var sessions = d.sessions || [];
+        // The gateway answers with a bare array of sessions (username, role,
+        // created_at, expires_at, token_prefix); the bridge's own route,
+        // reached only without the gateway, wraps them in {sessions} with
+        // user_id, created and expires. Addresses and user agents are not
+        // shown.
+        var sessions = Array.isArray(d) ? d : ((d && d.sessions) || []);
         if (!sessions.length) {
             el.innerHTML = "<p class=\"empty-state\">No active sessions</p>";
             return;
         }
-        var h = "<table class=\"data-table admin-table\"><thead><tr><th>Token</th><th>Key ID</th><th>Created</th><th>Expires</th></tr></thead><tbody>";
+        var h = "<table class=\"data-table admin-table\"><thead><tr><th>User</th><th>Role</th><th>Token</th><th>Created</th><th>Expires</th></tr></thead><tbody>";
         for (var i = 0; i < sessions.length; i++) {
-            var ss = sessions[i];
-            h += "<tr><td data-label=\"Token\"><code>" + esc(ss.token_prefix) + "</code></td>"
-                + "<td data-label=\"Key ID\">" + esc(ss.key_id) + "</td>"
-                + "<td data-label=\"Created\">" + fmtTime(ss.created) + "</td>"
-                + "<td data-label=\"Expires\">" + fmtTime(ss.expires) + "</td></tr>";
+            var ss = sessions[i] || {};
+            h += "<tr><td data-label=\"User\">" + esc(ss.username || ss.user_id || "--") + "</td>"
+                + "<td data-label=\"Role\">" + esc(ss.role || "--") + "</td>"
+                + "<td data-label=\"Token\"><code>" + esc(ss.token_prefix) + "</code></td>"
+                + "<td data-label=\"Created\">" + fmtTime(ss.created_at || ss.created) + "</td>"
+                + "<td data-label=\"Expires\">" + fmtTime(ss.expires_at || ss.expires) + "</td></tr>";
         }
         h += "</tbody></table>";
         el.innerHTML = h;
@@ -4741,7 +4843,10 @@ AdminPanel.prototype._rescoreRfAnomalies = function() {
             .then(function(d) {
                 if (statusEl) {
                     statusEl.style.color = "var(--accent-green)";
-                    statusEl.textContent = d.updated + " updated, " + d.removed + " removed (of " + d.total + " total)";
+                    // Rows the gateway refreshed during the rescore are left as they were.
+                    statusEl.textContent = d.updated + " updated, " + d.removed + " removed" +
+                        (d.skipped ? ", " + d.skipped + " skipped (changed meanwhile)" : "") +
+                        " (of " + d.total + " total)";
                 }
                 // Hide simulation results after rescore
                 if (simPanel) simPanel.style.display = "none";
@@ -4836,6 +4941,25 @@ AdminPanel.prototype._loadMLAdvisor = function() {
     }
 };
 
+/* The ML Advisor's view of GET /api/detections/distribution: both servers
+ * send a list of {signal_class, family, count, avg_confidence}, one entry per
+ * class and family. Returns {classes: {class: detections}, total}. The map
+ * has no prototype, so a class named like an inherited property ("constructor")
+ * counts like any other; anything but a list (a failed fetch) counts nothing. */
+function mlDistribution(list) {
+    var classes = Object.create(null), total = 0;
+    if (Array.isArray(list)) {
+        for (var i = 0; i < list.length; i++) {
+            var entry = list[i];
+            if (!entry || !entry.signal_class) continue;
+            var count = Number(entry.count) || 0;
+            classes[entry.signal_class] = (classes[entry.signal_class] || 0) + count;
+            total += count;
+        }
+    }
+    return { classes: classes, total: total };
+}
+
 AdminPanel.prototype._runMLAnalysis = function() {
     var s = this;
     var btn = document.getElementById("ml-advisor-refresh");
@@ -4852,7 +4976,7 @@ AdminPanel.prototype._runMLAnalysis = function() {
         s.apiFetch("/api/detections/correlations/summary?hours=24").catch(function() { return {}; }),
         s.apiFetch("/api/bluetooth/stats").catch(function() { return {}; }),
     ]).then(function(results) {
-        var dist = results[0] || {};
+        var dist = mlDistribution(results[0]);
         var anomSummary = results[1] || {};
         var training = results[2] || {};
         var nodes = results[3] || [];
@@ -4881,7 +5005,7 @@ AdminPanel.prototype._renderMLMetrics = function(dist, anomSummary, training, no
 
     var classes = dist.classes ? Object.keys(dist.classes).length : 0;
     var totalDet = dist.total || 0;
-    var anomCount = anomSummary.total_rf || anomSummary.total || 0;
+    var anomCount = anomSummary.total || 0;
     var runs = training.runs ? training.runs.length : 0;
     var activeNodes = Array.isArray(nodes) ? nodes.filter(function(n) { return n && n.status === "active"; }).length : 0;
     var ingestRate = metrics.ingest ? (metrics.ingest.detections_per_second || 0).toFixed(1) + "/s" : "--";
@@ -4976,9 +5100,10 @@ AdminPanel.prototype._renderAnomalyAdvice = function(anomSummary, corr, nodes) {
     if (!body) return;
 
     var recs = [];
-    var totalRf = anomSummary.total_rf || 0;
-    var dismissed = anomSummary.dismissed_rf || 0;
-    var activeAnom = anomSummary.active_rf || totalRf - dismissed;
+    // Both servers' summaries count the active RF anomalies in `total`;
+    // neither counts the dismissed ones, so there is no dismissal rate to
+    // advise on.
+    var activeAnom = anomSummary.total || 0;
 
     // Check anomaly volume
     if (activeAnom > 500) {
@@ -4987,14 +5112,9 @@ AdminPanel.prototype._renderAnomalyAdvice = function(anomSummary, corr, nodes) {
             impact: "Operators will miss genuine threats in noise" });
     }
 
-    // Check dismiss ratio
-    if (totalRf > 100 && dismissed / totalRf > 0.8) {
-        recs.push({ priority: "medium", title: "80%+ anomalies dismissed — thresholds too sensitive",
-            desc: "Most anomalies are being dismissed as false positives. The anomaly scorer's baseline may need retraining, or dimension weights should be rebalanced. Consider raising the insert threshold by 0.1.",
-            impact: "Wasted analyst time reviewing false positives" });
-    } else if (totalRf > 0 && totalRf < 10) {
+    if (activeAnom > 0 && activeAnom < 10) {
         recs.push({ priority: "low", title: "Very few anomalies — thresholds may be too high",
-            desc: "Only " + totalRf + " RF anomalies detected. Verify anomaly scoring is enabled on all edge nodes (--anomaly-detection flag). Consider lowering the insert threshold.",
+            desc: "Only " + activeAnom + " active RF anomalies. Verify anomaly scoring is enabled on all edge nodes (--anomaly-detection flag). Consider lowering the insert threshold.",
             impact: "Real anomalies may go undetected" });
     }
 
@@ -5337,7 +5457,7 @@ AdminPanel.prototype._restoreSnapshot = function(id) {
     var s = this;
     confirmModal({
         title: "Restore config snapshot",
-        message: "Restore config from snapshot #" + id + "?\n\nThis will overwrite current config files. A pre-restore backup will be created automatically.",
+        message: "Restore config from snapshot #" + id + "?\n\nThis will overwrite current config files. A pre-restore backup will be created automatically.\n\nWebhook URLs and signing secrets go back to the snapshot's values, including any secret rotated since.",
         confirmLabel: "Restore",
         destructive: true
     }).then(function(ok) {
@@ -5513,9 +5633,11 @@ AdminPanel.prototype._compareVsCurrent = function() {
 AdminPanel.prototype._stripTimestamps = function(obj) {
     if (Array.isArray(obj)) return obj.map(this._stripTimestamps.bind(this));
     if (obj && typeof obj === "object") {
-        var out = {};
+        // Keyed by names from the configuration (nodes.json by node ID), with
+        // no prototype: a node may be named "hasOwnProperty" or "__proto__".
+        var out = Object.create(null);
         for (var k in obj) {
-            if (!obj.hasOwnProperty(k)) continue;
+            if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
             if (/^(saved_at|created_at|updated_at|modified_at|timestamp|last_updated|exported_at)$/i.test(k)) continue;
             out[k] = this._stripTimestamps(obj[k]);
         }
@@ -5527,9 +5649,9 @@ AdminPanel.prototype._stripTimestamps = function(obj) {
 AdminPanel.prototype._stripMetrics = function(obj) {
     if (Array.isArray(obj)) return obj.map(this._stripMetrics.bind(this));
     if (obj && typeof obj === "object") {
-        var out = {};
+        var out = Object.create(null);  // as in _stripTimestamps
         for (var k in obj) {
-            if (!obj.hasOwnProperty(k)) continue;
+            if (!Object.prototype.hasOwnProperty.call(obj, k)) continue;
             if (/^(load_1m|load_5m|load_15m|uptime_seconds|cpu_percent|memory_mb|disk_percent|last_seen)$/i.test(k)) continue;
             out[k] = this._stripMetrics(obj[k]);
         }

@@ -367,6 +367,28 @@ test('keyboard shortcuts: ? toggles the overlay, Escape or a background click cl
     assert.equal(visible(), false);
 });
 
+test('each number key opens the tab the shortcut overlay names for it, 9 included', async () => {
+    // The overlay's own list, e.g. "1 Summary, 2 SDR, ..., 0 Deployment".
+    const overlay = /<div class="shortcut-overlay" id="shortcut-overlay">([\s\S]*?)<div class="shortcut-close">/.exec(INDEX)[1];
+    const listed = /Switch tab: ([^<(]*)/.exec(overlay)[1].trim().split(/,\s*/).map(item => /^(\d) (.+)$/.exec(item).slice(1));
+    assert.deepEqual(listed.map(([digit]) => digit), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0']);
+    const f = bootDashboard({ ids: [...TAB_PANELS, 'shortcut-overlay', 'tab-wifi', 'tab-spectrum-analysis', 'tab-bluetooth',
+        'tab-zigbee', 'tab-incidents'],
+        routes: url => url.startsWith('/api/nodes/?') ? leases(['sdr', 'wifi', 'bluetooth', 'zigbee']) : undefined });
+    await settle();
+    tabBar(f);
+    await f.tick(10000);
+    const label = () => f.el('dashboard-tabs').querySelector('.tab-btn.active').childNodes[0].textContent.trim();
+    for (const [digit, name] of listed) {
+        key(f, '1');
+        key(f, digit);
+        assert.equal(label(), name, digit);
+    }
+    assert.equal(activeTab(f), 'deployment');
+    key(f, '9');
+    assert.equal(activeTab(f), 'incidents', 'the 9 key no longer names a tab the dashboard does not have');
+});
+
 test('card headers collapse and expand their card and the choice persists', async () => {
     const f = bootDashboard();
     await settle();

@@ -1,0 +1,1273 @@
+{
+  "about": "Real answers of the GET routes the gateway serves itself, for the dashboard tests. Written and checked by page_contract_tests.rs (SIGRIFT_UPDATE_CONTRACT=1 rewrites samples, seed and generated_at); query, auth and readers are kept by hand.",
+  "frames": {
+    "/api/detections/ws/feed": {
+      "readers": {
+        "detections.js": "the live detection feed: a stored detection pushed as a bare record"
+      },
+      "sample": {
+        "anomaly_score": 0.1,
+        "backend": "onnx",
+        "bandwidth_hz": 12500.0,
+        "baseline_status": "stable",
+        "confidence": 0.93,
+        "detection_id": "contract-live-1",
+        "family": "psk",
+        "freq_hz": 851012500.0,
+        "gain_db": 20.0,
+        "has_iq_capture": false,
+        "inference_ms": 2.5,
+        "lna_state": "on",
+        "node_id": "contract-n1",
+        "power_dbm": -55.0,
+        "signal_class": "p25",
+        "snr_db": 18.0,
+        "timestamp": "2026-12-01T12:00:00+00:00"
+      }
+    }
+  },
+  "generated_at": "2026-12-19T18:30:49.143937652+00:00",
+  "routes": {
+    "/api/admin/audit": {
+      "auth": [
+        "key"
+      ],
+      "query": "?limit=50",
+      "readers": {
+        "admin.js": "the audit log table (entries: timestamp, action, operator, target_id; total)"
+      },
+      "samples": {
+        "key": {
+          "count": 2,
+          "entries": [
+            {
+              "action": "mfa_enable",
+              "details": {
+                "severity": "info"
+              },
+              "freq_hz": 0.0,
+              "hmac_chain": "374a2d81c10650e13c8a05fe3fd0ca5664867897d2cc8abee28c8037f6527d94",
+              "id": 2,
+              "node_id": "",
+              "note": "From 192.0.2.10",
+              "operator": "contract-op",
+              "signal_class": "",
+              "target_id": "contract-op",
+              "tenant_id": "default",
+              "timestamp": "2026-12-19T18:30:49+00:00"
+            },
+            {
+              "action": "login_success",
+              "details": {
+                "severity": "info"
+              },
+              "freq_hz": 0.0,
+              "hmac_chain": "1c18b136b2408e1c780b10834136de0ebc8fe5916b49df32167bd9b2f1aee711",
+              "id": 1,
+              "node_id": "",
+              "note": "From 192.0.2.10",
+              "operator": "contract-op",
+              "signal_class": "",
+              "target_id": "contract-op",
+              "tenant_id": "default",
+              "timestamp": "2026-12-19T18:30:49+00:00"
+            }
+          ],
+          "limit": 50,
+          "offset": 0,
+          "total": 2
+        }
+      }
+    },
+    "/api/admin/audit/actions": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {},
+      "samples": {
+        "key": [
+          "login_success",
+          "mfa_enable"
+        ]
+      }
+    },
+    "/api/admin/audit/filters": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {
+        "admin.js": "the audit log filter menus (actions, operators, node_ids)"
+      },
+      "samples": {
+        "key": {
+          "actions": [
+            "login_success",
+            "mfa_enable"
+          ],
+          "node_ids": [],
+          "operators": [
+            "contract-op"
+          ]
+        }
+      }
+    },
+    "/api/admin/audit/verify": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {},
+      "samples": {
+        "key": {
+          "anchor": null,
+          "checked": 2,
+          "errors": [],
+          "gaps": [],
+          "total": 2,
+          "valid": true
+        }
+      }
+    },
+    "/api/admin/sessions": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {
+        "admin.js": "the sessions table (username, ip_address, created_at, last_active, token_prefix)"
+      },
+      "samples": {
+        "key": [
+          {
+            "created_at": "2026-12-19T18:30:49+00:00",
+            "expires_at": "2026-12-20T18:30:49+00:00",
+            "ip_address": "",
+            "last_active": "2026-12-19T18:30:49+00:00",
+            "role": "admin",
+            "session_id": 1,
+            "token_prefix": "051bbf47",
+            "user_agent": "",
+            "username": "contract-op"
+          }
+        ]
+      }
+    },
+    "/api/admin/settings/mfa": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {},
+      "samples": {
+        "key": {
+          "mfa_required": false,
+          "tenant_id": "default"
+        }
+      }
+    },
+    "/api/admin/settings/security": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {},
+      "samples": {
+        "key": {
+          "audit_archive_days": 90,
+          "csrf_enabled": false,
+          "lockout_max": 100,
+          "lockout_window_secs": 60.0,
+          "rate_limit_max": 100,
+          "rate_limit_window_secs": 60.0,
+          "session_absolute_timeout_hours": 24,
+          "session_binding_mode": "none",
+          "session_idle_timeout_minutes": 30
+        }
+      }
+    },
+    "/api/admin/users": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {},
+      "samples": {
+        "key": [
+          {
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "display_name": "Contract Operator",
+            "email": "op@example.test",
+            "enabled": true,
+            "id": 1,
+            "last_login": "2026-12-19T18:25:49.080188478+00:00",
+            "mfa_enabled": true,
+            "role": "admin",
+            "tenant_id": "default",
+            "username": "contract-op"
+          }
+        ]
+      }
+    },
+    "/api/alerts": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {
+        "ux_enhancements.js": "only the URL text (a shortcut list); the alert pages read the bridge's /api/alerts/"
+      },
+      "samples": {
+        "key": {
+          "alerts": [
+            {
+              "anomaly_score": 0.9,
+              "baseline_status": "new",
+              "family": "fsk",
+              "freq_hz": 433500000.0,
+              "id": 1,
+              "node_id": "contract-n1",
+              "priority": "critical",
+              "reasons": "[\"novel\"]",
+              "signal_class": "bpsk",
+              "source": "rf",
+              "timestamp": "2026-12-19T18:30:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.7,
+              "baseline_status": "new",
+              "family": "fsk",
+              "freq_hz": 433500000.0,
+              "id": 2,
+              "node_id": "contract-n2",
+              "priority": "anomalous",
+              "reasons": "[\"novel\"]",
+              "signal_class": "bpsk",
+              "source": "rf",
+              "timestamp": "2026-12-19T18:29:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.5,
+              "baseline_status": "new",
+              "family": "psk",
+              "freq_hz": 433500000.0,
+              "id": 3,
+              "node_id": "contract-n3",
+              "priority": "interesting",
+              "reasons": "[\"novel\"]",
+              "signal_class": "bpsk",
+              "source": "rf",
+              "timestamp": "2026-12-19T18:28:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.5,
+              "baseline_status": "new",
+              "family": "",
+              "freq_hz": 433500000.0,
+              "id": 4,
+              "node_id": "",
+              "priority": "interesting",
+              "reasons": "[\"novel\"]",
+              "signal_class": "bpsk",
+              "source": "rf",
+              "timestamp": "2026-12-19T18:27:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.6,
+              "band": "2.4GHz",
+              "baseline_status": "new",
+              "bssid": "aa:bb:cc:00:00:01",
+              "channel": 6,
+              "id": 1,
+              "node_id": "contract-n1",
+              "priority": "anomalous",
+              "reasons": "[\"new_ap\"]",
+              "source": "wifi",
+              "ssid": "ContractNet",
+              "timestamp": "2026-12-19T18:27:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.9,
+              "baseline_status": "new",
+              "family": "am",
+              "freq_hz": 433500000.0,
+              "id": 6,
+              "node_id": "contract-n9",
+              "priority": "critical",
+              "reasons": "[\"novel\"]",
+              "signal_class": "bpsk",
+              "source": "rf",
+              "timestamp": "2026-12-19T18:25:49.080188478+00:00"
+            }
+          ],
+          "count": 6
+        }
+      }
+    },
+    "/api/auth/me": {
+      "auth": [
+        "session",
+        "key"
+      ],
+      "query": "",
+      "readers": {
+        "admin.js": "the signed-in user and role (username, role, auth_type)",
+        "dashboard.js": "the user menu and the MFA panel (username, display_name, role, mfa_enabled, backup_codes_remaining)"
+      },
+      "samples": {
+        "key": {
+          "auth_type": "api_key",
+          "key_id": "contract-admin",
+          "role": "admin"
+        },
+        "session": {
+          "auth_type": "session",
+          "backup_codes_remaining": 8,
+          "display_name": "Contract Operator",
+          "email": "op@example.test",
+          "last_login": "2026-12-19T18:25:49.080188478+00:00",
+          "mfa_enabled": true,
+          "role": "admin",
+          "username": "contract-op"
+        }
+      }
+    },
+    "/api/detections/anomalies/summary": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {
+        "admin.js": "the ML Advisor's RF anomaly count and advice (total)",
+        "detections.js": "the RF anomaly bar (total, by_priority, unique_families, unique_nodes)"
+      },
+      "samples": {
+        "key": {
+          "by_family": [
+            {
+              "count": 2,
+              "family": "fsk"
+            },
+            {
+              "count": 1,
+              "family": "psk"
+            },
+            {
+              "count": 1,
+              "family": ""
+            }
+          ],
+          "by_node": [
+            {
+              "count": 1,
+              "node_id": "contract-n3"
+            },
+            {
+              "count": 1,
+              "node_id": "contract-n2"
+            },
+            {
+              "count": 1,
+              "node_id": "contract-n1"
+            },
+            {
+              "count": 1,
+              "node_id": ""
+            }
+          ],
+          "by_priority": {
+            "anomalous": 1,
+            "critical": 1,
+            "interesting": 2
+          },
+          "total": 4,
+          "unique_families": [
+            "fsk",
+            "psk"
+          ],
+          "unique_nodes": [
+            "contract-n1",
+            "contract-n2",
+            "contract-n3"
+          ]
+        }
+      }
+    },
+    "/api/detections/distribution": {
+      "auth": [
+        "key"
+      ],
+      "query": "?hours=24",
+      "readers": {
+        "admin.js": "the ML Advisor's classes and detections (signal_class, count)",
+        "detections.js": "the class treemap (signal_class, family, count)"
+      },
+      "samples": {
+        "key": [
+          {
+            "avg_confidence": 0.9,
+            "count": 20,
+            "family": "psk",
+            "signal_class": "bpsk"
+          },
+          {
+            "avg_confidence": 0.9,
+            "count": 8,
+            "family": "fsk",
+            "signal_class": "fsk"
+          },
+          {
+            "avg_confidence": 0.9,
+            "count": 4,
+            "family": "other",
+            "signal_class": "bpsk"
+          },
+          {
+            "avg_confidence": 0.9,
+            "count": 2,
+            "family": "css",
+            "signal_class": "lora-css"
+          }
+        ]
+      }
+    },
+    "/api/detections/heatmap": {
+      "auth": [
+        "key"
+      ],
+      "query": "?hours=24",
+      "readers": {
+        "detections.js": "the frequency/time heatmap (time_bucket, freq_bucket_mhz, count)"
+      },
+      "samples": {
+        "key": [
+          {
+            "count": 5,
+            "dominant_class": "bpsk",
+            "freq_bucket_mhz": 434,
+            "time_bucket": 94
+          },
+          {
+            "count": 5,
+            "dominant_class": "bpsk",
+            "freq_bucket_mhz": 435,
+            "time_bucket": 94
+          },
+          {
+            "count": 10,
+            "dominant_class": "bpsk",
+            "freq_bucket_mhz": 433,
+            "time_bucket": 95
+          },
+          {
+            "count": 5,
+            "dominant_class": "bpsk",
+            "freq_bucket_mhz": 434,
+            "time_bucket": 95
+          },
+          {
+            "count": 5,
+            "dominant_class": "fsk",
+            "freq_bucket_mhz": 435,
+            "time_bucket": 95
+          },
+          {
+            "count": 4,
+            "dominant_class": "fsk",
+            "freq_bucket_mhz": 436,
+            "time_bucket": 95
+          }
+        ]
+      }
+    },
+    "/api/detections/recent": {
+      "auth": [
+        "key"
+      ],
+      "query": "?minutes=60&limit=50",
+      "readers": {
+        "detections.js": "the detection feed (signal_class, freq_hz, node_id, confidence, snr_db, anomaly_score, baseline_status) and the deep dive (power_dbm, family, gain_db, lna_state)",
+        "drone.js": "the drone panel's recent detections (signal_class, freq_hz, node_id, snr_db, confidence, timestamp)",
+        "iot.js": "the IoT panel's recent detections (signal_class, freq_hz, node_id, snr_db, timestamp)"
+      },
+      "samples": {
+        "key": {
+          "count": 34,
+          "detections": [
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-00",
+              "family": "psk",
+              "freq_hz": 433000000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:29:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-25",
+              "family": "fsk",
+              "freq_hz": 435500000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:29:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-01",
+              "family": "psk",
+              "freq_hz": 433100000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:28:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-26",
+              "family": "fsk",
+              "freq_hz": 435600000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:28:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-02",
+              "family": "psk",
+              "freq_hz": 433200000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:27:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-27",
+              "family": "fsk",
+              "freq_hz": 435700000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:27:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-03",
+              "family": "psk",
+              "freq_hz": 433300000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:26:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-28",
+              "family": "fsk",
+              "freq_hz": 435800000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:26:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-04",
+              "family": "psk",
+              "freq_hz": 433400000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:25:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-29",
+              "family": "fsk",
+              "freq_hz": 435900000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:25:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-05",
+              "family": "psk",
+              "freq_hz": 433500000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:24:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-30",
+              "family": "fsk",
+              "freq_hz": 436000000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:24:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-06",
+              "family": "psk",
+              "freq_hz": 433600000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:23:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-31",
+              "family": "fsk",
+              "freq_hz": 436100000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:23:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-07",
+              "family": "psk",
+              "freq_hz": 433700000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:22:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-32",
+              "family": "css",
+              "freq_hz": 436200000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "lora-css",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:22:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-08",
+              "family": "psk",
+              "freq_hz": 433800000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:21:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-33",
+              "family": "css",
+              "freq_hz": 436300000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "lora-css",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:21:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-09",
+              "family": "psk",
+              "freq_hz": 433900000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:20:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-10",
+              "family": "psk",
+              "freq_hz": 434000000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:19:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-11",
+              "family": "psk",
+              "freq_hz": 434100000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:18:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-12",
+              "family": "psk",
+              "freq_hz": 434200000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:17:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-13",
+              "family": "psk",
+              "freq_hz": 434300000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:16:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-14",
+              "family": "psk",
+              "freq_hz": 434400000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:15:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-15",
+              "family": "psk",
+              "freq_hz": 434500000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:14:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-16",
+              "family": "psk",
+              "freq_hz": 434600000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:13:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-17",
+              "family": "psk",
+              "freq_hz": 434700000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:12:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-18",
+              "family": "psk",
+              "freq_hz": 434800000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:11:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-19",
+              "family": "psk",
+              "freq_hz": 434900000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:10:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-20",
+              "family": "other",
+              "freq_hz": 435000000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:09:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-21",
+              "family": "other",
+              "freq_hz": 435100000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:08:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-22",
+              "family": "other",
+              "freq_hz": 435200000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n2",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:07:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-23",
+              "family": "other",
+              "freq_hz": 435300000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": true,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n3",
+              "power_dbm": -61.5,
+              "signal_class": "bpsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:06:49.080188478+00:00"
+            },
+            {
+              "anomaly_score": 0.2,
+              "backend": "onnx",
+              "bandwidth_hz": 25000.0,
+              "baseline_status": "stable",
+              "confidence": 0.9,
+              "detection_id": "contract-det-24",
+              "family": "fsk",
+              "freq_hz": 435400000.0,
+              "gain_db": 20.0,
+              "has_iq_capture": false,
+              "inference_ms": 3.2,
+              "lna_state": "on",
+              "node_id": "contract-n1",
+              "power_dbm": -61.5,
+              "signal_class": "fsk",
+              "snr_db": 12.5,
+              "timestamp": "2026-12-19T18:05:49.080188478+00:00"
+            }
+          ],
+          "minutes": 60
+        }
+      }
+    },
+    "/api/detections/stats": {
+      "auth": [
+        "key"
+      ],
+      "query": "?hours=24",
+      "readers": {
+        "detections.js": "the RF KPI cards (total_24h, avg_confidence, unique_classes, unique_nodes, active_anomalies, active_frequencies, detections_per_second)"
+      },
+      "samples": {
+        "key": {
+          "active_anomalies": 4,
+          "active_frequencies": 34,
+          "avg_confidence": 0.9,
+          "detections_per_second": 0.0,
+          "total_24h": 34,
+          "unique_classes": 3,
+          "unique_nodes": 3
+        }
+      }
+    },
+    "/api/detections/summary": {
+      "auth": [
+        "key"
+      ],
+      "query": "?hours=24",
+      "readers": {},
+      "samples": {
+        "key": {
+          "active_anomalies": 4,
+          "active_frequencies": 34,
+          "avg_confidence": 0.9,
+          "detections_per_second": 0.0,
+          "total_24h": 34,
+          "unique_classes": 3,
+          "unique_nodes": 3
+        }
+      }
+    },
+    "/api/detections/timeline": {
+      "auth": [
+        "key"
+      ],
+      "query": "?hours=24",
+      "readers": {
+        "detections.js": "the timeline chart (bucket, count)"
+      },
+      "samples": {
+        "key": [
+          {
+            "avg_confidence": 0.9,
+            "bucket": "2026-12-19T18:05:49Z",
+            "classes": "bpsk,fsk",
+            "count": 5
+          },
+          {
+            "avg_confidence": 0.9,
+            "bucket": "2026-12-19T18:10:49Z",
+            "classes": "bpsk",
+            "count": 5
+          },
+          {
+            "avg_confidence": 0.9,
+            "bucket": "2026-12-19T18:15:49Z",
+            "classes": "bpsk",
+            "count": 5
+          },
+          {
+            "avg_confidence": 0.9,
+            "bucket": "2026-12-19T18:20:49Z",
+            "classes": "bpsk,fsk,lora-css",
+            "count": 9
+          },
+          {
+            "avg_confidence": 0.9,
+            "bucket": "2026-12-19T18:25:49Z",
+            "classes": "bpsk,fsk",
+            "count": 10
+          }
+        ]
+      }
+    },
+    "/health": {
+      "auth": [
+        "key"
+      ],
+      "query": "",
+      "readers": {},
+      "samples": {
+        "key": {
+          "post_ingest_hooks": {
+            "capacity_detections": 10000,
+            "decoded_messages_dropped": 0,
+            "delivered_batches": 0,
+            "delivered_detections": 0,
+            "dropped_batches": 0,
+            "dropped_detections": 0,
+            "enabled": true,
+            "enqueued_batches": 0,
+            "enqueued_detections": 0,
+            "failed_batches": 0,
+            "failed_detections": 0,
+            "hooks_disabled": 0,
+            "queued_batches": 0,
+            "queued_bytes": 0,
+            "queued_detections": 0,
+            "restored_batches": 0,
+            "restored_detections": 0,
+            "retries": 0
+          },
+          "status": "ok"
+        }
+      }
+    }
+  },
+  "seed": {
+    "detection_nodes": 3,
+    "detections_24h": 34,
+    "mfa_backup_codes": 8,
+    "rf_active_anomalies": 4,
+    "rf_families": 2,
+    "rf_nodes": 3,
+    "signal_classes_24h": 3,
+    "username": "contract-op"
+  }
+}

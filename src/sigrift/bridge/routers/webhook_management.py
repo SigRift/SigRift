@@ -33,6 +33,7 @@ from sigrift.bridge.notifications import (  # noqa: F401
     _is_port_allowed,
     _resolve_and_check_ip,
     is_http_url,
+    new_signing_secret,
     redact_webhook_url,
     settle_task,
 )
@@ -144,6 +145,46 @@ def _audit_value(key: str, value: Any) -> Any:
     if key == "url" or (key == "name" and is_http_url(value)):
         return _audit_url(value)
     return value
+
+
+def redact_webhooks_file(content: Any) -> Any:
+    """``webhooks.json`` as a configuration view shows it.
+
+    Each webhook's URL, and a name that is an http(s) URL, is written as the
+    audit log writes it (``_audit_url``: scheme, host and port, the rest
+    masked, plus a keyed fingerprint of the full value), and its signing
+    secret as ``[redacted]`` plus a keyed fingerprint.  The fingerprints
+    keep a comparison of two views truthful: a changed address or a rotated
+    secret still shows as a change, without either value.  A file that is
+    not an object, a webhook list that is not a list and a webhook that is
+    not an object (none of which SigRift writes) are not shown at all.
+    Only the view is redacted: what is stored, and restored, is unchanged.
+    """
+    if not isinstance(content, dict):
+        return "[redacted]"
+    if "webhooks" not in content:
+        return content
+    webhooks = content["webhooks"]
+    if not isinstance(webhooks, list):
+        return {**content, "webhooks": "[redacted]"}
+    shown = []
+    for webhook in webhooks:
+        if not isinstance(webhook, dict):
+            shown.append("[redacted]")
+            continue
+        webhook = dict(webhook)
+        for key in ("url", "name"):
+            if key in webhook:
+                webhook[key] = _audit_value(key, webhook[key])
+        secret = webhook.get("signing_secret")
+        if secret is not None:
+            webhook["signing_secret"] = (
+                f"[redacted] (#{audit_fingerprint(secret)})"
+                if isinstance(secret, str) and secret
+                else "[redacted]"
+            )
+        shown.append(webhook)
+    return {**content, "webhooks": shown}
 
 
 # ---------------------------------------------------------------------------
@@ -309,10 +350,13 @@ async def update_webhook(
         details={"changes": changes} if changes else None,
     )
 
+    # Like the list, never return the signing secret after creation.
     return {
         "status": "updated",
         "webhook": {
-            key: value for key, value in result.items() if key != "delivery_revision"
+            key: value
+            for key, value in result.items()
+            if key not in {"signing_secret", "delivery_revision"}
         },
     }
 
@@ -391,6 +435,51 @@ async def test_webhook(
             "webhook_id": webhook_id,
             "error": str(exc)[:200],
         }
+
+
+@router.post("/webhooks/{webhook_id}/rotate-secret")
+async def rotate_webhook_secret(
+    webhook_id: str,
+    request: Request,
+    _key_id: str = Depends(_admin_rate_limit),
+) -> dict[str, Any]:
+    """Give a webhook a new signing secret, returned once.
+
+    The secret is generated and stored as on creation; deliveries are
+    signed with it from now on, and the old one stops working at once.
+    Like a URL change, it gives the webhook a new delivery revision, so
+    failed deliveries waiting for a retry are dropped.  The audit entry
+    records the rotation, never a secret.
+    """
+    notifier = getattr(request.app.state, "notifier", None)
+    if notifier is None:
+        raise HTTPException(
+            status_code=500, detail="Notification system not initialized"
+        )
+
+    signing_secret = new_signing_secret()
+    previous = await _commit_webhook(
+        request, webhook_id, updates={"signing_secret": signing_secret}
+    )
+
+    store = request.app.state.detection_store
+    store.log_audit(
+        action="admin_rotate_webhook_secret",
+        target_id=webhook_id,
+        operator=_key_id,
+        note=(
+            "Rotated the signing secret of webhook "
+            f"'{_audit_value('name', (previous or {}).get('name', webhook_id))}'"
+        ),
+    )
+
+    return {
+        "status": "rotated",
+        "webhook_id": webhook_id,
+        "signing_secret": signing_secret,
+        "message": "Save this signing secret now -- it will not be shown again. "
+        "The previous secret no longer signs deliveries.",
+    }
 
 
 @router.get("/webhooks/retry-queue")

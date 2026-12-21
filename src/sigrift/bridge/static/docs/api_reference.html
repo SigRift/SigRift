@@ -74,8 +74,8 @@ pre code { background: none; padding: 0; }
 <div class="layout">
 <nav class="sidebar">
   <div class="sidebar-header">
-    <h2>The Bridge API</h2>
-    <span class="version">v4.0.0 &middot; API v1</span>
+    <h2>SigRift API</h2>
+    <span class="version">API v1</span>
     <div style="margin-top:8px"><a href="deployment_guide.html">Deployment</a> &middot; <a href="operations_guide.html">Operations</a></div>
   </div>
   <div class="sidebar-nav">
@@ -193,6 +193,7 @@ pre code { background: none; padding: 0; }
     <a href="#threats-list">GET /threats/list</a>
     <a href="#threats-match">POST /threats/match</a>
     <a href="#threats-seed">POST /threats/seed</a>
+    <a href="#threats-edit">PUT /{id}, /{id}/tags</a>
     <div class="nav-group">Incidents</div>
     <a href="#incidents-list">GET /api/incidents/</a>
     <a href="#incidents-create">POST /</a>
@@ -909,7 +910,7 @@ pre code { background: none; padding: 0; }
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
 <div class="endpoint-body">
-<p>List discovered WiFi networks aggregated by BSSID. Also: <code>GET /networks/{bssid}</code> for detail with clients and signal history.</p>
+<p>List discovered WiFi networks aggregated by BSSID. Also: <code>GET /networks/{bssid}</code> for detail with clients and signal history. <code>frame_count</code> and <code>client_count</code> count since the network was first heard (the raw rows plus the hourly totals kept), each client once.</p>
 <table><tr><th>Param</th><th>Type</th><th>Default</th></tr>
 <tr><td><code>band</code></td><td>"2.4GHz"|"5GHz"|"6GHz"?</td><td>null</td></tr>
 <tr><td><code>node_id</code></td><td>string?</td><td>null</td></tr>
@@ -931,6 +932,7 @@ pre code { background: none; padding: 0; }
 <tr><td><code>node_id</code></td><td>string</td></tr>
 <tr><td><code>records</code></td><td>WifiMetadataRecord[]</td></tr>
 </table>
+<p>A record's <code>bssid</code> and <code>client_mac</code> must each be empty or a MAC address: six hex pairs, all separated by <code>:</code> or all by <code>-</code> (for example <code>aa:bb:cc:dd:ee:ff</code>). They are stored as sent. Any other value refuses the whole batch with 422, and a summary network's <code>bssid</code> likewise refuses a <code>POST /api/wifi/ingest-summary</code> with 400.</p>
 </div></div>
 
 <div class="endpoint" id="wifi-anomalies">
@@ -946,10 +948,10 @@ pre code { background: none; padding: 0; }
 <p>Additional WiFi endpoints:</p>
 <table>
 <tr><th>Method</th><th>Path</th><th>Role</th><th>Description</th></tr>
-<tr><td>GET</td><td>/clients</td><td>VIEWER</td><td>All observed WiFi client associations</td></tr>
+<tr><td>GET</td><td>/clients</td><td>VIEWER</td><td>All observed WiFi client associations. The hourly totals keep a network's client addresses but not each client's frames, so for an hour rolled up a client's <code>frame_count</code> is that of its network in that hour</td></tr>
 <tr id="wifi-channels"><td>GET</td><td>/channels</td><td>VIEWER</td><td>Channel utilization heatmap data</td></tr>
 <tr><td>GET</td><td>/timeline</td><td>VIEWER</td><td>Signal strength timeline</td></tr>
-<tr><td>GET</td><td>/stats</td><td>VIEWER</td><td>WiFi summary statistics</td></tr>
+<tr><td>GET</td><td>/stats</td><td>VIEWER</td><td>WiFi summary statistics over the last 24 hours (rolled-up hours count whole); <code>wifi_node_ids</code> are the nodes of the last hour</td></tr>
 <tr><td>PUT</td><td>/anomalies/{id}/dismiss</td><td>ANALYST</td><td>Dismiss single WiFi anomaly</td></tr>
 <tr><td>PUT</td><td>/anomalies/{id}/snooze</td><td>ANALYST</td><td>Snooze single WiFi anomaly</td></tr>
 <tr><td>PUT</td><td>/anomalies/bulk/dismiss</td><td>ANALYST</td><td>Bulk dismiss up to 100</td></tr>
@@ -973,7 +975,7 @@ pre code { background: none; padding: 0; }
 
 <!-- ======== SIGNALS ======== -->
 <h2 id="signals">Signal Browser</h2>
-<p>Prefix: <code>/api/signals</code>. Browse the 40-class signal taxonomy and generate synthetic waveforms.</p>
+<p>Prefix: <code>/api/signals</code>. Browse the canonical signal taxonomy and generate synthetic waveforms. The shipped classifier outputs the smaller class set in <code>sigrift/lib/taxonomy_open.py</code>.</p>
 
 <div class="endpoint" id="sig-classes">
 <div class="endpoint-header">
@@ -981,7 +983,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/signals/classes</span>
   <span class="role-badge role-viewer">VIEWER</span>
 </div>
-<div class="endpoint-body"><p>List all 40 signal classes with hierarchy (name, mod_type, family, super_family). Also: <code>GET /families</code> and <code>GET /super-families</code>.</p></div></div>
+<div class="endpoint-body"><p>List every canonical signal class with hierarchy (name, mod_type, family, super_family). Also: <code>GET /families</code> and <code>GET /super-families</code>.</p></div></div>
 
 <div class="endpoint" id="sig-generate">
 <div class="endpoint-header">
@@ -1117,13 +1119,13 @@ pre code { background: none; padding: 0; }
 <tr><td><code>purge_detections</code></td><td>Delete raw detections older than N days</td></tr>
 <tr><td><code>purge_rf_anomalies</code></td><td>Delete RF anomalies older than N days</td></tr>
 <tr><td><code>purge_wifi_anomalies</code></td><td>Delete WiFi anomalies older than N days</td></tr>
-<tr><td><code>purge_wifi_metadata</code></td><td>Delete WiFi metadata (N days * 24 hours)</td></tr>
+<tr><td><code>purge_wifi_metadata</code></td><td>Roll up, then delete, the raw WiFi metadata of hours that ended more than <code>retention_hours</code> (or N days * 24 hours) ago</td></tr>
 <tr><td><code>purge_wifi_hourly</code></td><td>Delete hourly WiFi summaries older than N days</td></tr>
 <tr><td><code>purge_aircraft_tracks</code></td><td>Delete aircraft positions older than <code>retention_hours</code> (or N days * 24 hours), and the stored rows the aircraft reads skip, whatever their age</td></tr>
 <tr><td><code>purge_audit_log</code></td><td>Refused (409): archive with <code>POST /api/admin/audit/archive</code>, then <code>DELETE /api/admin/audit?days=N</code></td></tr>
 <tr><td><code>purge_iq_captures</code></td><td>Delete IQ capture files older than N days</td></tr>
 <tr><td><code>purge_pcap_captures</code></td><td>Delete pcap files older than N days</td></tr>
-<tr><td><code>aggregate_wifi</code></td><td>Roll up wifi_metadata into hourly summaries</td></tr>
+<tr><td><code>aggregate_wifi</code></td><td>Roll up wifi_metadata into hourly summaries, for the hours that ended more than N hours ago (N is <code>retention_days</code>, at least 2). It copies and deletes nothing; the reads count each frame once, and the next periodic cleanup purges the copied raw rows</td></tr>
 <tr><td><code>aggregate_detections</code></td><td>Roll up raw detections into hourly aggregates</td></tr>
 <tr><td><code>reeval_dismiss_rf</code></td><td>Re-evaluate RF anomalies, dismiss resolved</td></tr>
 <tr><td><code>reeval_dismiss_wifi</code></td><td>Re-evaluate WiFi anomalies, dismiss resolved</td></tr>
@@ -1218,6 +1220,7 @@ pre code { background: none; padding: 0; }
 <tr><td>PUT</td><td>/webhooks/{id}</td><td>Update webhook (url, name, enabled, severity_filter)</td></tr>
 <tr><td>DELETE</td><td>/webhooks/{id}</td><td>Delete webhook</td></tr>
 <tr id="wh-test"><td>POST</td><td>/webhooks/{id}/test</td><td>Send test notification</td></tr>
+<tr id="wh-rotate"><td>POST</td><td>/webhooks/{id}/rotate-secret</td><td>Give the webhook a new signing secret, returned once as <code>signing_secret</code> (like <code>POST /webhooks</code>). Deliveries are signed with it at once; failed deliveries waiting for a retry are dropped. Audited as <code>admin_rotate_webhook_secret</code>, without the secret</td></tr>
 <tr><td>GET</td><td>/webhooks/retry-queue</td><td>View retry queue</td></tr>
 </table>
 
@@ -1244,7 +1247,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/spectrum/connect</span>
   <span class="role-badge analyst">ANALYST</span>
 </div>
-<p>Connect to rtl_tcp on a registered node and start FFT streaming. The server acts as a proxy &mdash; the browser does not connect directly to the device.</p>
+<p>Connect to rtl_tcp on a registered node and start FFT streaming. The server acts as a proxy &mdash; the browser does not connect directly to the device. If rtl_tcp does not answer but the node's HTTP status service (on the port the node registered, 8080 by default) does, the connection is recorded with <code>"source": "node_poll"</code>; that service reports no samples, so such a connection has no live spectrum.</p>
 <p><strong>Request body:</strong> <code>{ "node_id": string, "center_freq_hz": float, "gain_db": float, "sample_rate_hz": float }</code></p>
 <p><strong>Response:</strong> <code>{ "connected": true, "node_id": "...", "host": "...", "port": 1234 }</code></p>
 <pre><code>curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
@@ -1278,7 +1281,7 @@ pre code { background: none; padding: 0; }
   <span class="endpoint-path">/api/spectrum/ws/spectrum</span>
   <span class="role-badge viewer">VIEWER</span>
 </div>
-<p>WebSocket endpoint for live FFT spectrum data. Authenticated via <code>Sec-WebSocket-Protocol</code> header. Each frame contains <code>magnitudes_db</code> (array of float dB values), <code>signals</code> (identified known signals in range), and frequency metadata (f0, f1, fc, bw).</p>
+<p>WebSocket endpoint for live FFT spectrum data. Authenticated via <code>Sec-WebSocket-Protocol</code> header. Frames come only from an rtl_tcp connection. Each frame contains <code>magnitudes_db</code> (array of float dB values), <code>signals</code> (the entries of a fixed table of known bands that overlap the tuned range; not detections), and frequency metadata (f0, f1, fc, bw). For a <code>node_poll</code> connection the socket sends no frames, only one message: <code>{ "type": "status", "live": false, "source": "node_poll", "node_id": "...", "message": "This node does not expose rtl_tcp; no live spectrum" }</code>.</p>
 </div>
 
 <div class="endpoint" id="spectrum-occupancy">
@@ -1456,19 +1459,23 @@ pre code { background: none; padding: 0; }
 <div class="endpoint-body"><p>Manual decrypt. Body: <code>{payload_hex, protocol, key_id?, packet_id?, source_node?}</code>. Returns <code>{success, plaintext_hex, algorithm, key_id, confidence}</code>.</p></div></div>
 
 <h2 id="threats">Threat Signatures</h2>
-<p>Prefix: <code>/api/signatures/threats</code> &mdash; Threat signature library (82 curated signatures across 12 categories).</p>
+<p>Prefix: <code>/api/signatures/threats</code> &mdash; Threat signature library (82 curated signatures across 12 categories, 75 active by default). A match on frequency and signal class is a band hint, not an identification; signatures with a <code>requires:</code> tag match only with that evidence.</p>
 
 <div class="endpoint" id="threats-list">
 <div class="endpoint-header"><span class="method method-get">GET</span><span class="endpoint-path">/api/signatures/threats/list</span><span class="role-badge role-viewer">VIEWER</span></div>
-<div class="endpoint-body"><p>List threat signatures. Query params: <code>threat_category</code>, <code>threat_level</code>. Categories: covert_mic, video_tx, body_worn_tx, gps_tracker, jammer, remote_control, imsi_catcher, drone_surveillance, data_exfil, surveillance_infra, counter_surveillance, unknown_threat.</p></div></div>
+<div class="endpoint-body"><p>List threat signatures, most severe level first, then by name. Query params: <code>threat_category</code>, <code>threat_level</code>, <code>include_inactive</code> (default false: inactive signatures are left out). Categories: covert_mic, video_tx, body_worn_tx, gps_tracker, jammer, remote_control, imsi_catcher, drone_surveillance, data_exfil, surveillance_infra, counter_surveillance, unknown_threat.</p></div></div>
 
 <div class="endpoint" id="threats-match">
 <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/api/signatures/threats/match</span><span class="role-badge role-viewer">VIEWER</span></div>
-<div class="endpoint-body"><p>Match signal parameters against threat library. Body: <code>{freq_hz, signal_class, power_dbm, bandwidth_hz}</code>. Returns <code>{matched, count, matches[]}</code> with per-signature <code>match_score</code>.</p></div></div>
+<div class="endpoint-body"><p>Check signal parameters against the active threat signatures. Body: <code>{freq_hz, signal_class, bandwidth_hz}</code>; <code>freq_hz</code> is required (without it the reply is empty, with <code>note: "freq_hz is required"</code>), and <code>signal_class</code> is compared as the shipped class it maps to (FSK, GFSK and MSK do not match each other). <code>power_dbm</code> is accepted and not used. Returns <code>{matched, count, matches[], needs_evidence[]}</code>. Each match carries <code>match_score</code>, <code>match_kind</code> (<code>band_hint</code>, reported as <code>low</code>, or <code>corroborated</code>), <code>reported_level</code>, <code>evidence</code> and <code>requires</code>. <code>needs_evidence</code> lists <code>{id, name, threat_category, threat_level, requires}</code> for signatures in range that need evidence this check cannot supply; <code>matched</code> and <code>count</code> leave them out.</p></div></div>
 
 <div class="endpoint" id="threats-seed">
 <div class="endpoint-header"><span class="method method-post">POST</span><span class="endpoint-path">/api/signatures/threats/seed</span><span class="role-badge role-admin">ADMIN</span></div>
-<div class="endpoint-body"><p>Populate the library with 82 curated threat signatures. Idempotent. Returns <code>{seeded: count}</code>.</p></div></div>
+<div class="endpoint-body"><p>Add any of the 82 curated threat signatures missing from the library, then update the shipped signatures you have not edited to this release's definition (as at every start). Idempotent. Returns <code>{seeded, reconciled: {updated, deactivated, current, kept}}</code>; <code>kept</code> names the shipped signatures left as they are: those you edited, and one under a former name whose new name another signature already has.</p></div></div>
+
+<div class="endpoint" id="threats-edit">
+<div class="endpoint-header"><span class="method method-put">PUT</span><span class="endpoint-path">/api/signatures/{id}</span><span class="role-badge role-analyst">ANALYST</span></div>
+<div class="endpoint-body"><p>Edit a signature. Body: any of <code>{name, protocol, signal_class, description, center_freq_hz, bandwidth_hz, sample_rate_hz, source, active}</code>; <code>active</code> enables or disables it for matching. A shipped signature (<code>source</code> <code>seed</code>) keeps its name: renaming it returns 409. <code>PUT /api/signatures/{id}/tags</code> with <code>{tags}</code> replaces the tags, for example to remove a <code>requires:</code> tag.</p></div></div>
 
 <h2 id="incidents">Incident Management</h2>
 <p>Prefix: <code>/api/incidents</code> &mdash; TSCM incident lifecycle (open &rarr; investigating &rarr; escalated &rarr; resolved &rarr; closed).</p>
@@ -1483,7 +1490,7 @@ pre code { background: none; padding: 0; }
 
 <div class="endpoint" id="incidents-metrics">
 <div class="endpoint-header"><span class="method method-get">GET</span><span class="endpoint-path">/api/incidents/metrics</span><span class="role-badge role-viewer">VIEWER</span></div>
-<div class="endpoint-body"><p>SLA metrics: MTTA (mean time to acknowledge), MTTR (mean time to resolve), counts by status/severity.</p></div></div>
+<div class="endpoint-body"><p>SLA metrics: the count in each state (<code>open</code>, <code>investigating</code>, <code>escalated</code>, <code>resolved</code>, <code>closed</code>) and their <code>total</code>; <code>mtta_hours</code>, the mean time from an incident's creation to the first action on its timeline (a linked detection does not count); and <code>mttr_hours</code>, the mean time from creation to resolution. Each mean is <code>null</code> until an incident has one.</p></div></div>
 
 <div class="endpoint" id="incidents-assign">
 <div class="endpoint-header"><span class="method method-put">PUT</span><span class="endpoint-path">/api/incidents/{id}/assign</span><span class="role-badge role-analyst">ANALYST</span></div>
@@ -1729,7 +1736,7 @@ pre code { background: none; padding: 0; }
 </table>
 
 <hr style="margin:40px 0;border-color:var(--border);">
-<p style="color:var(--text-secondary);font-size:12px;">Generated for The Bridge v4.0.0 &mdash; API Version 1 &mdash; <a href="deployment_guide.html">Deployment Guide</a> &middot; <a href="operations_guide.html">Operations Guide</a></p>
+<p style="color:var(--text-secondary);font-size:12px;">SigRift &mdash; API Version 1 &mdash; <a href="deployment_guide.html">Deployment Guide</a> &middot; <a href="operations_guide.html">Operations Guide</a></p>
 
 </main>
 </div>

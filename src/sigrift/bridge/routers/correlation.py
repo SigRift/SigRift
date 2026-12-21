@@ -348,11 +348,9 @@ async def get_correlation_timeline(
                         break
             overlap[bi] = max(1, overlapping)
 
-    # Time labels
-    time_labels = []
-    for i in range(buckets):
-        t = start + timedelta(seconds=i * bucket_sec)
-        time_labels.append(t.strftime("%H:%M"))
+    # Slot start times: timestamps for a client to show in its own time zone,
+    # time_labels already formatted in UTC
+    slots = [start + timedelta(seconds=i * bucket_sec) for i in range(buckets)]
 
     return {
         "hours": hours,
@@ -360,7 +358,8 @@ async def get_correlation_timeline(
         "node_ids": node_ids,
         "series": {nid: node_buckets[nid] for nid in node_ids},
         "overlap": overlap,
-        "time_labels": time_labels,
+        "timestamps": [t.isoformat() for t in slots],
+        "time_labels": [t.strftime("%H:%M") for t in slots],
     }
 
 

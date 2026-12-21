@@ -5,7 +5,8 @@ counters and gauges.  Does NOT require the ``prometheus_client`` library —
 metric lines are generated as plain text.
 
 Already mounted in app.py (at root, no prefix) for ``/metrics``.
-``record_request()`` is called from ``CombinedMiddleware`` in ``app.py``.
+``record_request()`` is called from ``CombinedMiddleware`` in ``app.py``,
+``record_detection()`` from ``post_ingest`` in ``routers/detections.py``.
 """
 
 from __future__ import annotations
@@ -41,9 +42,29 @@ def record_request(method: str, path: str) -> None:
         _request_counts[key] = _request_counts.get(key, 0) + 1
 
 
+#: What ``sigrift_detections_total`` counts (its HELP line).
+DETECTIONS_TOTAL_HELP = (
+    "New detections stored since this bridge process started, counted when "
+    "they reach its post-ingest processing (alert rules, watch bands, "
+    "webhooks): those the gateway ingests and hands over, and those the "
+    "bridge stores itself. A detection sent again counts once; one the "
+    "gateway could not hand over (see post_ingest_hooks in its /health) "
+    "is not counted."
+)
+
+
 def record_detection(n: int = 1) -> None:
-    """Increment the detection counter by *n*."""
+    """Add *n* newly stored detections to ``sigrift_detections_total``.
+
+    Called once per batch by ``post_ingest`` (``routers/detections.py``),
+    which a newly stored detection reaches once: from the bridge's own
+    batch and summary ingest, or from the gateway's post-ingest hook (a
+    hook the gateway had to drop never arrives).  A counter never
+    decreases, so *n* below 1 adds nothing.
+    """
     global _detection_count
+    if n < 1:
+        return
     with _metrics_lock:
         _detection_count += n
 
@@ -98,7 +119,7 @@ async def prometheus_metrics(
     blocks.append(
         _prom_line(
             "sigrift_detections_total",
-            "Total detections ingested",
+            DETECTIONS_TOTAL_HELP,
             "counter",
             det_count,
         )

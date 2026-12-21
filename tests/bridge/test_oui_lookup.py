@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from unittest.mock import patch
 
 import pytest
@@ -83,6 +84,21 @@ class TestLoadOuiDb:
             db = _load_oui_db()
             assert db == {}
 
+    def test_a_missing_database_is_looked_for_and_logged_once(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """Vendor lookups run for every Wi-Fi network and Bluetooth device."""
+        import sigrift.bridge.oui_lookup as mod
+
+        monkeypatch.setattr(mod, "_OUI_DB_PATH", tmp_path / "oui.json.gz")
+        monkeypatch.setattr(mod, "_oui_db", None)
+        with caplog.at_level(logging.WARNING, logger=mod.__name__):
+            for _ in range(3):
+                assert lookup_vendor("B8:27:EB:AA:BB:CC") == ""
+        assert [r.getMessage() for r in caplog.records] == [
+            f"OUI database not found: {tmp_path / 'oui.json.gz'}"
+        ]
+
 
 class TestLookupVendorIntegration:
     """Integration test using the actual OUI database file."""
@@ -95,7 +111,7 @@ class TestLookupVendorIntegration:
         """Known Raspberry Pi OUI should resolve."""
         import sigrift.bridge.oui_lookup as mod
         # Reset module-level cache
-        mod._oui_db = {}
+        mod._oui_db = None
         vendor = lookup_vendor("B8:27:EB:AA:BB:CC")
         assert "Raspberry Pi" in vendor
 
@@ -106,7 +122,7 @@ class TestLookupVendorIntegration:
     def test_cisco(self):
         """Known Cisco OUI should resolve."""
         import sigrift.bridge.oui_lookup as mod
-        mod._oui_db = {}
+        mod._oui_db = None
         vendor = lookup_vendor("00:17:5A:AA:BB:CC")
         assert "Cisco" in vendor
 

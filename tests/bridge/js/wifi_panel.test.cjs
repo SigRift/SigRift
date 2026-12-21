@@ -359,6 +359,20 @@ test('grouping anomalies by attack, priority or a missing field orders groups by
     assert.equal(queue(f).querySelectorAll('.anomaly-card').length, 4);
 });
 
+test('SSIDs and nodes named after inherited object properties are filter values like any other', async () => {
+    // An SSID is whatever any nearby transmitter broadcasts.
+    const anomalies = [anomaly(1, { ssid: '__proto__', node_id: 'constructor' }), anomaly(2, { ssid: 'constructor', node_id: '__proto__' }),
+        anomaly(3, { ssid: 'toString', node_id: 'n1' })];
+    const f = panel({ anomalies });
+    await f.tick(1500);
+    change(f, f.el('wifi-anomaly-filter-key'), 'ssid');
+    assert.deepEqual(f.el('wifi-anomaly-filter-val').options.map(o => o.value), ['', '__proto__', 'constructor', 'toString']);
+    change(f, f.el('wifi-anomaly-filter-val'), '__proto__');
+    assert.deepEqual(queue(f).querySelectorAll('[data-wifi-bulk-id]').map(box => box.getAttribute('data-wifi-bulk-id')), ['1']);
+    change(f, f.el('wifi-anomaly-filter-key'), 'node_id');
+    assert.deepEqual(f.el('wifi-anomaly-filter-val').options.map(o => o.value), ['', '__proto__', 'constructor', 'n1']);
+});
+
 test('a filter that matches nothing says so instead of showing an empty queue', async () => {
     const anomalies = [anomaly(1, { ssid: 'a' })];
     const f = panel({ anomalies });

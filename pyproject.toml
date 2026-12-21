@@ -1,6 +1,6 @@
 [project]
 name = "sigrift"
-version = "0.2.1"
+version = "0.2.2"
 description = "Self-hosted RF intrusion detection system"
 readme = "README.md"
 license = "MIT"

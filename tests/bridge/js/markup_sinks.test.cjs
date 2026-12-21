@@ -91,8 +91,8 @@ const COUNT = QUOTE + MARKUP;
 test('counts the API reports as strings render as text in the Summary frequency and node panels', async () => {
     const freqs = [
         { freq_mhz: 433.92, count: COUNT, classes: 'fm', nodes: 'edge-1', avg_power_dbm: -10 },
-        // UHF Mil: listed as suspicious, so its count reaches that panel too.
-        { freq_mhz: 300, count: COUNT, classes: 'mil', nodes: 'a,b', avg_power_dbm: -61 }];
+        // An unregistered band: listed as suspicious, so its count reaches that panel too.
+        { freq_mhz: 9000, count: COUNT, classes: 'x', nodes: 'a,b', avg_power_dbm: -61 }];
     const node = { node_id: 'edge-1', host: 'h', status: 'active', capabilities: {},
         detection_summary: { total_detections: 1, period_seconds: 60, class_counts: { fm: COUNT } } };
     const f = bootDashboard({
@@ -764,6 +764,31 @@ test('wideband peaks whose class or node is named after an inherited object prop
     }
 });
 
+test('the signal activity plot gives every class its own colour and legend entry, whatever the class is named', async () => {
+    const f = bootDashboard({});
+    await settle();
+    f.load('chart_utils.js', 'spectrum_analysis.js');
+    // A canvas that records the legend text and the colour each dot is filled with.
+    const legend = [], dots = [];
+    const ctx = new Proxy({}, {
+        get: (target, key) => (key in target ? target[key] : (...args) => {
+            if (key === 'fillText') legend.push([args[0], target.fillStyle]);
+            if (key === 'fill') dots.push(target.fillStyle);
+        }),
+        set: (target, key, value) => { target[key] = value; return true; },
+    });
+    const classes = ['constructor', '__proto__', 'toString', 'fm'];
+    const now = Date.now();
+    const activity = classes.map((signal_class, i) => ({ timestamp: new Date(now - 60000 * (i + 1)).toISOString(),
+        freq_hz: 433e6 + i * 1e6, power_dbm: -50 - i, signal_class }));
+    f.context.SpectrumAnalysis.prototype._renderActivity.call({ _activityCanvas: { width: 600, height: 200 }, _activityCtx: ctx }, activity, 4);
+    assert.equal(dots.length, classes.length);
+    assert.ok(dots.every(colour => typeof colour === 'string' && colour.startsWith('#')), JSON.stringify(dots));
+    assert.equal(new Set(dots).size, classes.length, 'each class has its own colour');
+    const entries = legend.filter(([label]) => classes.includes(label));
+    assert.deepEqual(entries.map(([label]) => label), classes, 'every class has a legend entry');
+});
+
 /* ------------------------------------------------------------------ */
 /* Deployment status (deployment.js)                                   */
 /* ------------------------------------------------------------------ */
@@ -810,7 +835,8 @@ test('threat signatures: frequencies that are not numbers and a match count rend
             if (url.startsWith('/api/signatures/threats/list')) return [sig];
             if (url === '/api/signatures/sig-1') return sig;
             if (url === '/api/signatures/threats/match' && options.method === 'POST') {
-                return { matched: true, count: MARKUP, matches: [{ name: QUOTE, threat_level: 'high', match_score: 0.5 }] };
+                return { matched: true, count: MARKUP, matches: [{ name: QUOTE, threat_category: MARKUP, threat_level: QUOTE, match_kind: 'band_hint', match_score: 0.5 }],
+                    needs_evidence: [{ id: MARKUP, name: MARKUP, requires: [QUOTE] }], note: MARKUP };
             }
             return undefined;
         },
@@ -830,9 +856,16 @@ test('threat signatures: frequencies that are not numbers and a match count rend
     for (const text of ['Freq Min: ' + MARKUP + ' Hz', 'Freq Max: ' + QUOTE + ' Hz', 'Center Freq: &amp; Hz']) {
         assert.ok(detail.textContent.includes(text), text);
     }
+    f.document.getElementById('threat-test-freq-sig-1').value = '433920000';
     f.document.getElementById('threat-test-btn-sig-1').click();
     await settle();
     const result = f.document.getElementById('threat-test-result-sig-1');
     assert.deepEqual(injected(result), []);
-    assert.ok(result.textContent.startsWith(MARKUP + ' match(es) found:' + QUOTE + ' — '), result.textContent);
+    assert.deepEqual(result.querySelectorAll('div').map(div => div.textContent), [
+        MARKUP,
+        MARKUP + ' signatures cover this band and class — band hints, not identifications',
+        QUOTE + ' — ' + MARKUP + ' band hint nominal: ' + QUOTE,
+        // An evidence name without a label is shown with its hyphens as spaces.
+        'Needs evidence this test cannot supply: ' + MARKUP + ' (' + QUOTE.replace(/-/g, ' ') + ')',
+    ]);
 });

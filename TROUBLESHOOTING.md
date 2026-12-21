@@ -670,16 +670,38 @@ re-run) and `--rollback`, `--snapshot` and `--export`; with
 `scripts/quickstart.sh`, `--rollback`, `--snapshot` and `--export`, but
 not its upgrade or re-run. `--rollback --finish` refuses on a replaced
 copy it cannot remove, before it changes anything. Only a directory whose
-`<id>` is a rollback or import id (like `20261202T185206Z`) counts:
-anything else with these names is neither listed nor removed. A
-v0.2.0-rc1 rollback left a staging directory in `edge_data` only where
-`edge_data` had been given to uid 1500 by hand.
+`<id>` is a rollback or import id (like `20261202T185206Z`, with at most
+six digits after a `-`) counts: anything else with these names is neither
+listed nor removed. A v0.2.0-rc1 rollback left a staging directory in
+`edge_data` only where `edge_data` had been given to uid 1500 by hand.
 
-To remove such a leftover once `--status` shows no operation in progress,
-name the volume and the entry the message named, for example:
+Each volume lists at most 32 such directories of each kind, the newest
+first; the rest are counted, as in "holds 5 more .sigrift-restore-*
+directories", and `--status` shows "and N more .sigrift-replaced-*". A
+count refuses the same way as a listed directory, and sizes that include
+counted copies are shown as "at least".
+
+Once `--status` shows no operation in progress, `--rollback --finish`
+(`--dry-run` first lists what it would remove) removes, in every volume,
+the replaced copies in phase `done` (or with no phase file) and the
+staging directories no journal names, counted ones included; a refusal
+for a staging directory names it as the next command. It keeps every
+staging directory while a restore marker is in a data volume (see [A
+restore marker without a journal](#a-restore-marker-without-a-journal)
+first). A staging directory whose replaced copy of the same id is in
+another phase than `done` makes it refuse in that volume, before it
+removes anything there; a copy with no phase file, which the same run
+removes, does not count. If `--rollback --finish` cannot remove an entry, name the volume
+and the entry the message named, for example:
 
     docker run --rm --network none -v sigrift_edge_data:/v alpine:3.22 \
         rm -rf /v/.sigrift-restore-20261201T120000Z
+
+Resume an interrupted `--rollback --finish` with the installer that
+started it (`bash /path/to/that/install-release.sh --resume`). After a
+rollback the install folder holds the earlier release's installer, and
+a v0.2.1 installer resumes only the listed copies: the counted ones and
+the staging directories stay until the next `--rollback --finish`.
 
 ---
 
@@ -1104,6 +1126,10 @@ auto-generate one and write it to `/tmp/sigrift-admin-pw`
 ```bash
 docker compose exec bridge cat /tmp/sigrift-admin-pw
 ```
+
+If the bridge cannot write that file, it creates no account and
+refuses to start (`Could not write the generated admin password ...`);
+set `BRIDGE_ADMIN_PASSWORD` and start it again.
 
 If you're running from source instead of Docker, run the Option A
 snippet directly on the host (inside the project venv, with

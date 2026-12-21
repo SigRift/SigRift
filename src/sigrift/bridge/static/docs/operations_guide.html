@@ -50,7 +50,7 @@ td { padding: 6px 10px; border: 1px solid var(--border); vertical-align: top; }
 <nav class="sidebar">
   <div class="sidebar-header">
     <h2>Operations Guide</h2>
-    <span class="version">The Bridge v4.0.0</span>
+    <span class="version">SigRift</span>
     <div style="margin-top:8px"><a href="api_reference.html">API Ref</a> &middot; <a href="deployment_guide.html">Deployment</a></div>
   </div>
   <div class="sidebar-nav">
@@ -154,7 +154,7 @@ td { padding: 6px 10px; border: 1px solid var(--border); vertical-align: top; }
                                     |  |  - rf_anomalies           | |
                                     |  |  - wifi_metadata          | |
                                     |  |  - bt_devices             | |
-                                    |  |  - threat_signatures      | |
+                                    |  |  - reference_signatures   | |
                                     |  |  - incidents              | |
                                     |  |  - audit_log              | |
                                     |  +---------------------------+ |
@@ -199,7 +199,7 @@ td { padding: 6px 10px; border: 1px solid var(--border); vertical-align: top; }
 <tr><td>WiFi metadata</td><td><code>wifi_metadata</code>, <code>wifi_hourly</code>, <code>wifi_anomalies</code></td><td>WiFi network and AP tracking</td></tr>
 <tr><td>Bluetooth</td><td><code>bt_devices</code>, <code>bt_anomalies</code></td><td>BT/BLE device tracking</td></tr>
 <tr><td>Zigbee</td><td><code>zigbee_devices</code>, <code>zigbee_channel_energy</code></td><td>Zigbee PAN and device enumeration</td></tr>
-<tr><td>Threat signatures</td><td><code>threat_signatures</code>, <code>signature_matches</code></td><td>Known-threat matching</td></tr>
+<tr><td>Threat signatures</td><td><code>reference_signatures</code></td><td>Threat signature library (band and signal-class hints)</td></tr>
 <tr><td>Incidents</td><td><code>incidents</code>, <code>incident_timeline</code>, <code>incident_detections</code></td><td>Security incident management</td></tr>
 <tr><td>Audit</td><td><code>audit_log</code></td><td>HMAC-chained audit trail</td></tr>
 <tr><td>Cross-correlations</td><td><code>cross_correlations</code></td><td>Multi-protocol entity linking</td></tr>
@@ -381,31 +381,33 @@ export MLRF_SUMMARY_INTERVAL=3600      # rollup interval in seconds (default: 36
 <h2 id="threats">Threat Detection &amp; Incident Response</h2>
 
 <h3 id="threat-signatures">Threat Signatures</h3>
-<p>The Bridge maintains a library of known threat signatures that are matched against incoming detections. Each signature defines:</p>
+<p>The Bridge keeps a library of threat signatures: 82 ship, 75 of them active by default. Each signature defines:</p>
 <ul>
-<li><strong>Frequency range:</strong> Center frequency with tolerance</li>
-<li><strong>Signal class pattern:</strong> Expected modulation/protocol type</li>
-<li><strong>Power/SNR thresholds:</strong> Minimum power level or SNR range</li>
-<li><strong>Temporal pattern:</strong> Expected duration, periodicity, or burst characteristics</li>
-<li><strong>Severity:</strong> Informational, low, medium, high, critical</li>
+<li><strong>Frequency range:</strong> a minimum and maximum frequency (or a centre frequency)</li>
+<li><strong>Signal class:</strong> compared as the one of the 16 shipped classes it maps to, so FSK, GFSK and MSK do not match each other</li>
+<li><strong>Requirements:</strong> optional <code>requires:</code> tags naming evidence the signature needs, <code>frame-evidence</code> or <code>power-above-baseline</code></li>
+<li><strong>Level:</strong> critical, high, medium or low</li>
 </ul>
-<pre><code># List all threat signatures
-curl -H "X-API-Key: $KEY" https://bridge.example.com/api/threats/list
+<p>Power ranges and burst timing are stored but not used for matching.</p>
+<pre><code># List the active threat signatures (add ?include_inactive=true for all)
+curl -H "X-API-Key: $KEY" https://bridge.example.com/api/signatures/threats/list
 
-# Seed the default signature library
-curl -X POST -H "X-API-Key: $MASTER_KEY" https://bridge.example.com/api/threats/seed
+# Add missing shipped signatures and update unedited ones
+curl -X POST -H "X-API-Key: $MASTER_KEY" https://bridge.example.com/api/signatures/threats/seed
 
-# Manually test a detection against signatures
+# Check a frequency and class against the library
 curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
-  -d '{"freq_hz":433920000,"signal_class":"fsk","power_dbm":-30,"snr_db":25}' \
-  https://bridge.example.com/api/threats/match</code></pre>
+  -d '{"freq_hz":433920000,"signal_class":"fsk"}' \
+  https://bridge.example.com/api/signatures/threats/match</code></pre>
 <p>See the <a href="api_reference.html#threats-list">API Reference: Threat Signatures</a> for full endpoint documentation.</p>
 
 <h3 id="threat-matching">Matching Process</h3>
-<p>During detection ingest, each detection is compared against active threat signatures. A match produces a <code>signature_match</code> record linking the detection to the signature. High-severity matches can automatically create incidents.</p>
+<p>Signatures are not part of the live anomaly score: the gateway scores detections as they arrive without them. They are checked on demand (the Threats tab's Test Match, or <code>POST /api/signatures/threats/match</code>), and when the bridge's scorer runs: when the bridge stores an RF anomaly itself (the high-anomaly detections of summary uploads, and the one-time backfill) and when an administrator re-scores stored RF anomalies.</p>
+<p>A detection in a signature's range (widened by about 1 MHz for the capture width) with a matching class is a <strong>band hint</strong>: it is reported as <code>low</code> and adds nothing to an anomaly's score. A signature with a <code>requires:</code> tag matches only with that evidence. When the bridge's scorer runs, a detection at least 6 dB above its frequency's stable baseline, and a clear outlier there (a z-score of 3 or more: the robust one once the frequency has 30 power samples), supplies <code>power-above-baseline</code>. A power rise shows a strong signal, not a jammer: a microwave oven near 2.45 GHz, a strong transmitter nearby or an overloaded receiver looks the same. So such a match is reported as <code>medium</code> at most, and its reason names every signature whose band the frequency is in. Nothing supplies <code>frame-evidence</code> in this release. A match is a hint, not an identification, and no match creates an incident on its own.</p>
+<p>Shipped signatures you have not edited are updated to each release's definition at startup. To use an inactive one, enable it in the Threats tab; to let one match without its required evidence, remove its <code>requires:</code> tag.</p>
 
 <h3 id="incident-lifecycle">Incident Lifecycle</h3>
-<p>Incidents follow a state machine: <code>open</code> &rarr; <code>investigating</code> &rarr; <code>resolved</code> (or <code>closed</code>). Each transition is recorded in the incident timeline.</p>
+<p>An incident has one of five statuses: <code>open</code>, <code>investigating</code>, <code>escalated</code>, <code>resolved</code> or <code>closed</code>. The usual path is <code>open</code> &rarr; <code>investigating</code> (&rarr; <code>escalated</code>) &rarr; <code>resolved</code> or <code>closed</code>, but any status can be set at any time (<code>PUT /api/incidents/{id}/status</code>). Each change is recorded in the incident timeline.</p>
 <pre><code># Create an incident manually
 curl -X POST -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
   -d '{"title":"Unknown 433 MHz transmitter","severity":"high","description":"Persistent FSK signal in secure area"}' \
@@ -508,23 +510,24 @@ curl -X POST -H "X-Session-Token: $TOKEN" -H "Content-Type: application/json" \
 <h3 id="bg-cleanup">Periodic Cleanup Details</h3>
 <p>The cleanup task (default: every 30 minutes) runs the following operations in sequence:</p>
 <ol>
-<li>Aggregate WiFi metadata into hourly buckets (rows older than 2 hours)</li>
-<li>Purge raw WiFi metadata older than 4 hours (already aggregated)</li>
+<li>Roll up raw WiFi metadata into hourly totals, whole hours only, once an hour has been over for 1 hour</li>
+<li>Purge the raw WiFi rows just rolled up</li>
 <li>Purge WiFi anomalies older than retention period</li>
 <li>Purge raw detections older than retention period</li>
 <li>Purge RF anomalies older than retention period</li>
 <li>Purge hourly summaries older than retention period</li>
 <li>Compact dismissed WiFi anomalies (keep most recent per BSSID)</li>
-<li>Purge old BT devices and anomalies</li>
-<li>Purge old Zigbee devices</li>
+<li>Roll up raw BT device rows the same way once an hour has been over for 4 hours, then purge them and old BT anomalies</li>
+<li>Roll up and purge raw Zigbee device rows the same way</li>
 <li>Clean up expired config snapshots</li>
 <li>Clean up security state (rate limits, lockouts, expired OIDC/TOTP records)</li>
-<li>Roll up raw detections into hourly summaries (for non-summarizing nodes)</li>
-<li>Roll up IQ metadata into capture sessions</li>
+<li>Roll up raw detections into hourly summaries (for non-summarizing nodes); a stored summary is never replaced by one that counts fewer detections</li>
+<li>Roll up IQ metadata into capture sessions, for each hour once it is over; captures of that hour found later complete its session</li>
 <li>Deduplicate FHSS events into summaries</li>
-<li>Run device lifecycle daily rollup and archive stale devices</li>
+<li>Run the device lifecycle daily rollup (today and the two days before, from the hourly Bluetooth and Zigbee totals and the raw rows not rolled up yet) and archive stale devices</li>
 </ol>
-<p>Configure retention with <code>BRIDGE_RETENTION_DAYS=90</code> (default). Each step uses 10k-row batch deletes to avoid write lock starvation.</p>
+<p>Configure retention with <code>BRIDGE_RETENTION_DAYS=90</code> (default). The purges of raw detections, WiFi rows and Zigbee rows delete in batches, to avoid write lock starvation.</p>
+<p>RF detection summaries (<code>detection_summaries_hourly</code>, <code>rf_summary_components</code>) and their generation records are not purged: they are kept beyond <code>BRIDGE_RETENTION_DAYS</code>. A node that sends versioned summaries can resend an hour it has not seen acknowledged, and the bridge must still know that hour to answer it.</p>
 
 <h3 id="bg-materializer">Spectrum Materializer</h3>
 <p>The materializer maintains a pre-computed view of spectrum data (<code>spectrum_all</code>) for fast dashboard queries. It supports both incremental refreshes (new data since last refresh) and full rebuilds.</p>
@@ -908,6 +911,7 @@ curl -H "X-API-Key: $MASTER_KEY" \
 <tr><td><code>admin_update_detection_config</code></td><td>Detection thresholds changed</td></tr>
 <tr><td><code>admin_whitelist_add</code></td><td>AP added to WiFi whitelist</td></tr>
 <tr><td><code>admin_create_webhook</code></td><td>New webhook configured</td></tr>
+<tr><td><code>admin_rotate_webhook_secret</code></td><td>Webhook signing secret replaced</td></tr>
 <tr><td><code>bulk_dismiss_rf</code></td><td>Bulk RF anomaly dismissal</td></tr>
 </table>
 
@@ -924,6 +928,10 @@ curl -X POST -H "X-API-Key: $MASTER_KEY" -H "Content-Type: application/json" \
 # Test webhook delivery
 curl -X POST -H "X-API-Key: $MASTER_KEY" \
   https://bridge.example.com/api/admin/webhooks/wh_abc123/test
+
+# Give a webhook a new signing secret (shown once, in signing_secret)
+curl -X POST -H "X-API-Key: $MASTER_KEY" \
+  https://bridge.example.com/api/admin/webhooks/wh_abc123/rotate-secret
 
 # Check retry queue
 curl -H "X-API-Key: $MASTER_KEY" \
@@ -1006,7 +1014,7 @@ curl -X DELETE -H "X-API-Key: $MASTER_KEY" \
 </table>
 
 <hr style="margin:40px 0;border-color:var(--border);">
-<p style="color:var(--text-secondary);font-size:12px;">The Bridge v4.0.0 Operations Guide &mdash; <a href="api_reference.html">API Reference</a> &middot; <a href="deployment_guide.html">Deployment Guide</a> &middot; <a href="/documentation/">Documentation Index</a></p>
+<p style="color:var(--text-secondary);font-size:12px;">SigRift Operations Guide &mdash; <a href="api_reference.html">API Reference</a> &middot; <a href="deployment_guide.html">Deployment Guide</a> &middot; <a href="/documentation/">Documentation Index</a></p>
 </main>
 </div>
 </body>

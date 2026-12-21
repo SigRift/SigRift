@@ -10,7 +10,18 @@
     var API = '/api/signatures';
     var refreshInterval = null;
     var expandedSigId = null;
-    var currentFilters = { category: '', level: '', search: '' };
+    var currentFilters = { category: '', level: '', search: '', inactive: false };
+
+    // The classes the shipped scanner reports (sigrift.lib.taxonomy_open).
+    var SHIPPED_CLASSES = ['noise', 'tone', 'am', 'fm', 'ask', 'psk', 'qam', 'fsk', 'gfsk', 'msk',
+        'ofdm', 'lora-css', 'dsss', 'adsb', 'fpv-analog', 'pocsag'];
+
+    // Evidence a signature can require (`requires:<evidence>` tags).
+    var EVIDENCE_LABELS = {
+        'frame-evidence': 'frame evidence',
+        'power-above-baseline': 'power above baseline'
+    };
+    var REQUIREMENT_TIP = 'This signature matches only with that evidence; frequency and signal class alone cannot identify it.';
 
     // ── Auth ─────────────────────────────────────────────────────────
 
@@ -85,6 +96,34 @@
             esc(level || '') + '</span>';
     }
 
+    function neutralBadge(text) {
+        return '<span style="border:1px solid var(--border-color);color:var(--text-secondary);padding:1px 6px;border-radius:4px;font-size:0.8em;">' +
+            esc(text) + '</span>';
+    }
+
+    /* The API sends active as 1/0 (or true/false). */
+    function isActive(sig) {
+        return !(sig.active === false || sig.active === 0 || sig.active === '0');
+    }
+
+    /* Evidence names from the signature's `requires:` tags. */
+    function requirements(sig) {
+        var tags = Array.isArray(sig.tags) ? sig.tags : [];
+        return tags.filter(function (t) { return typeof t === 'string' && t.indexOf('requires:') === 0; })
+            .map(function (t) { return t.slice('requires:'.length); });
+    }
+
+    function evidenceLabel(name) {
+        return EVIDENCE_LABELS[name] || String(name).replace(/-/g, ' ');
+    }
+
+    function requirementBadges(names) {
+        return names.map(function (name) {
+            return ' <span title="' + esc(REQUIREMENT_TIP) + '" style="border:1px dashed var(--border-color);color:var(--text-secondary);padding:1px 6px;border-radius:4px;font-size:0.75em;white-space:nowrap;">' +
+                esc('Needs ' + evidenceLabel(name)) + '</span>';
+        }).join('');
+    }
+
     // ── Stats Bar ────────────────────────────────────────────────────
 
     function refreshStats() {
@@ -97,17 +136,29 @@
                 if (el) el.textContent = data.total != null ? data.total : '--';
                 el = document.getElementById('threat-stat-threats');
                 if (el) el.textContent = data.threat_count != null ? data.threat_count : '--';
+                el = document.getElementById('threat-stat-split');
+                if (el) {
+                    // Active signatures that need frame evidence cannot match:
+                    // nothing passes that evidence to matching in this release.
+                    var waiting = data.threat_needs_frame_evidence_count || 0;
+                    el.textContent = data.threat_count != null
+                        ? data.threat_count + ' active' +
+                            (waiting ? ' (' + waiting + ' waiting for frame evidence)' : '') +
+                            ' \u00b7 ' + (data.threat_inactive_count || 0) + ' inactive'
+                        : '--';
+                    el.title = waiting
+                        ? 'Signatures that need decoded Wi-Fi, Bluetooth, 802.15.4 or drone-link frames do not match yet: nothing in this release supplies frame evidence to signature matching.'
+                        : '';
+                }
 
-                // Category breakdown
+                // Category breakdown (plain text: textContent needs no escaping)
                 var catEl = document.getElementById('threat-stat-categories');
                 if (catEl && data.by_threat_category) {
                     var cats = data.by_threat_category;
                     var parts = [];
-                    for (var c in cats) {
-                        if (cats.hasOwnProperty(c) && cats[c] > 0) {
-                            parts.push(esc(c.replace(/_/g, ' ')) + ': ' + cats[c]);
-                        }
-                    }
+                    Object.keys(cats).sort().forEach(function (c) {
+                        if (cats[c] > 0) parts.push(c.replace(/_/g, ' ') + ': ' + cats[c]);
+                    });
                     catEl.textContent = parts.length > 0 ? parts.join(', ') : 'none';
                 }
 
@@ -131,6 +182,7 @@
         var params = [];
         if (currentFilters.category) params.push('threat_category=' + encodeURIComponent(currentFilters.category));
         if (currentFilters.level) params.push('threat_level=' + encodeURIComponent(currentFilters.level));
+        if (currentFilters.inactive) params.push('include_inactive=true');
         var qs = params.length > 0 ? '?' + params.join('&') : '';
 
         fetch(API + '/threats/list' + qs, { headers: authHeaders() })
@@ -154,7 +206,16 @@
 
                 if (items.length === 0) {
                     tbody.innerHTML = '';
-                    if (empty) empty.style.display = '';
+                    if (empty) {
+                        if (currentFilters.category || currentFilters.level || currentFilters.search) {
+                            empty.textContent = 'No threat signatures match these filters';
+                        } else if (!currentFilters.inactive) {
+                            empty.textContent = 'No active threat signatures \u2014 tick "Show inactive" to list disabled ones, or click "Seed Defaults" to add the curated threat signatures';
+                        } else {
+                            empty.textContent = 'No threat signatures \u2014 click "Seed Defaults" to add the curated threat signatures';
+                        }
+                        empty.style.display = '';
+                    }
                     return;
                 }
                 if (empty) empty.style.display = 'none';
@@ -169,16 +230,16 @@
                     } else if (sig.center_freq_hz != null) {
                         freqRange = fmtFreq(sig.center_freq_hz);
                     }
-                    var active = sig.active !== false;
+                    var active = isActive(sig);
 
-                    html += '<tr' + rowClass + ' data-id="' + esc(id) + '" style="cursor:pointer;">' +
-                        '<td>' + esc(sig.name) + '</td>' +
+                    html += '<tr' + rowClass + ' data-id="' + esc(id) + '" style="cursor:pointer;' + (active ? '' : 'opacity:0.55;') + '">' +
+                        '<td>' + esc(sig.name) + requirementBadges(requirements(sig)) + '</td>' +
                         '<td>' + categoryBadge(sig.threat_category) + '</td>' +
                         '<td>' + levelBadge(sig.threat_level) + '</td>' +
                         '<td>' + esc(sig.signal_class || '--') + '</td>' +
                         '<td>' + esc(freqRange || '--') + '</td>' +
                         '<td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(sig.description || '') + '</td>' +
-                        '<td><span style="color:' + (active ? 'var(--accent-green)' : 'var(--accent-red)') + ';">' + (active ? 'Active' : 'Inactive') + '</span></td>' +
+                        '<td><span style="color:' + (active ? 'var(--accent-green)' : 'var(--text-dim)') + ';">' + (active ? 'Active' : 'Inactive') + '</span></td>' +
                         '</tr>';
 
                     if (expandedSigId === id) {
@@ -235,6 +296,9 @@
 
     function renderDetail(panel, sig) {
         var id = sig.id || sig.sig_id || '';
+        var active = isActive(sig);
+        var isSeed = sig.source === 'seed';
+        var needs = requirements(sig);
         var html = '';
 
         // Full details grid
@@ -246,7 +310,8 @@
         html += '<div><strong>Signal Class:</strong> ' + esc(sig.signal_class || '--') + '</div>';
         html += '<div><strong>Category:</strong> ' + categoryBadge(sig.threat_category) + '</div>';
         html += '<div><strong>Level:</strong> ' + levelBadge(sig.threat_level) + '</div>';
-        html += '<div><strong>Active:</strong> ' + (sig.active !== false ? 'Yes' : 'No') + '</div>';
+        html += '<div><strong>Active:</strong> ' + (active ? 'Yes' : 'No') + '</div>';
+        if (needs.length) html += '<div><strong>Requires:</strong>' + requirementBadges(needs) + '</div>';
         html += '</div>';
 
         html += '<div>';
@@ -271,9 +336,11 @@
         html += '<div style="background:var(--bg-secondary);padding:12px;border-radius:6px;border:1px solid var(--border-color);">';
         html += '<h4 style="margin:0 0 8px;">Test Parameter Match</h4>';
         html += '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;">';
-        html += '<div><label style="font-size:0.8em;">Freq (Hz)</label><br><input type="number" id="threat-test-freq-' + esc(id) + '" class="form-input" placeholder="e.g. 2437000000" style="width:140px;"></div>';
-        html += '<div><label style="font-size:0.8em;">Signal Class</label><br><input type="text" id="threat-test-class-' + esc(id) + '" class="form-input" placeholder="e.g. wifi" style="width:120px;"></div>';
-        html += '<div><label style="font-size:0.8em;">Power (dBm)</label><br><input type="number" id="threat-test-power-' + esc(id) + '" class="form-input" placeholder="e.g. -30" style="width:100px;"></div>';
+        html += '<div><label style="font-size:0.8em;">Freq (Hz) *</label><br><input type="number" id="threat-test-freq-' + esc(id) + '" class="form-input" placeholder="e.g. 433920000" required style="width:140px;"></div>';
+        html += '<div><label style="font-size:0.8em;">Signal Class</label><br><select id="threat-test-class-' + esc(id) + '" class="form-input" style="width:120px;">' +
+            '<option value="">(any)</option>' +
+            SHIPPED_CLASSES.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') +
+            '</select></div>';
         html += '<button class="btn btn-sm btn-primary" id="threat-test-btn-' + esc(id) + '">Test Match</button>';
         html += '</div>';
         html += '<div id="threat-test-result-' + esc(id) + '" style="margin-top:8px;"></div>';
@@ -283,14 +350,20 @@
         html += '<div style="background:var(--bg-secondary);padding:12px;border-radius:6px;border:1px solid var(--border-color);">';
         html += '<h4 style="margin:0 0 8px;">Edit Signature</h4>';
         html += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">';
-        html += '<div><label style="font-size:0.8em;">Name</label><input type="text" id="threat-edit-name-' + esc(id) + '" class="form-input" value="' + esc(sig.name || '') + '" style="width:100%;"></div>';
+        html += '<div><label style="font-size:0.8em;">Name</label><input type="text" id="threat-edit-name-' + esc(id) + '" class="form-input" value="' + esc(sig.name || '') + '"' +
+            (isSeed ? ' readonly title="Shipped signatures keep their name"' : '') + ' style="width:100%;"></div>';
         html += '<div><label style="font-size:0.8em;">Signal Class</label><input type="text" id="threat-edit-class-' + esc(id) + '" class="form-input" value="' + esc(sig.signal_class || '') + '" style="width:100%;"></div>';
         html += '<div><label style="font-size:0.8em;">Description</label><input type="text" id="threat-edit-desc-' + esc(id) + '" class="form-input" value="' + esc(sig.description || '') + '" style="width:100%;"></div>';
         html += '<div><label style="font-size:0.8em;">Source</label><input type="text" id="threat-edit-source-' + esc(id) + '" class="form-input" value="' + esc(sig.source || '') + '" style="width:100%;"></div>';
         html += '</div>';
         html += '<div style="margin-top:8px;display:flex;gap:8px;">';
         html += '<button class="btn btn-sm btn-primary" id="threat-edit-save-' + esc(id) + '">Save</button>';
-        html += '<button class="btn btn-sm" style="color:var(--accent-red);" id="threat-delete-btn-' + esc(id) + '">Delete</button>';
+        html += '<button class="btn btn-sm" id="threat-toggle-active-' + esc(id) + '">' + (active ? 'Disable' : 'Enable') + '</button>';
+        if (isSeed) {
+            html += '<span style="font-size:0.8em;color:var(--text-dim);align-self:center;">Shipped signature: disable it rather than delete it (a deleted one returns at the next start).</span>';
+        } else {
+            html += '<button class="btn btn-sm" style="color:var(--accent-red);" id="threat-delete-btn-' + esc(id) + '">Delete</button>';
+        }
         html += '</div>';
         html += '</div>';
         html += '</div>';
@@ -303,11 +376,14 @@
             testBtn.addEventListener('click', function () {
                 var freq = document.getElementById('threat-test-freq-' + id);
                 var cls = document.getElementById('threat-test-class-' + id);
-                var pwr = document.getElementById('threat-test-power-' + id);
-                var body = {};
-                if (freq && freq.value) body.freq_hz = parseFloat(freq.value);
-                if (cls && cls.value) body.signal_class = cls.value.trim();
-                if (pwr && pwr.value) body.power_dbm = parseFloat(pwr.value);
+                var el = document.getElementById('threat-test-result-' + id);
+                var freqHz = freq && freq.value ? parseFloat(freq.value) : NaN;
+                if (!(freqHz > 0)) {
+                    if (el) el.textContent = 'Enter a frequency to test.';
+                    return;
+                }
+                var body = { freq_hz: freqHz };
+                if (cls && cls.value) body.signal_class = cls.value;
 
                 fetch(API + '/threats/match', {
                     method: 'POST',
@@ -316,24 +392,33 @@
                 })
                     .then(function (r) { return r.ok ? r.json() : null; })
                     .then(function (result) {
-                        var el = document.getElementById('threat-test-result-' + id);
                         if (!el || !result) return;
-                        if (result.matched) {
-                            var matchHtml = '<div style="color:var(--accent-red);font-weight:600;">' + esc(result.count) + ' match(es) found:</div>';
-                            result.matches.forEach(function (m) {
-                                matchHtml += '<div style="margin-top:4px;padding:4px 8px;background:var(--bg-tertiary);border-radius:4px;">' +
-                                    esc(m.name) + ' — ' + levelBadge(m.threat_level) + ' — score: ' + (m.match_score != null ? (m.match_score * 100).toFixed(0) + '%' : 'N/A') +
-                                    '</div>';
-                            });
-                            el.innerHTML = matchHtml;
-                        } else {
-                            el.innerHTML = '<span style="color:var(--accent-green);">No matches</span>';
-                        }
+                        el.innerHTML = renderTestMatch(result, id);
                     })
                     .catch(function (e) {
-                        var el = document.getElementById('threat-test-result-' + id);
                         if (el) el.innerHTML = '<span style="color:var(--accent-red);">Error: ' + esc(e.message) + '</span>';
                     });
+            });
+        }
+
+        // Wire enable/disable
+        var toggleBtn = document.getElementById('threat-toggle-active-' + id);
+        if (toggleBtn) {
+            toggleBtn.addEventListener('click', function () {
+                fetch(API + '/' + encodeURIComponent(id), {
+                    method: 'PUT',
+                    headers: getAuthHeaders(),
+                    body: JSON.stringify({ active: !active })
+                })
+                    .then(function (r) {
+                        if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+                        return r.json();
+                    })
+                    .then(function () {
+                        refreshThreats();
+                        refreshStats();
+                    })
+                    .catch(function (e) { alert('Failed to save: ' + e.message); });
             });
         }
 
@@ -346,7 +431,7 @@
                 var classEl = document.getElementById('threat-edit-class-' + id);
                 var descEl = document.getElementById('threat-edit-desc-' + id);
                 var sourceEl = document.getElementById('threat-edit-source-' + id);
-                if (nameEl && nameEl.value.trim()) updates.name = nameEl.value.trim();
+                if (!isSeed && nameEl && nameEl.value.trim()) updates.name = nameEl.value.trim();
                 if (classEl) updates.signal_class = classEl.value.trim();
                 if (descEl) updates.description = descEl.value.trim();
                 if (sourceEl) updates.source = sourceEl.value.trim();
@@ -388,6 +473,40 @@
         }
     }
 
+    /* Test Match result: band hints and evidence-corroborated matches, then
+     * the signatures that need evidence this test cannot supply. Neutral
+     * colours: a band hint is not an identification. */
+    function renderTestMatch(result, ownId) {
+        var html = '';
+        var matches = Array.isArray(result.matches) ? result.matches : [];
+        var needs = Array.isArray(result.needs_evidence) ? result.needs_evidence : [];
+        if (result.note) html += '<div style="color:var(--text-dim);">' + esc(result.note) + '</div>';
+        if (result.matched && matches.length) {
+            html += '<div style="font-weight:600;">' + esc(result.count) +
+                (result.count === 1 ? ' signature covers' : ' signatures cover') +
+                ' this band and class \u2014 band hints, not identifications</div>';
+            matches.forEach(function (m) {
+                var kind = m.match_kind === 'corroborated' ? levelBadge(m.reported_level) : neutralBadge('band hint');
+                html += '<div style="margin-top:4px;padding:4px 8px;background:var(--bg-tertiary);border-radius:4px;">' +
+                    esc(m.name) + ' \u2014 ' + esc((m.threat_category || '').replace(/_/g, ' ')) + ' ' + kind +
+                    ' <span style="color:var(--text-dim);font-size:0.85em;">nominal: ' + esc(m.threat_level || '--') + '</span>' +
+                    (m.id && m.id === ownId ? ' <strong>(this signature)</strong>' : '') +
+                    '</div>';
+            });
+        } else {
+            html += '<div>No signature covers this band and class</div>';
+        }
+        if (needs.length) {
+            html += '<div style="margin-top:8px;color:var(--text-secondary);">Needs evidence this test cannot supply: ' +
+                needs.map(function (n) {
+                    var req = Array.isArray(n.requires) ? n.requires.map(evidenceLabel).join(', ') : '';
+                    return esc(n.name) + (req ? ' (' + esc(req) + ')' : '') +
+                        (n.id && n.id === ownId ? ' <strong>(this signature)</strong>' : '');
+                }).join('; ') + '</div>';
+        }
+        return html;
+    }
+
     // ── Create Signature ────────────────────────────────────────────
 
     function createSignature() {
@@ -412,17 +531,18 @@
 
         if (centerFreq) formData.append('center_freq_hz', centerFreq);
 
-        // Encode threat-specific fields as tags JSON for storage
-        var tags = [];
-        if (threatCategory) tags.push('threat_category:' + threatCategory);
-        if (threatLevel) tags.push('threat_level:' + threatLevel);
-        if (freqMin) tags.push('freq_min_hz:' + freqMin);
-        if (freqMax) tags.push('freq_max_hz:' + freqMax);
-        if (powerMin) tags.push('power_min_dbm:' + powerMin);
-        if (powerMax) tags.push('power_max_dbm:' + powerMax);
-        if (burstDuration) tags.push('burst_duration_ms:' + burstDuration);
-        if (burstInterval) tags.push('burst_interval_ms:' + burstInterval);
-        formData.append('tags', JSON.stringify(tags));
+        // The threat fields go as fields the API stores and validates: as
+        // tags they left the signature without a category, so it was never
+        // listed here or matched.
+        if (threatCategory) formData.append('threat_category', threatCategory);
+        if (threatLevel) formData.append('threat_level', threatLevel);
+        if (freqMin) formData.append('freq_min_hz', freqMin);
+        if (freqMax) formData.append('freq_max_hz', freqMax);
+        if (powerMin) formData.append('power_min_dbm', powerMin);
+        if (powerMax) formData.append('power_max_dbm', powerMax);
+        if (burstDuration) formData.append('burst_duration_ms', burstDuration);
+        if (burstInterval) formData.append('burst_interval_ms', burstInterval);
+        formData.append('tags', JSON.stringify(threatCategory ? ['threat', threatCategory] : []));
         formData.append('source', 'manual_threat');
 
         // Use auth headers without Content-Type (FormData sets it)
@@ -438,7 +558,12 @@
             body: formData
         })
             .then(function (r) {
-                if (!r.ok) throw new Error(r.status + ' ' + r.statusText);
+                if (!r.ok) {
+                    // Say which field the bridge refused, when it says.
+                    return r.json().catch(function () { return {}; }).then(function (d) {
+                        throw new Error(d && typeof d.detail === 'string' ? d.detail : r.status + ' ' + r.statusText);
+                    });
+                }
                 return r.json();
             })
             .then(function () {
@@ -480,7 +605,7 @@
     // ── Seed Defaults ───────────────────────────────────────────────
 
     function seedDefaults() {
-        if (!confirm('Seed the default threat signatures? This will add curated signatures to the library.')) return;
+        if (!confirm('Seed the default threat signatures? This adds any curated signature missing from the library and updates the ones you have not edited to this release.')) return;
         fetch(API + '/threats/seed', {
             method: 'POST',
             headers: getAuthHeaders()
@@ -490,7 +615,10 @@
                 return r.json();
             })
             .then(function (d) {
-                alert('Seeded ' + (d.seeded || 0) + ' threat signatures');
+                var rec = d.reconciled || {};
+                var kept = Array.isArray(rec.kept) ? rec.kept.length : 0;
+                alert('Added ' + (d.seeded || 0) + ' threat signatures; updated ' + (rec.updated || 0) +
+                    ' to this release' + (kept ? '; ' + kept + ' left as they are (edited locally, or their new name is taken)' : ''));
                 refreshThreats();
                 refreshStats();
             })
@@ -513,6 +641,12 @@
         var lvlFilter = document.getElementById('threat-filter-level');
         if (lvlFilter) lvlFilter.addEventListener('change', function () {
             currentFilters.level = lvlFilter.value;
+            refreshThreats();
+        });
+
+        var inactiveToggle = document.getElementById('threat-show-inactive');
+        if (inactiveToggle) inactiveToggle.addEventListener('change', function () {
+            currentFilters.inactive = !!inactiveToggle.checked;
             refreshThreats();
         });
 

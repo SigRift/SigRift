@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 os.environ.setdefault("BRIDGE_CSRF", "disabled")
 
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -71,6 +72,27 @@ def make_detection(
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True, scope="session")
+def _worker_private_tempdir(tmp_path_factory: pytest.TempPathFactory):
+    """``tempfile.gettempdir()`` private to this test process (xdist worker).
+
+    Every lifespan started with no users and no BRIDGE_ADMIN_PASSWORD writes
+    the generated admin password at one fixed name there.  Workers sharing
+    the system temp dir would race for that name, and a start that cannot
+    write the file refuses to run.  Tests that need their own temp dir still
+    monkeypatch ``tempfile.tempdir``, which restores this value.
+    """
+    saved = tempfile.tempdir
+    # mktemp first: pytest's base temp dir is then already fixed from the
+    # real temp dir, not from the one set here.
+    private = tmp_path_factory.mktemp("gettempdir")
+    tempfile.tempdir = str(private)
+    try:
+        yield private
+    finally:
+        tempfile.tempdir = saved
+
 
 @pytest.fixture
 def detection_store(tmp_path: Path) -> DetectionStore:

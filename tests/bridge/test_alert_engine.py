@@ -549,6 +549,48 @@ class TestDetectionTriggersRules:
         data = resp.json()
         assert data["accepted"] is True
 
+    def test_ingest_evaluates_a_bandwidth_condition_as_the_dry_run_does(
+        self, client: TestClient, registered_node: str, persistence,
+    ):
+        create = client.post("/api/alerts/rules/conditions", json={
+            "name": "Wideband",
+            "severity": "warning",
+            "conditions": [
+                {"field": "bandwidth_hz", "operator": "gt", "value": 1e6},
+            ],
+            "cooldown_seconds": 0,
+        })
+        rule_id = create.json()["rule_id"]
+
+        now = datetime.now(timezone.utc)
+        resp = client.post("/api/detections/batch", json={
+            "node_id": registered_node,
+            "period_start": (now - timedelta(minutes=5)).isoformat(),
+            "period_end": now.isoformat(),
+            "detections": [
+                {"node_id": registered_node, "signal_class": "ofdm",
+                 "confidence": 0.9, "family": "OFDM", "freq_hz": 2437e6,
+                 "bandwidth_hz": 2e6},
+                {"node_id": registered_node, "signal_class": "fsk",
+                 "confidence": 0.9, "family": "FSK", "freq_hz": 433.92e6,
+                 "bandwidth_hz": 200e3},
+            ],
+        })
+        assert resp.status_code == 201
+
+        fired = [
+            a for a in persistence.get_alerts() if a["name"] == "rule_Wideband"
+        ]
+        assert len(fired) == 1
+        assert "ofdm at 2437.00 MHz" in fired[0]["message"]
+        assert persistence.get_alert_rules()[0]["trigger_count"] == 1
+
+        dry_run = client.post(
+            f"/api/alerts/rules/conditions/{rule_id}/test",
+            json={"minutes": 60, "limit": 1000},
+        )
+        assert dry_run.json()["matches"] == 1
+
 
 class TestDryRunTest:
     """POST /api/alerts/rules/conditions/{rule_id}/test -- dry run."""

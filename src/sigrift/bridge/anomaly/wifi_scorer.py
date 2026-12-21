@@ -435,6 +435,45 @@ _MANAGEMENT_FRAME_TYPES = frozenset(
     }
 )
 
+#: Frames an access point sends on its own channel, naming its network.
+_AP_FRAME_TYPES = frozenset({"beacon", "probe_resp", "probe_response"})
+
+
+def _batch_network_metadata(
+    recs: list[dict[str, Any]],
+) -> tuple[str, int, str, str]:
+    """SSID, channel, band and security of one BSSID's records in a batch.
+
+    Only beacons and probe responses carry the SSID and security, so each
+    is the first non-empty value.  A data frame's channel is the one the
+    radio was tuned to, which can be the adjacent one: the channel is the
+    most common among beacons and probe responses, else among all frames
+    (a tie goes to the first seen).
+    """
+    ssid = next((r["ssid"] for r in recs if r.get("ssid")), "")
+    security = next((r["security"] for r in recs if r.get("security")), "")
+
+    def _channels(frames: list[dict[str, Any]]) -> Counter:
+        counts: Counter = Counter()
+        for r in frames:
+            ch = r.get("channel", 0)
+            if isinstance(ch, int) and not isinstance(ch, bool) and ch > 0:
+                counts[ch] += 1
+        return counts
+
+    counts = _channels([r for r in recs if r.get("frame_type", "") in _AP_FRAME_TYPES])
+    if not counts:
+        counts = _channels(recs)
+    if not counts:
+        return ssid, 0, recs[0].get("band", "2.4GHz"), security
+    channel = counts.most_common(1)[0][0]
+    band = next(
+        (r.get("band", "2.4GHz") for r in recs if r.get("channel", 0) == channel),
+        "2.4GHz",
+    )
+    return ssid, channel, band, security
+
+
 #: Deauthentication and disassociation frames for one network (BSSID) in
 #: one upload that raise a ``wifi_deauth_flood`` warning, whatever the
 #: anomaly score.  Detection-config key ``wifi_deauth_flood_threshold``;
@@ -474,6 +513,38 @@ def deauth_frames(record: dict[str, Any]) -> int:
     if isinstance(hint, int) and not isinstance(hint, bool) and hint > 0:
         count += hint
     return count
+
+
+#: Upper bound on an edge summary's frame or client count, so an absurd
+#: value cannot overflow an SQLite integer.
+_SUMMARY_COUNT_CAP = 1_000_000
+
+
+def _summary_hint(record: dict[str, Any], key: str) -> int:
+    """A positive integer count *key* carried by a summary record, else 0."""
+    if record.get("frame_type", "") != "summary":
+        return 0
+    hint = record.get(key, 0)
+    if isinstance(hint, int) and not isinstance(hint, bool) and hint > 0:
+        return min(hint, _SUMMARY_COUNT_CAP)
+    return 0
+
+
+def summary_frames(record: dict[str, Any]) -> int:
+    """How many frames *record* stands for.
+
+    A raw record is one frame.  A summary record (``frame_type`` "summary")
+    carries the edge's frame count for its network as ``_frame_count``.
+    """
+    return _summary_hint(record, "_frame_count") or 1
+
+
+def summary_clients(record: dict[str, Any]) -> int:
+    """The edge's client count carried by a summary record (``_client_count``).
+
+    Raw records name their client in ``client_mac`` instead: 0.
+    """
+    return _summary_hint(record, "_client_count")
 
 
 def deauth_counts_by_bssid(records: list[dict[str, Any]]) -> dict[str, int]:
@@ -607,18 +678,15 @@ class WifiAnomalyScorer:
             # Aggregate
             signals = [r.get("signal_dbm", 0.0) for r in recs]
             mean_signal = sum(signals) / len(signals) if signals else 0.0
-            unique_clients = len(
-                {r.get("client_mac", "") for r in recs if r.get("client_mac")}
+            unique_clients = max(
+                len({r.get("client_mac", "") for r in recs if r.get("client_mac")}),
+                max(summary_clients(r) for r in recs),
             )
             retry_flags = [r.get("retry_flag", 0) for r in recs]
             retry_rate = sum(retry_flags) / len(retry_flags) if retry_flags else 0.0
 
-            # Use first record for metadata
             first = recs[0]
-            ssid = first.get("ssid", "")
-            channel = first.get("channel", 0)
-            band = first.get("band", "2.4GHz")
-            security = first.get("security", "")
+            ssid, channel, band, security = _batch_network_metadata(recs)
 
             # Enrichment metrics
             noise_vals = [
@@ -636,7 +704,7 @@ class WifiAnomalyScorer:
                 r.get("channel_width", 0) for r in recs if r.get("channel_width", 0) > 0
             ]
             max_channel_width = max(ch_widths) if ch_widths else 0
-            frame_count = len(recs)
+            frame_count = sum(summary_frames(r) for r in recs)
             deauth_count = sum(deauth_frames(r) for r in recs)
             frame_type_counts = dict(
                 Counter(

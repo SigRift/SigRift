@@ -2,8 +2,9 @@
 
 The bridge re-derives ``family`` on ingest with ``normalize_family``. Six of
 the open-default names (ask, psk, qam, fsk, msk, dsss) are not canonical
-classes, so they used to come back "UNKNOWN" and could trip the
-"Novel Signal Detected" alert rule.
+classes, so they used to come back "UNKNOWN" and could trip the default
+family-UNKNOWN alert rule ("Unrecognised Class Label"; "Novel Signal
+Detected" on installs set up before v0.2.2).
 """
 
 from __future__ import annotations

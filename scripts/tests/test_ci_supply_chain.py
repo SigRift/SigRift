@@ -191,7 +191,7 @@ def test_release_signs_the_stamped_installer(tmp_path):
 
 def test_no_doc_or_workflow_uses_an_identity_regexp_or_pipe_to_shell():
     paths = list(ROOT.glob("*.md")) + list(WORKFLOWS.glob("*.yml"))
-    paths += [ROOT / "scripts" / "install-release.sh"]
+    paths += [ROOT / "scripts" / "install-release.sh", ROOT / "scripts" / "release_notes.py"]
     for path in paths:
         text = path.read_text()
         assert "certificate-identity-regexp" not in text, path.name

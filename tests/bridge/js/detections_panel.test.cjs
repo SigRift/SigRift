@@ -247,12 +247,37 @@ test('every grouping the page offers groups anomalies by the stored value, with 
     assert.deepEqual(labels(f), expected.signal_class);
 });
 
+test('node names every object inherits are listed like any other in the feed, the anomaly groups and the filter values', async () => {
+    const feed = [{ signal_class: 'fm', freq_band: '433.92 MHz', node_id: '__proto__', baseline_status: 'constructor' },
+        { signal_class: 'fm', freq_band: '433.92 MHz', node_id: 'edge-1', baseline_status: 'constructor' }];
+    const anomalies = [{ id: 1, detection_id: 'a1', signal_class: 'dmr', node_id: '__proto__', anomaly_score: 0.5 },
+        { id: 2, detection_id: 'a2', signal_class: 'dmr', node_id: 'constructor', anomaly_score: 0.6 },
+        { id: 3, detection_id: 'a3', signal_class: 'fm', node_id: 'toString', anomaly_score: 0.7 }];
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=50')) return { detections: feed };
+        if (url.startsWith('/api/detections/anomalies?limit=50')) return { anomalies, total: 3 };
+        return undefined;
+    } });
+    await f.tick(2000);
+    const row = f.el('det-feed-tbody').querySelector('.det-feed-row');
+    assert.equal(row.querySelectorAll('td')[2].textContent, '__proto__, edge-1');
+    assert.equal(row.querySelector('.baseline-badge').textContent, 'constructor');
+    change(f, f.el('rf-anomaly-group-select'), 'signal_class');
+    const dmr = cards(f).find(card => card.querySelector('strong').textContent === 'dmr');
+    assert.ok(dmr.textContent.includes('Nodes: __proto__, constructor'), dmr.textContent);
+    change(f, f.el('rf-anomaly-group-select'), '');
+    change(f, f.el('rf-anomaly-filter-key'), 'node_id');
+    assert.deepEqual(f.el('rf-anomaly-filter-val').options.map(o => o.value), ['', '__proto__', 'constructor', 'toString']);
+    change(f, f.el('rf-anomaly-filter-val'), 'constructor');
+    assert.equal(f.el('anomaly-count-badge').textContent, '1 / 3');
+});
+
 test('a group label names the radio band of its frequency', async () => {
     const bands = [[0.01, 'VLF'], [0.1, 'LF'], [1, 'MF'], [27.185, 'CB 27 MHz'], [14, 'HF'], [50, 'VHF Low'], [100, 'FM Broadcast'],
         [121.5, 'Aviation VHF'], [146, '2m Amateur'], [160, 'VHF Business'], [140, 'VHF High'], [200, 'VHF'], [315.05, 'ISM 315 MHz'],
-        [300, 'Military UHF'], [405, 'UHF SATCOM'], [433.92, 'ISM 433 MHz'], [445, '70cm Amateur'], [460, 'UHF Business'],
+        [300, 'UHF 225–400 MHz'], [405, 'UHF SATCOM'], [433.92, 'ISM 433 MHz'], [445, '70cm Amateur'], [460, 'UHF Business'],
         [600, 'UHF TV'], [868, 'ISM 868 MHz'], [915, 'ISM 915 MHz'], [800, 'Cellular 700-900'], [1090.05, 'ADS-B 1090'],
-        [1000, 'L-Band Aero'], [1250, '23cm Amateur'], [1540, 'L-Band SATCOM'], [1575.42, 'GPS/GNSS L1'], [1900, 'Cellular AWS/PCS'],
+        [1000, 'L-Band Aero'], [1250, '23cm Amateur'], [1540, 'L-Band SATCOM'], [1575.42, 'GNSS L1 band (1559–1610 MHz)'], [1900, 'Cellular AWS/PCS'],
         [2437, 'ISM 2.4 GHz'], [2600, 'BRS/EBS 2.5 GHz'], [2300, 'UHF'], [3500, '5G C-Band'], [5500, 'ISM 5 GHz'],
         [6500, 'WiFi 6E / 6 GHz'], [10000, 'SHF'], [40000, 'EHF']];
     const anomalies = bands.map(([mhz], i) => ({ id: i + 1, detection_id: 'd' + i, signal_class: 'c' + i, anomaly_score: 0.5, freq_hz: mhz * 1e6 }));
@@ -262,6 +287,30 @@ test('a group label names the radio band of its frequency', async () => {
     assert.equal(f.el('anomaly-count-badge').textContent, bands.length + ' / 99', 'the badge says the page is not the whole queue');
     const shown = Object.fromEntries(cards(f).map(card => [card.querySelector('strong').textContent, card.querySelector('.rf-band-label').textContent]));
     assert.deepEqual(bands.map(([mhz], i) => [mhz, shown['c' + i]]), bands);
+});
+
+test('a live frame reaches the feed in the shape each server sends it', async () => {
+    let recent = [];
+    const f = panel({ routes: url => (url.startsWith('/api/detections/recent?') ? { detections: recent } : undefined) });
+    await f.tick(2000);
+    const socket = f.sockets.find(s => s.url === 'wss://bridge.test/api/detections/ws/feed');
+    socket.open();
+    const feedRows = () => f.el('det-feed-tbody').querySelectorAll('.det-feed-row').map(row => row.getAttribute('data-dd-class'));
+    const recentCalls = () => f.requests.filter(call => call.url.startsWith('/api/detections/recent?')).length;
+    // The gateway sends each stored detection as a bare record.
+    socket.message({ detection_id: 'd-9', node_id: 'edge-1', timestamp: '2026-11-10T09:00:00+00:00', signal_class: 'p25',
+        confidence: 0.9, family: 'psk', freq_hz: 851e6, anomaly_score: 0.1 });
+    await f.tick(600);
+    assert.deepEqual(feedRows(), ['p25']);
+    assert.equal(f.el('det-feed-tbody').querySelector('.det-feed-row').getAttribute('data-dd-freq'), '851.00 MHz');
+    // The bridge says a batch was stored: the page reads the feed again, once per burst.
+    const before = recentCalls();
+    recent = [{ detection_id: 'd-10', signal_class: 'dmr', node_id: 'edge-2', freq_hz: 446e6 }];
+    socket.message({ type: 'batch', node_id: 'edge-2', batch_id: 'b1', count: 1, timestamp: '2026-11-10T09:00:01+00:00' });
+    socket.message({ type: 'batch', node_id: 'edge-2', batch_id: 'b2', count: 1, timestamp: '2026-11-10T09:00:02+00:00' });
+    await f.tick(1100);
+    assert.equal(recentCalls(), before + 1);
+    assert.deepEqual(feedRows(), ['dmr']);
 });
 
 test('live frames are capped: the feed keeps 200 detections and the queue 50 anomalies', async () => {
@@ -616,7 +665,7 @@ const fields = f => Object.fromEntries(f.el('dd-context').querySelectorAll('.dd-
 
 test('the deep dive shows receiver fields and captured IQ quality, or says it is a synthetic reference', async () => {
     const feed = [
-        { detection_id: 'd-1', signal_class: 'lora', center_freq_hz: 915e6, power_db: -40.4, gain_db: 12, lna_state: 'high',
+        { detection_id: 'd-1', signal_class: 'lora', center_freq_hz: 915e6, power_dbm: -40.4, gain_db: 12, lna_state: 'high', family: 'fsk',
             has_iq_capture: true, node_id: 'edge-1', snr_db: 12, confidence: 0.9 },
         { signal_class: 'fm', snr_db: null }];
     let quality = { score: 0.6, clipped: true, dc_offset: true, phase_coherent: false };
@@ -635,9 +684,11 @@ test('the deep dive shows receiver fields and captured IQ quality, or says it is
     const drawn = Object.fromEntries(['constellation', 'psd', 'features', 'timedomain'].map(name => [name, canvasText(f.el('dd-' + name))]));
     const source = () => f.el('dd-iq-source');
     await openFromFeed(f, 'lora');
-    assert.deepEqual([fields(f).Power, fields(f).Gain, fields(f).LNA, fields(f).Frequency, fields(f).Node],
-        ['-40.4 dB', '12.0 dB', 'high', '915.00 MHz', 'edge-1']);
-    assert.equal(source().querySelector('.iq-source-badge').textContent, 'Real Captured Waveform');
+    // Both servers send power_dbm and family; the super-family is the page's own mapping.
+    assert.deepEqual([fields(f).Power, fields(f).Gain, fields(f).LNA, fields(f).Frequency, fields(f).Node, fields(f)['Super-Family']],
+        ['-40.4 dBm', '12.0 dB', 'high', '915.00 MHz', 'edge-1', 'CONSTANT_ENVELOPE']);
+    assert.equal(source().querySelector('.iq-source-badge').textContent, 'Uploaded IQ capture (node edge-1)',
+        'uploaded IQ is not claimed to be a real capture');
     assert.ok(source().querySelector('.iq-quality-badge').classList.contains('iq-quality-fair'));
     assert.ok(source().querySelector('.iq-quality-badge').textContent.startsWith('Quality: 60%'));
     assert.equal(source().querySelector('.iq-quality-warn').textContent, 'ADC clipped, DC offset, Phase incoherent');
@@ -748,7 +799,7 @@ test('baseline comparison and the 48 h history accept every API shape and say wh
     const baseline = f.el('dd-baseline');
     const reopen = async () => { f.el('deep-dive-close').click(); await openFromFeed(f, 'lora'); };
     await reopen();
-    assert.equal(baseline.querySelector('.baseline-match').textContent, 'Match — lora is expected at this frequency');
+    assert.equal(baseline.querySelector('.baseline-match').textContent, 'Seen on the network in the last 24 h — lora');
     assert.deepEqual(baseline.querySelectorAll('.baseline-class-tag').map(tag => [tag.textContent, tag.classList.contains('match')]),
         [['fm', false], ['lora', true]]);
     assert.deepEqual(plain(calls.drawSparkline.at(-1)[2]), [2, 0]);
@@ -756,14 +807,69 @@ test('baseline comparison and the 48 h history accept every API shape and say wh
     history = [];
     const cleared = calls.clearCanvas.length;
     await reopen();
-    assert.equal(baseline.querySelector('.baseline-mismatch').textContent, 'Mismatch — lora is NOT expected at this frequency');
+    assert.equal(baseline.querySelector('.baseline-mismatch').textContent, 'Not seen on the network in the last 24 h — lora');
     assert.ok(calls.clearCanvas.slice(cleared).some(([, canvas]) => canvas === f.el('dd-history-sparkline')), 'an empty history clears the sparkline');
     distribution = {};
     await reopen();
-    assert.equal(baseline.textContent, 'No baseline data for this frequency band');
+    assert.equal(baseline.textContent, 'No detections on the network in the last 24 h');
     distribution = NOT_JSON();
     await reopen();
     assert.equal(baseline.textContent, 'Could not load baseline data');
+});
+
+test('investigating a novel-class anomaly says the class is new at its frequency, though the network saw it', async () => {
+    // The anomaly's own detection is in the network-wide 24 h distribution.
+    const anomalies = [
+        { id: 1, detection_id: 'd-1', signal_class: 'lora', anomaly_score: 0.62, freq_hz: 433.92e6, baseline_status: 'stable',
+            dimensions: { novel_class: 1, rare_class: 0.4 } },
+        { id: 2, detection_id: 'd-2', signal_class: 'fm', anomaly_score: 0.31, freq_hz: 100.1e6, baseline_status: 'stable',
+            dimensions: { novel_class: 0, rare_class: 0.9 } }];
+    let distribution = [{ signal_class: 'lora' }, { signal_class: 'fm' }];
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/anomalies?limit=50')) return { anomalies, total: 2 };
+        if (url.startsWith('/api/detections/distribution?hours=24')) return distribution;
+        return undefined;
+    } });
+    await f.tick(2000);
+    const investigate = async cls => {
+        f.el('deep-dive-close').click();
+        cards(f).find(card => card.querySelector('strong').textContent === cls).querySelector('[data-investigate-idx]').click();
+        await settle();
+        return f.el('dd-baseline');
+    };
+    let baseline = await investigate('lora');
+    assert.equal(baseline.querySelector('.baseline-mismatch').textContent, 'New class at this frequency — the scorer had not seen lora here before');
+    assert.equal(baseline.querySelector('.baseline-match'), null, 'never "expected at this frequency"');
+    assert.deepEqual(baseline.querySelectorAll('.baseline-class-tag').map(tag => tag.textContent), ['lora', 'fm'],
+        'the network-wide list is still shown');
+    baseline = await investigate('fm');
+    assert.equal(baseline.querySelector('.baseline-match').textContent, 'Seen on the network in the last 24 h — fm');
+    distribution = [];
+    baseline = await investigate('lora');
+    assert.equal(baseline.textContent, 'New class at this frequency — the scorer had not seen lora here before');
+    baseline = await investigate('fm');
+    assert.equal(baseline.textContent, 'No detections on the network in the last 24 h');
+});
+
+test('the checklist grades a stable baseline by the anomaly score, not as a match', async () => {
+    const feed = [
+        { signal_class: 'S', snr_db: 20, baseline_status: 'stable', anomaly_score: 0.85, confidence: 0.9, has_iq_capture: true },
+        { signal_class: 'L', snr_db: 20, baseline_status: 'learning', anomaly_score: 0.85, confidence: 0.9, has_iq_capture: true },
+        { signal_class: 'Q', snr_db: 20, baseline_status: 'stable', anomaly_score: 0.1, confidence: 0.9, has_iq_capture: true }];
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=50')) return { detections: feed };
+        return undefined;
+    } });
+    await settle();
+    const step = name => f.el('dd-investigation-checklist').querySelectorAll('.inv-step')
+        .find(el => el.querySelector('.inv-step-label').textContent === name);
+    const graded = name => [step(name).className.replace('inv-step inv-', ''), step(name).querySelector('.inv-step-detail').textContent];
+    await openFromFeed(f, 'S');
+    assert.deepEqual(graded('Baseline Comparison'), ['fail', 'Significant deviation from baseline (score 0.85 > 0.7)']);
+    await openFromFeed(f, 'L');
+    assert.deepEqual(graded('Baseline Comparison'), ['warn', 'Baseline still learning — insufficient historical data']);
+    await openFromFeed(f, 'Q');
+    assert.deepEqual(graded('Baseline Comparison'), ['pass', 'Minor deviation (score 0.10)']);
 });
 
 test('the investigation checklist grades each check and recommends an action from the failures and warnings', async () => {
@@ -793,11 +899,11 @@ test('the investigation checklist grades each check and recommends an action fro
     const advice = () => f.el('dd-investigation-recommendation').querySelector('.inv-rec-action').textContent;
     const expected = {
         A: ['Investigate further', 'Multiple warnings — consider additional monitoring', ['warn', 'warn', 'warn', 'pass', 'warn', 'warn']],
-        B: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['pass', 'pass', 'pass', 'pass', 'pass', 'pass']],
+        B: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['pass', 'unknown', 'pass', 'pass', 'pass', 'pass']],
         C: ['Add to baseline', 'All checks nominal — likely benign or expected signal', ['pass', 'warn', 'pass', 'warn', 'pass', 'pass']],
         D: ['Investigate further', 'One failure flag — review details before taking action', ['fail', 'pass', 'pass', 'warn', 'pass', 'warn']],
         E: ['Escalate', 'One failure flag — review details before taking action', ['pass', 'fail', 'pass', 'warn', 'pass', 'warn']],
-        F: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['unknown', 'pass', 'unknown', 'warn', 'pass', 'pass']],
+        F: ['Dismiss', 'All checks nominal — likely benign or expected signal', ['unknown', 'unknown', 'unknown', 'warn', 'pass', 'pass']],
     };
     for (const [cls, [action, threat, statuses]] of Object.entries(expected)) {
         await openFromFeed(f, cls);
@@ -923,6 +1029,36 @@ test('the IQ inventory formats sizes, sample counts, tiers and queue status, and
     assert.equal(stat('size'), '0 B');
 });
 
+test('IQ captures from nodes and classes named after inherited properties become filter values', async () => {
+    const f = panel({ routes: url => (url.startsWith('/api/iq/index')
+        ? [{ detection_id: 'd1', node_id: '__proto__', signal_class: 'constructor' }, { detection_id: 'd2', node_id: 'constructor', signal_class: 'toString' }]
+        : undefined) });
+    await f.tick(4000);
+    assert.deepEqual(f.el('iq-filter-node').options.map(o => o.value), ['', '__proto__', 'constructor']);
+    assert.deepEqual(f.el('iq-filter-class').options.map(o => o.value), ['', 'constructor', 'toString']);
+    f.el('iq-refresh').click();
+    await settle();
+    assert.deepEqual(f.el('iq-filter-node').options.map(o => o.value), ['', '__proto__', 'constructor'], 'a refresh adds no duplicates');
+});
+
+test('the deep dive counts a node named "__proto__" when it lists and corroborates nodes', async () => {
+    const f = panel({ routes: url => {
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=50')) return { detections: [{ detection_id: 'd-1', signal_class: 'fm', node_id: 'edge-1' }] };
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=100')) return { detections: [{ node_id: '__proto__' }, { node_id: 'edge-1' }] };
+        if (url.startsWith('/api/detections/recent?minutes=60&limit=200')) return { detections: [{ signal_class: 'fm', node_id: '__proto__' }] };
+        return undefined;
+    } });
+    await settle();
+    const compared = [];
+    f.db.nodeComparison = { show: list => compared.push([...list]) };
+    await openFromFeed(f, 'fm');
+    const multi = f.el('inv-multi-node');
+    assert.equal(multi.querySelector('.inv-step-detail').textContent, 'Corroborated — also seen on 1 other node (__proto__)');
+    f.el('dd-view-nodes').click();
+    await settle();
+    assert.deepEqual(compared, [['__proto__', 'edge-1']]);
+});
+
 test('View on an IQ capture opens the deep dive of that capture', async () => {
     const f = panel({ routes: url => {
         if (url.startsWith('/api/iq/index')) return [{ detection_id: 'd-7', node_id: 'n1', signal_class: 'dmr' }];
@@ -934,7 +1070,7 @@ test('View on an IQ capture opens the deep dive of that capture', async () => {
     await settle();
     assert.equal(f.el('deep-dive-overlay').style.display, '');
     assert.equal(f.el('dd-mark-known').style.display, '', 'the deep dive knows which detection it shows');
-    assert.ok(f.el('dd-iq-source').textContent.startsWith('Real Captured Waveform'));
+    assert.ok(f.el('dd-iq-source').textContent.startsWith('Uploaded IQ capture (node n1)'), f.el('dd-iq-source').textContent);
 });
 
 test('View on an IQ capture shows that capture\'s class, node and frequency from the inventory row', async () => {

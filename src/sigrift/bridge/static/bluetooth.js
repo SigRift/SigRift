@@ -28,7 +28,7 @@ function BluetoothPanel(dashboard) {
     this.manufacturerSearch = "";
     this.showFilter = "all";
     this.whitelistedAddrs = {};
-    this.sortCol = "rssi";
+    this.sortCol = "last_seen";
     this.sortAsc = false;
     this.pollTimers = {};
     this.tableCollapsed = true;
@@ -42,6 +42,12 @@ function BluetoothPanel(dashboard) {
     this._initShowFilter();
     this._initBtBulkSelection();
     this._initWebSocket();
+}
+
+/* A device row's level: the average the bridge sends, or one sighting's
+ * level (an older gateway answered with sightings). */
+function _btLevel(d) {
+    return d.avg_rssi_dbm != null ? d.avg_rssi_dbm : d.rssi_dbm;
 }
 
 /* -- Polling ---------------------------------------------------- */
@@ -111,7 +117,8 @@ BluetoothPanel.prototype._pollDevices = function() {
     if (tb && !tb.innerHTML) {
         tb.innerHTML = '<tr><td colspan="9"><div class="loading-container"><div class="loading-spinner"></div>Loading Bluetooth devices...</div></td></tr>';
     }
-    var params = "?limit=200";
+    // One row per device heard in the last 24 hours, newest first.
+    var params = "?limit=200&hours=24";
     if (s.selectedDeviceType !== "all") params += "&device_type=" + encodeURIComponent(s.selectedDeviceType);
     s.dashboard.apiFetch("/api/bluetooth/devices" + params)
         .then(function(d) {
@@ -264,7 +271,7 @@ BluetoothPanel.prototype._renderDeviceTable = function(devices) {
             case "name": va = (a.device_name || "").toLowerCase(); vb = (b.device_name || "").toLowerCase(); break;
             case "type": va = a.device_type || ""; vb = b.device_type || ""; break;
             case "manufacturer": va = (a.manufacturer || "").toLowerCase(); vb = (b.manufacturer || "").toLowerCase(); break;
-            case "rssi": va = a.rssi_dbm || -100; vb = b.rssi_dbm || -100; break;
+            case "rssi": va = _btLevel(a) || -100; vb = _btLevel(b) || -100; break;
             case "node": va = (a.node_ids || []).join(","); vb = (b.node_ids || []).join(","); break;
             case "services": va = (a.service_uuids || []).length; vb = (b.service_uuids || []).length; break;
             case "last_seen": va = a.last_seen || a.timestamp || ""; vb = b.last_seen || b.timestamp || ""; break;
@@ -280,8 +287,9 @@ BluetoothPanel.prototype._renderDeviceTable = function(devices) {
     var h = "";
     for (var i = 0; i < displayRows.length; i++) {
         var d = displayRows[i];
-        var sigCls = (d.rssi_dbm || -100) > -50 ? "accent-green"
-            : (d.rssi_dbm || -100) > -70 ? "accent-yellow" : "accent-red";
+        var level = _btLevel(d);
+        var sigCls = (level || -100) > -50 ? "accent-green"
+            : (level || -100) > -70 ? "accent-yellow" : "accent-red";
         var svcCount = (d.service_uuids || []).length;
         var typeBadge = d.device_type === "ble" ? "BLE"
             : d.device_type === "classic" ? "Classic"
@@ -307,7 +315,7 @@ BluetoothPanel.prototype._renderDeviceTable = function(devices) {
             + "<td>" + esc(d.device_name || "(unnamed)") + "</td>"
             + "<td><span class=\"admin-badge\">" + esc(typeBadge) + "</span></td>"
             + "<td>" + esc(d.manufacturer || "--") + "</td>"
-            + "<td style=\"color:var(--" + sigCls + ")\">" + esc(d.rssi_dbm != null ? d.rssi_dbm.toFixed(1) : "--") + " dBm</td>"
+            + "<td style=\"color:var(--" + sigCls + ")\">" + esc(level != null ? level.toFixed(1) : "--") + " dBm</td>"
             + "<td>" + nodeHtml + "</td>"
             + "<td>" + esc(svcCount > 0 ? svcCount + " svc" : "--") + "</td>"
             + "<td>" + fmtTime(d.last_seen || d.timestamp) + "</td>"

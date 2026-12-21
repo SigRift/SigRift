@@ -336,7 +336,7 @@ EXTENDED_HF_FREQUENCIES = {
 # Extended upper range for wideband RTL-SDR dongles (e.g. Nooelec SMArt v5)
 # that tune above 1766 MHz up to ~2300 MHz. Enabled via MLRF_EXTENDED_UPPER=1.
 EXTENDED_UPPER_FREQUENCIES = {
-    1800.0: "GSM 1800",
+    1800.0: "GSM 1800 duplex gap",
     1930.0: "PCS 1900",
     2110.0: "UMTS 2100",
     2200.0: "S-band 2.2 GHz",
@@ -357,12 +357,12 @@ FREQUENCIES = {
     127.85: "Air Band upper",
     # VHF marine, weather, public safety
     146.52: "2m Ham",
-    151.625: "MURS Ch1",
-    154.57: "Public Safety",
+    151.625: "VHF business",
+    154.57: "MURS Ch4",
     156.8: "Marine Ch16",
     162.4: "NOAA Weather 1",
     162.55: "NOAA Weather 7",
-    169.445: "MURS Ch5",
+    169.445: "VHF wireless mic / assistive listening",
     # UHF
     220.0: "1.25m Ham",
     315.0: "Keyless Entry/Remotes",
@@ -370,12 +370,12 @@ FREQUENCIES = {
     406.0: "EPIRB/SARSAT",
     420.0: "70cm Ham low",
     433.92: "ISM 433",
-    446.0: "GMRS/FRS",
+    446.0: "PMR446 / 70cm",
     450.0: "70cm Ham high",
     462.5625: "FRS Ch1",
-    467.5625: "GMRS Rpt",
+    467.5625: "FRS/GMRS Ch8",
     # P25 / LMR
-    769.0: "FirstNet/700MHz",
+    769.0: "700 MHz public safety",
     # ISM & IoT
     868.3: "LoRa EU",
     902.0: "ISM 902 low",
@@ -389,7 +389,7 @@ FREQUENCIES = {
     1090.0: "ADS-B",
     1176.45: "GPS L5",
     1227.60: "GPS L2",
-    1381.05: "Iridium Ring Alert",
+    1381.05: "GPS L3",
     1545.0: "Inmarsat",
     1575.42: "GPS L1",
     1621.35: "Iridium",
@@ -400,7 +400,7 @@ FREQUENCIES = {
 # HackRF can tune 1 MHz–6 GHz — extra frequencies beyond RTL-SDR range
 HACKRF_EXTRA_FREQUENCIES = {
     # GSM/UMTS upper bands
-    1800.0: "GSM 1800",
+    1800.0: "GSM 1800 duplex gap",
     1930.0: "PCS 1900",
     2110.0: "UMTS 2100",
     # 2.4 GHz ISM / WiFi / Bluetooth / Zigbee

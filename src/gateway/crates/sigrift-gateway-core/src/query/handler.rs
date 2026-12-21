@@ -288,7 +288,7 @@ mod active_frequency_tests {
                 tenant_id TEXT, timestamp TEXT, freq_hz REAL,
                 node_id TEXT, signal_class TEXT, confidence REAL);
              CREATE TABLE rf_anomalies (
-                tenant_id TEXT, dismissed INTEGER, snoozed_until TEXT);",
+                tenant_id TEXT, dismissed INTEGER, snoozed_until TEXT, status TEXT);",
             )
             .unwrap();
         (dir, state)

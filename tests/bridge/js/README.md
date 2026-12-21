@@ -65,6 +65,35 @@ and HTML-encoded fields (activity log entries) shown once decoded. The admin pag
 `admin_console_security`, which loads them with `admin_dom.cjs`'s
 `PAGE_SCRIPTS`.
 
+## Page/API contract
+
+Most suites answer a page with a hand-written mock, and a mock can hold a
+field no server sends. `gateway_native_contract` answers the real pages with
+recorded server answers instead:
+
+- `src/gateway/crates/sigrift-gateway-core/testdata/native_get_contract.json`
+  holds the answers of every GET route the gateway serves itself, and the
+  frame of its detection feed, from a seeded database. The gateway test
+  `page_contract_tests.rs` checks that the live answers still have those
+  shapes.
+- `tests/bridge/fixtures/bridge_get_contract.json` holds the answers of the
+  bridge routes behind the gateway whose shape the contract pins (the
+  Bluetooth stats and device list). `tests/bridge/test_page_api_contract.py`
+  checks them against the bridge.
+
+Each route lists its `readers`: the pages with a string literal that starts
+with its path (followed by a quote or `?`; a path built by concatenation is
+not seen). `test_page_api_contract.py` checks that the gateway fixture lists
+every native GET route (WebSocket routes aside) and that each route's readers
+are exactly the pages that name it; this suite needs a check, or a written
+exemption, for every route and reader, and checks that the page shows the
+numbers the fixture's `seed` records. After a deliberate change to an answer,
+rewrite the samples with `SIGRIFT_UPDATE_CONTRACT=1` (`cargo test -p
+sigrift-gateway-core native_get_answers_match` for the gateway, `pytest
+tests/bridge/test_page_api_contract.py` for the bridge); the hand-kept
+`query`, `auth` and `readers` stay, and the pages that read the route need
+a look.
+
 ## Full source coverage
 
 Use Node.js 22.12 or newer. The coverage-only dependencies are pinned in the

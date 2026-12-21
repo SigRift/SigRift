@@ -232,7 +232,11 @@ class AppState:
         result: dict | None = None,
         error: str | None = None,
     ) -> None:
-        """Mark a job as completed or failed."""
+        """Mark a job as completed or failed.
+
+        A failed job keeps *result* too when one is given: the counts of
+        the parts of the job that worked.
+        """
         now = _utcnow()
         job["finished_at"] = now.isoformat()
         started = datetime.fromisoformat(job["started_at"])
@@ -240,6 +244,8 @@ class AppState:
         if error:
             job["status"] = "failed"
             job["error"] = error
+            if result is not None:
+                job["result"] = result
         else:
             job["status"] = "completed"
             job["result"] = result

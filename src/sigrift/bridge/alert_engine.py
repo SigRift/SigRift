@@ -523,17 +523,25 @@ def build_watch_band_alert(
 
 
 # ---------------------------------------------------------------------------
-# Default alert rules — seeded on first startup if no rules exist
+# Default alert rules — seeded at startup while no default rule exists
 # ---------------------------------------------------------------------------
 
 import uuid  # noqa: E402
 
 
 def seed_default_rules(persistence: Any) -> int:
-    """Create default high-sensitivity alert rules if none exist.
+    """Create the default alert rules if no default rule exists.
 
-    Returns the number of rules created (0 if rules already exist).
-    Called at application startup.
+    Returns the number of rules created (0 if any rule marked
+    ``is_default`` is already stored). Called at application startup.
+
+    Stored rules are never changed here, so a change to this list reaches
+    new installs only, and an install that deleted every default rule,
+    which gets this whole list at its next start.
+
+    Rules that the shipped 16-class model cannot trigger, or that fire on
+    common hobby traffic, are seeded disabled. Each rule's description
+    says what it fires on.
     """
     existing = persistence.get_alert_rules()
     # Check if defaults already seeded (look for is_default flag)
@@ -544,70 +552,94 @@ def seed_default_rules(persistence: Any) -> int:
     now_iso = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
     defaults = [
         {
-            "name": "Novel Signal Detected",
+            "name": "Unrecognised Class Label",
+            "description": (
+                "A node reported a class name SigRift has no family for "
+                "(family UNKNOWN), with an anomaly score of 0.3 or more. "
+                "Every class the shipped 16-class model outputs has a "
+                "family, so only a model with other class names triggers it."
+            ),
             "severity": "warning",
             "conditions": [
                 {"field": "family", "operator": "eq", "value": "UNKNOWN"},
                 {"field": "anomaly_score", "operator": "gte", "value": 0.3},
             ],
             "logic": "AND",
+            "enabled": True,
             "cooldown_seconds": 120,
         },
         {
             "name": "High Power Anomaly",
+            "description": "Any detection stronger than -20 dBm.",
             "severity": "critical",
             "conditions": [
                 {"field": "power_dbm", "operator": "gt", "value": -20},
             ],
             "logic": "AND",
+            "enabled": True,
             "cooldown_seconds": 60,
         },
         {
             "name": "GPS Jammer Detected",
+            "description": (
+                "Needs a model that outputs the gps-jammer class. The "
+                "shipped 16-class model does not."
+            ),
             "severity": "critical",
             "conditions": [
                 {"field": "signal_class", "operator": "eq", "value": "gps-jammer"},
             ],
             "logic": "AND",
+            "enabled": False,
             "cooldown_seconds": 30,
         },
         {
             "name": "Drone Signal Detected",
+            "description": (
+                "Any fpv-analog (analog FPV video) detection. Analog FPV "
+                "video is common hobby traffic, so a match does not mean a "
+                "threat. DJI and ExpressLRS links are recorded as ofdm and "
+                "lora-css, so this rule does not see them."
+            ),
             "severity": "warning",
             "conditions": [
-                {
-                    "field": "signal_class",
-                    "operator": "in",
-                    "value": ["dji-ofdm", "elrs", "fpv-analog"],
-                },
+                {"field": "signal_class", "operator": "eq", "value": "fpv-analog"},
             ],
-            "logic": "OR",
+            "logic": "AND",
+            "enabled": False,
             "cooldown_seconds": 120,
         },
         {
             "name": "Rare Frequency Activity",
+            "description": "Any detection with an anomaly score of 0.5 or more.",
             "severity": "warning",
             "conditions": [
                 {"field": "anomaly_score", "operator": "gte", "value": 0.5},
             ],
             "logic": "AND",
+            "enabled": True,
             "cooldown_seconds": 300,
         },
         {
-            "name": "Mesh Network Detected",
+            "name": "LoRa Activity",
+            "description": (
+                "Any lora-css detection: LoRa links, Meshtastic, MeshCore, "
+                "LoRaWAN and ExpressLRS among them."
+            ),
             "severity": "info",
             "conditions": [
-                {
-                    "field": "signal_class",
-                    "operator": "in",
-                    "value": ["lora-css", "oqpsk-dsss", "sidewalk"],
-                },
+                {"field": "signal_class", "operator": "eq", "value": "lora-css"},
             ],
-            "logic": "OR",
+            "logic": "AND",
+            "enabled": True,
             "cooldown_seconds": 600,
         },
         {
             "name": "Trunked Radio Activity",
+            "description": (
+                "Needs a model that outputs p25, dmr or tetra. The shipped "
+                "16-class model outputs none of them."
+            ),
             "severity": "info",
             "conditions": [
                 {
@@ -617,6 +649,7 @@ def seed_default_rules(persistence: Any) -> int:
                 },
             ],
             "logic": "OR",
+            "enabled": False,
             "cooldown_seconds": 600,
         },
     ]
@@ -625,10 +658,11 @@ def seed_default_rules(persistence: Any) -> int:
         rule_dict = {
             "rule_id": f"rule_{uuid.uuid4().hex[:12]}",
             "name": rule_def["name"],
+            "description": rule_def["description"],
             "severity": rule_def["severity"],
             "conditions": rule_def["conditions"],
             "logic": rule_def["logic"],
-            "enabled": True,
+            "enabled": rule_def["enabled"],
             "cooldown_seconds": rule_def["cooldown_seconds"],
             "notify_webhook": True,
             "created_at": now_iso,

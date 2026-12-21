@@ -571,23 +571,38 @@ jobs:
           MIT-licensed community edition. See CHANGELOG.md for the detailed
           change list.
 
-          This patch release fixes:
+          This patch release:
 
-          - a \`scripts/quickstart.sh\` re-run that failed, and counted toward
-            the admin's lockout, on an install whose admin password had changed:
-            a re-run of an install that already has accounts is now checked
-            without signing in;
-          - dashboard tables, maps and panels that broke on names every
-            JavaScript object inherits, an \`X-API-Version\` header that is not
-            UTF-8 and got an error 500, and truncated Zigbee frames that could
-            be misread. The table, header and Zigbee fixes were reported and
-            contributed by @courier6 (#14);
-          - a signal at the archive passphrase prompt that could wait for Enter.
-
-          It also hardens the lifecycle commands against odd content in the data
-          volumes. The gateway image carries serde_json 1.0.157 (RUSTSEC-2026-0650,
-          a stack overflow when parsing untrusted JSON, and two smaller
-          advisories), and the bridge image carries filelock 4.3.3.
+          - stops ordinary Wi-Fi, Bluetooth and empty channels from matching
+            "critical" threat signatures. A match now takes the right signal class
+            as well as the right frequency, and a match on those alone is only a
+            band hint, reported as \`low\`: other ordinary traffic, such as key
+            fobs, LoRa and LTE, can still give one. 24 of the 75 active signatures
+            need evidence that this release does not supply, so they do not match
+            yet, and seven signatures are now off by default. Matches appear in
+            the Threats tab's Test Match; the bridge's own anomaly scores now
+            count only a match backed by a rise in power. The gateway's live score
+            never used them and is unchanged;
+          - closes a race in the edge agent, which runs as root: code running as
+            \`pi\` on a node could have it make another file readable by every
+            user. **Edge nodes get this fix only when you re-run the edge
+            installer on them** (see "Upgrading");
+          - stops the admin console from showing stored webhook signing secrets,
+            and masks the tokens in webhook URLs there, except in a webhook's Edit
+            form; shows a new webhook's signing secret once, and adds a Rotate
+            secret action;
+          - shows only measured spectrum in the Spectrum Viewer, hides five
+            dashboard panels while they have nothing to show, and fills counters
+            and tiles that never worked, \`sigrift_detections_total\` on
+            \`/metrics\` among them;
+          - counts every row in the hourly Wi-Fi, Bluetooth and Zigbee totals,
+            which kept only part of each hour. The counts that the API returns
+            change with it (see "Upgrade notes" in CHANGELOG.md); by default
+            the dashboard shows none of them;
+          - starts new installs with three of the seven default alert rules off:
+            two that could not fire, and one that fired on hobby video links.
+            Existing installs keep their rules as they are;
+          - trains models on Apple GPUs (MPS), for people who train their own.
 
           SigRift is an RF intrusion detection system: read
           [what it detects, and what it doesn't](https://github.com/${REPO}/blob/${VERSION}/docs/detection-coverage.md)
@@ -650,11 +665,23 @@ jobs:
           Restore points live on the same disk and are not backups. A source
           checkout upgrades with \`git pull && scripts/quickstart.sh\`.
 
-          **From v0.2.0:** \`--rollback\` goes back to v0.2.0. A source
-          checkout rolled back to v0.2.0 runs v0.2.0's
-          \`scripts/quickstart.sh\` again, and a plain re-run of it still has
-          the re-run fault fixed here: use \`--status\` there, or upgrade
-          again.
+          **Edge nodes:** after the server, re-run the edge installer on each
+          node where it installed the heartbeat agent. Download it from the
+          upgraded server again: a copy saved earlier installs the older release.
+          It needs no flags and keeps the node's settings:
+          [the commands](https://github.com/${REPO}/blob/${VERSION}/src/sigrift/edge/README.md#heartbeat-agent-installed-by-edge-installsh).
+
+          **From v0.2.1 or v0.2.0:** there is no configuration, compose or
+          database schema change. The first start updates the shipped threat
+          signatures you have not edited; edited ones and your own are left as
+          they are. \`--rollback\` goes back to the version you came from and to
+          the database as it was before the upgrade: the previous signatures
+          return, and detections, alerts, API keys and webhooks added since are
+          discarded. When anything would go, it lists it and needs a
+          confirmation first. A source checkout rolled back to v0.2.0 runs
+          v0.2.0's \`scripts/quickstart.sh\` again. Once the admin password has
+          been changed, a plain re-run of it fails and counts toward the admin's
+          lockout (fixed in v0.2.1): use \`--status\` there, or upgrade again.
 
           **From v0.1.0:** the v0.1.0 installer cannot upgrade safely: run
           from a newly unpacked folder it starts a second, empty stack with
@@ -663,8 +690,8 @@ jobs:
           imported under v0.1.0 were kept in memory only: import them again
           after the upgrade; from then on they are saved.
 
-          See CHANGELOG.md (the "Known limits" of this release, and the
-          "Upgrade notes" of v0.2.0) and
+          See CHANGELOG.md (the "Upgrade notes" and "Known limits" of this
+          release, and the "Upgrade notes" of v0.2.0) and
           [Upgrading a release install](https://github.com/${REPO}/blob/${VERSION}/INSTALL.md#upgrading-a-release-install).
 
           ## Artefacts

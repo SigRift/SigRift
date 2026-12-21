@@ -362,6 +362,8 @@ And the **not-stored-here** bits (intentionally):
   production), it writes the plaintext to `/tmp/sigrift-admin-pw` inside
   the bridge container, NOT to the shared volume. The file auto-deletes
   after 60s. Read it with `docker compose exec bridge cat /tmp/sigrift-admin-pw`.
+  If it cannot write the file, the bridge creates no account and refuses
+  to start, rather than create an admin whose password nobody has seen.
 
 ### The bridge serves the gateway only
 
@@ -417,7 +419,7 @@ bridge).
    ├── Load configuration
    ├── Initialize DetectionStore (SQLite)
    ├── Load RF baselines
-   ├── Seed threat signatures (82 signatures)
+   ├── Seed and reconcile threat signatures (82 signatures)
    ├── Seed default alert rules
    └── Start listening on :8001 (localhost only)
 ```

@@ -104,8 +104,9 @@ DEFAULT_CLASSES = [
 
 FAMILIES = {
     # The bare names (ask, psk, ..., pocsag) are the open-default model's
-    # classes; they must not fall through to UNKNOWN, which the default
-    # "Novel Signal Detected" rule treats as a novel signal.
+    # classes; they must not fall through to UNKNOWN, which trips the
+    # default family-UNKNOWN alert rule ("Unrecognised Class Label";
+    # "Novel Signal Detected" on installs set up before v0.2.2).
     "ASK": ["ook", "4ask", "8ask", "16ask", "ask"],
     "PAM": ["4pam", "8pam", "16pam"],
     "PSK": ["bpsk", "qpsk", "8psk", "16psk", "32psk", "psk"],

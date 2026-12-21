@@ -112,15 +112,23 @@ async def get_bt_devices(
     ),
     node_id: str | None = Query(None),
     limit: int = Query(100, ge=1, le=500),
+    hours: int = Query(
+        24,
+        ge=1,
+        le=2160,
+        description="Devices heard in the last N hours (default 24), newest first",
+    ),
     _key_id: str = Depends(require_role(Role.VIEWER)),
 ) -> dict[str, Any]:
-    """List discovered Bluetooth devices."""
+    """List the Bluetooth devices heard in the last hours, one row each."""
     store = _get_detection_store(request)
     devices = await asyncio.to_thread(
         store.get_bt_devices,
         limit=limit,
         device_type=device_type,
         node_id=node_id,
+        hours=hours,
+        with_services=True,
     )
     return {
         "count": len(devices),

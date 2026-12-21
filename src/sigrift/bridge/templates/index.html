@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>The Bridge — SigRift</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v=37">
+    <title>Dashboard — SigRift</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v=38">
     <link rel="stylesheet" href="{{ url_for('static', path='panel_help.css') }}?v=1">
-    <link rel="stylesheet" href="{{ url_for('static', path='known_signals.css') }}?v=2">
+    <link rel="stylesheet" href="{{ url_for('static', path='known_signals.css') }}?v=3">
     <link rel="stylesheet" href="{{ url_for('static', path='setup_checklist.css') }}?v=2">
 </head>
 <body>
@@ -17,7 +17,7 @@
         <div class="header-top">
             <div class="header-left">
                 <h1 class="header-title">
-                    <span class="header-logo">RF</span> The Bridge
+                    <span class="header-logo">RF</span> SigRift
                 </h1>
                 <span id="connection-status" class="connection-indicator disconnected" aria-live="polite">
                     <span class="status-dot"></span>
@@ -361,7 +361,7 @@
             <!-- Suspicious Frequencies Panel -->
             <section class="card" id="panel-suspicious-freqs">
                 <div class="card-header" data-collapse="suspicious-freqs">
-                    <h2 class="card-title" data-help-label="Suspicious Frequencies" data-help="Highlights frequencies associated with anomaly scores. Review the underlying detections before treating a score as a confirmed threat.">Suspicious Frequencies</h2>
+                    <h2 class="card-title" data-help-label="Suspicious Frequencies" data-help="Flags frequencies in the selected window by simple rules, not anomaly scores: power well above the others, very few detections, a frequency outside the known bands and the scanner's scan list, or one node's sighting when several nodes report. Review the underlying detections before treating any of these as a threat.">Suspicious Frequencies</h2>
                     <span class="card-badge" id="suspicious-freqs-badge">0</span>
                     <button class="collapse-btn" aria-label="Toggle panel">&#9660;</button>
                 </div>
@@ -697,20 +697,25 @@
                             </div>
                             <div class="anomaly-legend-section">
                                 <strong>Baseline Status</strong>
-                                <div class="anomaly-legend-row"><span class="baseline-badge learning">learning</span> &lt; 100 detections at frequency &mdash; scores dampened 50%</div>
+                                <div class="anomaly-legend-row"><span class="baseline-badge learning">learning</span> &lt; 100 detections in this 100 kHz bin &mdash; every dimension except novel_class counts 25% less</div>
                                 <div class="anomaly-legend-row"><span class="baseline-badge stable">stable</span> &ge; 100 detections &mdash; full scoring active</div>
                                 <div class="anomaly-legend-row"><span class="baseline-badge unknown">unknown</span> No baseline data available</div>
                             </div>
                             <div class="anomaly-legend-section">
-                                <strong>Scoring Dimensions</strong>
-                                <div class="anomaly-legend-dims">
-                                    <span class="dim-tag">novel_class: 30%</span>
-                                    <span class="dim-tag">rare_class: 20%</span>
-                                    <span class="dim-tag">low_confidence: 20%</span>
-                                    <span class="dim-tag">power_zscore: 15%</span>
-                                    <span class="dim-tag">timing_anomaly: 10%</span>
-                                    <span class="dim-tag">quiet_frequency: 5%</span>
+                                <strong>Scoring Dimensions</strong> (live scoring at ingest)
+                                <div class="anomaly-legend-dims" id="anomaly-legend-weights">
+                                    <span class="dim-tag">novel_class: 22%</span>
+                                    <span class="dim-tag">rare_class: 14%</span>
+                                    <span class="dim-tag">low_confidence: 14%</span>
+                                    <span class="dim-tag">power_zscore: 10%</span>
+                                    <span class="dim-tag">snr_zscore: 8%</span>
+                                    <span class="dim-tag">timing_anomaly: 7%</span>
+                                    <span class="dim-tag">quiet_frequency: 4%</span>
+                                    <span class="dim-tag">iq_quality: 8%</span>
+                                    <span class="dim-tag">spectral_anomaly: 7%</span>
+                                    <span class="dim-tag">modulation_anomaly: 6%</span>
                                 </div>
+                                <div class="anomaly-legend-row">iq_quality, spectral_anomaly and modulation_anomaly need IQ samples and score 0 at ingest. A class with no known family adds 0.3. Admin &rarr; Scorer Weights sets the bridge&rsquo;s re-scoring weights, not these.</div>
                             </div>
                         </div>
                     </div>
@@ -799,7 +804,7 @@
                         <div class="det-kpi"><div class="det-kpi-value" id="iq-stat-temporary">--</div><div class="det-kpi-label">Temporary</div></div>
                     </div>
                     <h4 class="sub-heading" data-help-label="Command Queue" data-help="Tracks requested capture work. A queued command is not a completed capture; check its outcome before expecting samples.">Command Queue</h4>
-                    <div id="iq-commands-list" style="margin-bottom:16px;">
+                    <div id="iq-commands-list" class="table-wrap" style="margin-bottom:16px;">
                         <p style="color:var(--text-secondary);font-size:0.9em;">No pending captures</p>
                     </div>
 
@@ -906,6 +911,8 @@
                         <canvas id="spectrum-canvas" width="900" height="220"></canvas>
                         <canvas id="waterfall-canvas" width="900" height="200"></canvas>
                     </div>
+                    <p class="empty-state" id="spec-status" role="status" hidden></p>
+                    <h3 class="sub-heading" id="spec-known-bands-heading" data-help-label="Known bands in view" data-help="Entries from a fixed band table whose range overlaps the tuned range. They are not detections and do not show that a signal is present." hidden>Known bands in view</h3>
                     <div id="signal-list" class="signal-overlay-list"></div>
                 </div>
             </section>
@@ -914,7 +921,7 @@
             <section class="card" id="panel-signals">
                 <div class="card-header" data-collapse="signals">
                     <h2 class="card-title" data-help-label="Signal Browser" data-help="Inspect recorded signals and available DSP features. Plots require supporting sample data and may be empty when it was not captured.">Signal Browser</h2>
-                    <span class="card-badge">40 classes</span>
+                    <span class="card-badge" id="signal-class-count-badge" title="The browser lists the {{ taxonomy_class_count }} classes of the signal taxonomy; the shipped classifier outputs {{ model_class_count }} classes.">{{ taxonomy_class_count }} classes &middot; model outputs {{ model_class_count }}</span>
                     <button class="collapse-btn" aria-label="Toggle panel">&#9660;</button>
                 </div>
                 <div class="card-content" id="signals-content">
@@ -951,8 +958,9 @@
                 </div>
             </section>
 
-            <!-- Cross-Node Correlation Panel -->
-            <section class="card" id="panel-correlation">
+            <!-- Cross-Node Correlation Panel: hidden until two or more nodes
+                 report detections (correlation.js shows it) -->
+            <section class="card" id="panel-correlation" hidden>
                 <div class="card-header" data-collapse="correlation">
                     <h2 class="card-title" data-help-label="Cross-Node Correlation" data-help="Looks for observations that may describe the same activity across nodes. Similar timing and frequency are clues, not proof of a common transmitter.">Cross-Node Correlation</h2>
                     <span class="card-badge" id="corr-cluster-badge">0</span>
@@ -982,8 +990,8 @@
                     <!-- Time range controls -->
                     <div class="detection-feed-controls">
                         <div class="det-time-range">
-                            <button class="corr-range-btn active" data-corr-range="1">1h</button>
-                            <button class="corr-range-btn" data-corr-range="4">4h</button>
+                            <button class="corr-range-btn" data-corr-range="1">1h</button>
+                            <button class="corr-range-btn active" data-corr-range="4">4h</button>
                             <button class="corr-range-btn" data-corr-range="24">24h</button>
                             <button class="corr-range-btn" data-corr-range="168">7d</button>
                         </div>
@@ -1009,8 +1017,9 @@
                 </div>
             </section>
 
-            <!-- TDOA Geolocation Panel -->
-            <section class="card" id="panel-tdoa">
+            <!-- TDOA Geolocation Panel: hidden, nothing in this edition
+                 serves or renders TDOA estimates -->
+            <section class="card" id="panel-tdoa" hidden>
                 <div class="card-header" data-collapse="tdoa">
                     <h2 class="card-title" data-help-label="TDOA Geolocation" data-help="Estimates locations from arrival-time differences when suitable observations exist. Accurate timing and known node positions are required; estimates can be uncertain.">TDOA Geolocation</h2>
                     <span class="card-badge" id="tdoa-count-badge">0</span>
@@ -1246,10 +1255,13 @@
                     </div>
 
                     
-                    <!-- Device Fingerprint Clusters -->
+                    <!-- Device Fingerprint Clusters: hidden, nothing in this
+                         edition fills them -->
+                    <div id="wifi-fp-section" hidden>
                     <h3 class="sub-heading" data-help-label="Device Clusters" data-help="Groups observations using available fingerprints and timing. A group is an inference, not a verified persistent physical identity.">Device Clusters <span class="card-badge" id="wifi-fp-count-badge">0</span></h3>
                     <div id="wifi-fp-cluster-list"></div>
                     <div id="wifi-fp-detail" style="display:none;margin-top:12px;padding:12px;background:var(--card-bg);border:1px solid var(--border);border-radius:6px;"></div>
+                    </div>
                     
                 </div>
             </section>
@@ -1380,8 +1392,9 @@
                 </div>
             </section>
 
-            <!-- Wideband Monitor -->
-            <section class="card" id="panel-wideband-monitor">
+            <!-- Wideband Monitor and Detected Peaks: hidden until a node has
+                 posted a wideband snapshot (spectrum_analysis.js shows them) -->
+            <section class="card" id="panel-wideband-monitor" hidden>
                 <div class="card-header" data-collapse="wideband-monitor">
                     <h2 class="card-title" data-help-label="Wideband Monitor" data-help="Displays available wideband spectrum data. Hardware coverage and scan settings determine which frequencies can be observed.">Wideband Monitor</h2>
                     <div style="display:flex;gap:8px;align-items:center;">
@@ -1405,7 +1418,7 @@
             </section>
 
             <!-- Unclassified Peaks -->
-            <section class="card" id="panel-wideband-peaks">
+            <section class="card" id="panel-wideband-peaks" hidden>
                 <div class="card-header" data-collapse="wideband-peaks">
                     <h2 class="card-title" data-help-label="Detected Peaks" data-help="Lists peaks found in the available spectrum. A peak indicates signal energy, not a confirmed device or threat.">Detected Peaks</h2>
                     <span class="card-badge" id="wb-peaks-badge">0</span>
@@ -1501,7 +1514,7 @@
 
                     <!-- Device discovery table -->
                     <h3 class="sub-heading" style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-                        Discovered Devices
+                        Discovered Devices (last 24 h)
                         <label style="font-size:12px;font-weight:normal;color:var(--text-secondary);display:flex;align-items:center;gap:4px;">
                             Show
                             <select id="bt-device-show-select" class="anomaly-select" style="font-size:12px;padding:2px 6px;">
@@ -1519,7 +1532,7 @@
                                     <th>Name</th>
                                     <th>Type</th>
                                     <th>Manufacturer</th>
-                                    <th>RSSI</th>
+                                    <th>Avg RSSI</th>
                                     <th>Node</th>
                                     <th>Services</th>
                                     <th>Last Seen</th>
@@ -1839,7 +1852,7 @@
                 </div>
                 <div class="stat-card">
                     <div class="stat-value" id="threat-stat-threats">--</div>
-                    <div class="stat-label">Threat Sigs</div>
+                    <div class="stat-label">Active Threat Sigs</div>
                 </div>
                 <div class="stat-card">
                     <div class="stat-value" style="color:var(--accent-red);" id="threat-stat-critical">0</div>
@@ -1859,12 +1872,13 @@
                 </div>
             </div>
             <div style="font-size:0.85em;color:var(--text-secondary);margin-bottom:12px;">
-                <strong>Categories:</strong> <span id="threat-stat-categories">--</span>
+                <strong>Threat signatures:</strong> <span id="threat-stat-split">--</span>
+                &nbsp;&nbsp;<strong>Categories:</strong> <span id="threat-stat-categories">--</span>
             </div>
 
             <section class="card" id="panel-threats">
                 <div class="card-header">
-                    <h2 class="card-title" data-help-label="Threat Signature Library" data-help="Manage patterns used to match observations. Test a signature against known examples and review matches for false positives.">Threat Signature Library</h2>
+                    <h2 class="card-title" data-help-label="Threat Signature Library" data-help="Band and signal-class hints, checked on demand. A match means activity in a band such devices use, not that one is present.">Threat Signature Library</h2>
                     <div style="display:flex;gap:8px;align-items:center;">
                         <button class="btn btn-sm btn-primary" id="threat-create-btn">New Signature</button>
                         <button class="btn btn-sm" id="threat-seed-btn">Seed Defaults</button>
@@ -1980,6 +1994,7 @@
                             <option value="low">Low</option>
                         </select>
                         <input type="text" id="threat-filter-search" class="form-input" placeholder="Search signatures...">
+                        <label style="font-size:0.85em;display:flex;align-items:center;gap:4px;"><input type="checkbox" id="threat-show-inactive"> Show inactive</label>
                     </div>
 
                     <!-- Threat Table -->
@@ -2240,7 +2255,7 @@
                 <button class="btn btn-sm" id="dd-mark-known" style="display:none;">Mark this RF detection as known…</button>
 
                 <!-- Baseline comparison -->
-                <h4 class="sub-heading" data-help-label="Baseline Comparison" data-help="Compares the observation with available baseline data. A match provides context, not a guarantee that the activity is harmless.">Baseline Comparison</h4>
+                <h4 class="sub-heading" data-help-label="Baseline Comparison" data-help="Says whether the scorer found this class new at this frequency, and lists the classes seen across the whole network in the last 24 hours (every node and frequency, this detection included). Context, not a guarantee that the activity is harmless.">Baseline Comparison</h4>
                 <div class="deep-dive-baseline" id="dd-baseline"></div>
 
                 <!-- Historical activity -->
@@ -2430,7 +2445,7 @@
             <div class="shortcut-row"><span class="shortcut-key">d</span> <span class="shortcut-desc">Dismiss focused anomaly</span></div>
             <div class="shortcut-row"><span class="shortcut-key">i</span><span class="shortcut-key">Enter</span> <span class="shortcut-desc">Investigate focused anomaly</span></div>
             <div class="shortcut-row"><span class="shortcut-key">b</span> <span class="shortcut-desc">Add focused anomaly to baseline</span></div>
-            <div class="shortcut-row"><span class="shortcut-key">1</span>&ndash;<span class="shortcut-key">0</span> <span class="shortcut-desc">Switch to tab 1-10</span></div>
+            <div class="shortcut-row"><span class="shortcut-key">1</span>&ndash;<span class="shortcut-key">0</span> <span class="shortcut-desc">Switch tab: 1 Summary, 2 SDR, 3 Wi-Fi, 4 Map, 5 Spectrum, 6 Bluetooth, 7 Zigbee, 8 Alerts, 9 Incidents, 0 Deployment (a hidden tab opens Summary)</span></div>
             <div class="shortcut-row"><span class="shortcut-key">?</span> <span class="shortcut-desc">Toggle this overlay</span></div>
             <div class="shortcut-close">Press <span class="shortcut-key">?</span> or <span class="shortcut-key">Esc</span> to close</div>
         </div>
@@ -2450,24 +2465,24 @@
     <script src="{{ url_for('static', path='known_signals.js') }}?v=4"></script>
     <script src="{{ url_for('static', path='alert_analysis.js') }}?v=1"></script>
     <script src="{{ url_for('static', path='setup_checklist.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='dashboard.js') }}?v=1017"></script>
-    <script src="{{ url_for('static', path='detections.js') }}?v=43"></script>
+    <script src="{{ url_for('static', path='dashboard.js') }}?v=1022"></script>
+    <script src="{{ url_for('static', path='detections.js') }}?v=47"></script>
     <script src="{{ url_for('static', path='node_compare.js') }}?v=28"></script>
-    <script src="{{ url_for('static', path='spectrum.js') }}?v=30"></script>
+    <script src="{{ url_for('static', path='spectrum.js') }}?v=34"></script>
     <script src="{{ url_for('static', path='signals.js') }}?v=29"></script>
-    <script src="{{ url_for('static', path='wifi.js') }}?v=40"></script>
+    <script src="{{ url_for('static', path='wifi.js') }}?v=41"></script>
     <script src="{{ url_for('static', path='geo_map.js') }}?v=36"></script>
-    <script src="{{ url_for('static', path='spectrum_analysis.js') }}?v=37"></script>
+    <script src="{{ url_for('static', path='spectrum_analysis.js') }}?v=41"></script>
     <script src="{{ url_for('static', path='spectrogram_viewer.js') }}?v=29"></script>
-    <script src="{{ url_for('static', path='bluetooth.js') }}?v=38"></script>
+    <script src="{{ url_for('static', path='bluetooth.js') }}?v=39"></script>
     <script src="{{ url_for('static', path='zigbee.js') }}?v=38"></script>
-    <script src="{{ url_for('static', path='correlation.js') }}?v=28"></script>
+    <script src="{{ url_for('static', path='correlation.js') }}?v=30"></script>
     <script src="{{ url_for('static', path='maps.js') }}?v=30"></script>
     <script src="{{ url_for('static', path='adsb.js') }}?v=4"></script>
     <script src="{{ url_for('static', path='drone.js') }}?v=3"></script>
     <script src="{{ url_for('static', path='iot.js') }}?v=2"></script>
-    <script src="{{ url_for('static', path='incidents.js') }}?v=2"></script>
-    <script src="{{ url_for('static', path='threats.js') }}?v=4"></script>
+    <script src="{{ url_for('static', path='incidents.js') }}?v=3"></script>
+    <script src="{{ url_for('static', path='threats.js') }}?v=10"></script>
     <script src="{{ url_for('static', path='alerts.js') }}?v=40"></script>
     <script src="{{ url_for('static', path='deployment.js') }}?v=33"></script>
     <script src="{{ url_for('static', path='ux_enhancements.js') }}?v=4"></script>

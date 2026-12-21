@@ -2,8 +2,8 @@
 
 Provides frequency-band occupancy, waterfall time-frequency data,
 pre-defined band summaries, recent spectrum activity timeline,
-wideband FFT snapshot ingestion / monitoring, and live spectrum
-viewer with rtl_tcp proxy or HTTP-based node polling.
+wideband FFT snapshot ingestion / monitoring, and the live spectrum
+viewer, which proxies a node's rtl_tcp stream.
 """
 
 from __future__ import annotations
@@ -15,8 +15,6 @@ import logging
 import time
 import urllib.request
 from typing import Any
-
-import numpy as np
 
 # Private/reserved networks — block SSRF to internal services
 _BLOCKED_NETWORKS = [
@@ -111,18 +109,17 @@ async def list_spectrum_nodes(
 
 
 # ---------------------------------------------------------------------------
-# HTTP-based spectrum poller (for nodes without exposed rtl_tcp)
+# HTTP status of a node without exposed rtl_tcp
 # ---------------------------------------------------------------------------
 
 
 class _NodeSpectrumPoller:
-    """Polls a node's edge-monitor HTTP service for status and generates
-    synthetic spectrum frames from the node's reported frequencies.
+    """Reads a node's edge-monitor HTTP status (registered port, default 8080).
 
-    When rtl_tcp is not directly reachable from the Bridge, this poller
-    connects to the node's HTTP service (port 8080), reads its scanning
-    config (frequencies, capture_mode), and produces FFT-like frames
-    that the WebSocket clients can render.
+    That service reports the node's scanning config (frequencies,
+    capture_mode), not I/Q samples, so it cannot feed the live spectrum
+    viewer.  ``_fetch_node_status`` checks that a node without reachable
+    rtl_tcp answers at all.
     """
 
     def __init__(self) -> None:
@@ -134,7 +131,6 @@ class _NodeSpectrumPoller:
         self.sample_rate: float = 2_048_000.0
         self.gain: float = 40.0
         self.node_status: dict[str, Any] = {}
-        self.clients: list[Any] = []
         self._task: asyncio.Task[None] | None = None
         self._running = False
         self._frames_sent = 0
@@ -205,96 +201,6 @@ class _NodeSpectrumPoller:
         if sample_rate_hz is not None:
             self.sample_rate = sample_rate_hz
 
-    async def start_streaming(self) -> None:
-        if self._running:
-            return
-        self._running = True
-        self._task = asyncio.create_task(self._poll_loop())
-
-    async def _poll_loop(self) -> None:
-        """Poll node status and generate spectrum frames."""
-        from sigrift.lib.shiny.spectrum_streamer import SpectrumStreamer
-
-        target_fps = 5
-        interval = 1.0 / target_fps
-        poll_interval = 10.0
-        last_poll = 0.0
-
-        try:
-            while self._running and self.connected:
-                if not self.clients:
-                    await asyncio.sleep(0.2)
-                    continue
-
-                now = time.time()
-
-                # Periodically refresh node status
-                if now - last_poll > poll_interval:
-                    try:
-                        url = f"http://{self.host}:{self.port}/"
-                        self.node_status = await asyncio.to_thread(
-                            self._fetch_node_status, url
-                        )
-                        last_poll = now
-                    except Exception:
-                        pass
-
-                # Generate a synthetic spectrum frame from node's frequency list
-                freqs = self.node_status.get("frequencies", [])
-                n_bins = 512
-                f0_hz = self.center_freq - self.sample_rate / 2
-                f1_hz = self.center_freq + self.sample_rate / 2
-                f0_mhz = f0_hz / 1e6
-                f1_mhz = f1_hz / 1e6
-
-                # Build noise floor + peaks at known frequencies
-                noise_floor = -60.0 + np.random.normal(0, 2.0, n_bins).astype(
-                    np.float32
-                )
-                for freq_mhz in freqs:
-                    freq_hz = freq_mhz * 1e6
-                    if f0_hz <= freq_hz <= f1_hz:
-                        bin_idx = int((freq_hz - f0_hz) / (f1_hz - f0_hz) * n_bins)
-                        bin_idx = max(0, min(n_bins - 1, bin_idx))
-                        # Add a peak with some width
-                        width = max(1, n_bins // 50)
-                        for j in range(-width, width + 1):
-                            idx = bin_idx + j
-                            if 0 <= idx < n_bins:
-                                atten = abs(j) / max(width, 1) * 20
-                                noise_floor[idx] = max(
-                                    noise_floor[idx],
-                                    -20.0 + np.random.normal(0, 1) - atten,
-                                )
-
-                magnitudes = [round(float(v), 1) for v in noise_floor]
-                signals = SpectrumStreamer.identify_signals(f0_hz, f1_hz)
-
-                payload = {
-                    "type": "spectrum",
-                    "magnitudes_db": magnitudes,
-                    "f0": round(f0_mhz, 3),
-                    "f1": round(f1_mhz, 3),
-                    "fc": round(self.center_freq / 1e6, 3),
-                    "bw": round(self.sample_rate / 1e6, 2),
-                    "bins": n_bins,
-                    "t": round(now, 3),
-                    "signals": signals,
-                    "node_id": self.node_id,
-                    "source": "node_poll",
-                }
-
-                await self.clients.broadcast(payload)
-
-                self._frames_sent += 1
-                await asyncio.sleep(interval)
-
-        except asyncio.CancelledError:
-            pass
-        except Exception as exc:
-            logger.warning("Spectrum poll loop error: %s", exc)
-            self.connected = False
-
     def get_config(self) -> dict[str, Any]:
         result: dict[str, Any] = {
             "connected": self.connected,
@@ -333,8 +239,10 @@ async def spectrum_connect(
 ) -> dict[str, Any]:
     """Connect to a registered node for spectrum streaming.
 
-    Tries rtl_tcp first (port 1234); if unreachable, falls back to
-    polling the node's HTTP service (port 8080) for status data.  A stored
+    Tries rtl_tcp first (the node's ``rtl_tcp_port``, default 1234); if
+    unreachable, checks that the node's HTTP service (the ``port`` it
+    registered, default 8080) answers and records a ``node_poll``
+    connection, whose viewers are told there is no live spectrum.  A stored
     port that is not a whole number from 1 to 65535 reads as that default;
     a node without a valid host is a 409, not a connection attempt.
     """
@@ -476,13 +384,18 @@ async def spectrum_config(
 # ---------------------------------------------------------------------------
 
 
+# What a viewer is told when the connected node has no rtl_tcp to stream.
+NO_LIVE_SPECTRUM = "This node does not expose rtl_tcp; no live spectrum"
+
+
 @router.websocket("/ws/spectrum")
 async def ws_spectrum(websocket: WebSocket) -> None:
     """Stream live FFT spectrum data to authenticated WebSocket clients.
 
-    Each WS connection runs its own poll loop, reading the spectrum
-    connection config from app state. This avoids cross-worker issues
-    with multi-process uvicorn deployments.
+    Frames come only from the rtl_tcp streamer, which broadcasts to every
+    client registered here.  A node connected through its HTTP status
+    service (``node_poll``) has no I/Q samples to show, so its viewers get
+    one status message saying so, and no frames.
     """
     key_id, subprotocol = await require_ws_auth(websocket)
     if subprotocol:
@@ -500,12 +413,21 @@ async def ws_spectrum(websocket: WebSocket) -> None:
     persistence = websocket.app.state.persistence
     spec_cfg = persistence.get_spectrum_connection()
 
-    # Start a per-connection streaming task if we have an active connection
-    stream_task: asyncio.Task[None] | None = None
-    if spec_cfg and spec_cfg.get("connected"):
-        stream_task = asyncio.create_task(_ws_stream_loop(websocket, spec_cfg))
-
     try:
+        if (
+            spec_cfg
+            and spec_cfg.get("connected")
+            and spec_cfg.get("source") != "rtl_tcp"
+        ):
+            await websocket.send_json(
+                {
+                    "type": "status",
+                    "live": False,
+                    "source": spec_cfg.get("source") or "node_poll",
+                    "node_id": spec_cfg.get("node_id", ""),
+                    "message": NO_LIVE_SPECTRUM,
+                }
+            )
         while True:
             try:
                 data = await asyncio.wait_for(websocket.receive_text(), timeout=30.0)
@@ -516,102 +438,12 @@ async def ws_spectrum(websocket: WebSocket) -> None:
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        if stream_task is not None:
-            stream_task.cancel()
-            try:
-                await stream_task
-            except asyncio.CancelledError:
-                pass
         await app_state.ws_spectrum_clients.remove(websocket)
         await streamer.clients.remove(websocket)
         client_ip = getattr(websocket.state, "ws_client_ip", None)
         if client_ip:
             get_ws_limiter().release(client_ip)
         logger.info("Spectrum viewer WS client disconnected: %s", key_id)
-
-
-async def _ws_stream_loop(
-    websocket: WebSocket,
-    spec_cfg: dict[str, Any],
-) -> None:
-    """Per-connection streaming loop that polls the node and sends frames."""
-    from sigrift.lib.shiny.spectrum_streamer import SpectrumStreamer
-
-    host = spec_cfg.get("host", "")
-    port = int(spec_cfg.get("port", 8080))
-    node_id = spec_cfg.get("node_id", "")
-    center_freq = float(spec_cfg.get("center_freq_hz", 433_920_000))
-    sample_rate = float(spec_cfg.get("sample_rate_hz", 2_048_000))
-    source = spec_cfg.get("source", "node_poll")
-
-    interval = 0.2  # 5 fps
-    poll_interval = 10.0
-    last_poll = 0.0
-    node_status: dict[str, Any] = {}
-
-    try:
-        while True:
-            now = time.time()
-
-            # Periodically refresh node status from its HTTP service
-            if source == "node_poll" and now - last_poll > poll_interval:
-                try:
-                    url = f"http://{host}:{port}/"
-                    node_status = await asyncio.to_thread(
-                        _NodeSpectrumPoller._fetch_node_status, url
-                    )
-                    last_poll = now
-                except Exception:
-                    pass
-
-            # Generate spectrum frame
-            freqs = node_status.get("frequencies", [])
-            n_bins = 512
-            f0_hz = center_freq - sample_rate / 2
-            f1_hz = center_freq + sample_rate / 2
-
-            noise_floor = -60.0 + np.random.normal(0, 2.0, n_bins).astype(np.float32)
-            for freq_mhz in freqs:
-                freq_hz = freq_mhz * 1e6
-                if f0_hz <= freq_hz <= f1_hz:
-                    bin_idx = int((freq_hz - f0_hz) / (f1_hz - f0_hz) * n_bins)
-                    bin_idx = max(0, min(n_bins - 1, bin_idx))
-                    width = max(1, n_bins // 50)
-                    for j in range(-width, width + 1):
-                        idx = bin_idx + j
-                        if 0 <= idx < n_bins:
-                            atten = abs(j) / max(width, 1) * 20
-                            noise_floor[idx] = max(
-                                noise_floor[idx],
-                                -20.0 + np.random.normal(0, 1) - atten,
-                            )
-
-            signals = SpectrumStreamer.identify_signals(f0_hz, f1_hz)
-            payload = {
-                "type": "spectrum",
-                "magnitudes_db": [round(float(v), 1) for v in noise_floor],
-                "f0": round(f0_hz / 1e6, 3),
-                "f1": round(f1_hz / 1e6, 3),
-                "fc": round(center_freq / 1e6, 3),
-                "bw": round(sample_rate / 1e6, 2),
-                "bins": n_bins,
-                "t": round(now, 3),
-                "signals": signals,
-                "node_id": node_id,
-                "source": source,
-            }
-
-            try:
-                await websocket.send_json(payload)
-            except Exception:
-                break
-
-            await asyncio.sleep(interval)
-
-    except asyncio.CancelledError:
-        pass
-    except Exception as exc:
-        logger.debug("Spectrum WS stream loop ended: %s", exc)
 
 
 # ---------------------------------------------------------------------------

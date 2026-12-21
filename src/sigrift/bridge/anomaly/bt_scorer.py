@@ -40,6 +40,27 @@ def _same_text(observed: str, expected: str) -> bool:
     return observed == expected or html.escape(observed) == expected
 
 
+_BLUEZ_UNKNOWN_NAMES = frozenset({"<unknown>", "(unknown)"})
+
+
+def bluez_placeholder_name(name: str, device_addr: str) -> bool:
+    """True when *name* is no device name but a stand-in for one.
+
+    BlueZ's Alias falls back to the address with '-' for ':' when a
+    device has no name, and hcitool prints '(unknown)'.
+    """
+    text = (name or "").strip().lower()
+    if not text or text in _BLUEZ_UNKNOWN_NAMES:
+        return True
+    addr = (device_addr or "").strip().lower()
+    return bool(addr) and text in (addr, addr.replace(":", "-"))
+
+
+def real_device_name(name: str, device_addr: str) -> str:
+    """*name*, or '' when it is a BlueZ placeholder (see above)."""
+    return "" if bluez_placeholder_name(name, device_addr) else name
+
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -236,8 +257,16 @@ class BtBaselineManager:
                 self.baselines[device_addr] = BtBaseline(alpha=self.alpha)
 
             baseline = self.baselines[device_addr]
+            # A baseline that learned BlueZ's address alias as its name
+            # (before placeholders were recognised) learns the real one.
+            if baseline.expected_name and bluez_placeholder_name(
+                baseline.expected_name, device_addr
+            ):
+                baseline.expected_name = ""
             baseline.update(
-                device_name=record.get("device_name", ""),
+                device_name=real_device_name(
+                    record.get("device_name", ""), device_addr
+                ),
                 device_class=record.get("device_class", 0),
                 manufacturer=record.get("manufacturer", ""),
                 service_uuids=set(record.get("service_uuids", [])),
@@ -446,9 +475,20 @@ class BtAnomalyScorer:
             rssi_vals = [r.get("rssi_dbm", 0.0) for r in recs]
             mean_rssi = sum(rssi_vals) / len(rssi_vals) if rssi_vals else 0.0
 
-            # Use first record for metadata
+            # Use first record for metadata; the name is the first real
+            # one (BlueZ's address alias is no name).
             first = recs[0]
-            device_name = first.get("device_name", "")
+            device_name = next(
+                (
+                    name
+                    for name in (
+                        real_device_name(r.get("device_name", ""), device_addr)
+                        for r in recs
+                    )
+                    if name
+                ),
+                "",
+            )
             device_type = first.get("device_type", "")
             device_class = first.get("device_class", 0)
             manufacturer = first.get("manufacturer", "")
@@ -501,7 +541,7 @@ class BtAnomalyScorer:
 
         agg = {
             "device_addr": device_addr,
-            "device_name": record.get("device_name", ""),
+            "device_name": real_device_name(record.get("device_name", ""), device_addr),
             "device_type": record.get("device_type", ""),
             "device_class": record.get("device_class", 0),
             "manufacturer": record.get("manufacturer", ""),
@@ -538,18 +578,26 @@ class BtAnomalyScorer:
         rssi_dbm = agg.get("rssi_dbm", 0.0)
         service_uuids = set(agg.get("service_uuids", []))
 
+        # The baseline's name, unless it is a BlueZ placeholder learned
+        # before they were recognised (healed at the next update).
+        expected_name = (
+            real_device_name(baseline.expected_name, device_addr) if baseline else ""
+        )
+
         # 1. Spoofed identity — device name or class changed from baseline
-        spoof = self._spoofed_identity_score(baseline, device_name, device_class)
+        spoof = self._spoofed_identity_score(
+            baseline, device_name, device_class, expected_name=expected_name
+        )
         dimensions["spoofed_identity"] = spoof
         if spoof > 0.5:
             parts = []
             if (
                 baseline
                 and device_name
-                and baseline.expected_name
-                and not _same_text(device_name, baseline.expected_name)
+                and expected_name
+                and not _same_text(device_name, expected_name)
             ):
-                parts.append(f"name '{baseline.expected_name}' → '{device_name}'")
+                parts.append(f"name '{expected_name}' → '{device_name}'")
             if (
                 baseline
                 and device_class
@@ -587,7 +635,9 @@ class BtAnomalyScorer:
             reasons.append("Service UUIDs changed from baseline")
 
         # 5. BLE beacon spoof — different manufacturer for known device name
-        beacon = self._ble_beacon_spoof_score(baseline, device_name, manufacturer)
+        beacon = self._ble_beacon_spoof_score(
+            baseline, device_name, manufacturer, expected_name=expected_name
+        )
         dimensions["ble_beacon_spoof"] = beacon
         if beacon > 0.5:
             expected_mfr = baseline.expected_manufacturer if baseline else "?"
@@ -658,21 +708,23 @@ class BtAnomalyScorer:
         baseline: BtBaseline | None,
         device_name: str,
         device_class: int,
+        expected_name: str | None = None,
     ) -> float:
         """Score identity spoofing: name or CoD changed from baseline.
 
         Returns 1.0 if both name and class changed, 0.7 if only one
         changed.  Returns 0.0 during learning or if no change detected.
+        *expected_name* overrides the baseline's learned name.
         """
         if baseline is None:
             return 0.0
         if baseline.total_observations < 2:
             return 0.0
+        if expected_name is None:
+            expected_name = baseline.expected_name
 
         name_changed = (
-            device_name
-            and baseline.expected_name
-            and not _same_text(device_name, baseline.expected_name)
+            device_name and expected_name and not _same_text(device_name, expected_name)
         )
         class_changed = (
             device_class != 0
@@ -734,17 +786,21 @@ class BtAnomalyScorer:
         baseline: BtBaseline | None,
         device_name: str,
         manufacturer: str,
+        expected_name: str | None = None,
     ) -> float:
         """Score BLE beacon spoofing: different manufacturer for known name.
 
         Returns 1.0 if manufacturer differs for a device with a known name
-        and established manufacturer baseline.
+        and established manufacturer baseline.  *expected_name* overrides
+        the baseline's learned name.
         """
         if baseline is None:
             return 0.0
-        if not device_name or not baseline.expected_name:
+        if expected_name is None:
+            expected_name = baseline.expected_name
+        if not device_name or not expected_name:
             return 0.0
-        if not _same_text(device_name, baseline.expected_name):
+        if not _same_text(device_name, expected_name):
             return 0.0  # Different name → handled by spoofed_identity
         if not manufacturer or not baseline.expected_manufacturer:
             return 0.0

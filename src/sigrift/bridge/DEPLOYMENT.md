@@ -387,7 +387,7 @@ an `X-Signal-Class` header. Each detection is decoded at most once —
 whether the IQ upload or the ingest (or the gateway's ingest hook) sees
 it with its IQ first — at the sample rate the upload reported.
 
-**Changed in this release:** an IQ upload (`PUT /api/detections/{id}/iq`)
+An IQ upload (`PUT /api/detections/{id}/iq`)
 whose `X-Sample-Rate` is outside 1 kHz – 250 MHz is refused with HTTP 400
 (nothing is stored); edges always report the rate the device ran at
 (61.44 MHz at most). The rate sizes the decode job's resampling, so
@@ -758,7 +758,7 @@ missing:
   copy of the unreadable file is kept as `keys.json.corrupt-<UTC time>`
   (`keys.json` itself is replaced atomically, so a crash during recovery
   never leaves it missing). Without a usable backup, startup is refused.
-- **Changed in this release:** a *missing* `keys.json` next to a
+- A *missing* `keys.json` next to a
   `keys.json.bak` that holds keys is **restored from the backup** (logged
   at CRITICAL) instead of starting with no API keys, and a missing
   `keys.json` next to an **unreadable** `keys.json.bak` **refuses startup**

@@ -294,6 +294,9 @@ def test_uninstall_between_inventory_and_check_is_reported(
     for entry in metadata.iterdir():
         entry.unlink()
     metadata.rmdir()
+    # importlib.metadata caches a folder's listing by its mtime, which does
+    # not change when the install and the removal fall in one clock tick.
+    importlib.invalidate_caches()
     assert verify_deps.check_hashes(sbom) == ["fakepkg: no longer installed"]
     # A fresh inventory must also reject removal of a previously saved package.
     current = verify_deps.generate_sbom()

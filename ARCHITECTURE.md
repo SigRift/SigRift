@@ -42,7 +42,7 @@ What it detects, and its limits, are in
 │  ┌──────────────────────────────────────────────────────────────┐   │
 │  │  ASGI Middleware (proxy trust)                               │   │
 │  │  FastAPI Routers (role-based access control)                 │   │
-│  │  39 Storage Backends (SQLite via SharedContext)              │   │
+│  │  40 Storage Backends (SQLite via SharedContext)              │   │
 │  │  Anomaly Scoring Pipeline (12 dimensions + signatures)       │   │
 │  │  Cross-Correlation Engine (SDR ↔ WiFi ↔ BT ↔ Zigbee)       │   │
 │  │  Alert Engine (rule evaluation, cooldowns)                   │   │
@@ -247,7 +247,7 @@ extra metadata in detections to be useful.
 | Dimension | Weight | Description |
 |-----------|--------|-------------|
 | novel_class | 0.22 | Signal class not seen before |
-| signature_match | 0.15 | Matches a threat signature (frequency, class, power and bandwidth hint) |
+| signature_match | 0.15 | Matches a threat signature whose required evidence is present (the bridge's scorer only: RF anomalies it stores or re-scores; band hints add 0) |
 | low_confidence | 0.14 | Classifier uncertainty |
 | power_zscore | 0.13 | Unusual power level |
 | rare_class | 0.12 | Infrequently observed class |
@@ -286,8 +286,10 @@ and alerted on: it stores scores of 0.3 or more as RF anomalies. The
 bridge's post-ingest hook runs with `native_analysis=True` and does
 not re-score, and it skips threat-signature matching. The Python
 scorer above, with its signature and correlation dimensions, runs for
-detections posted to the bridge directly, for the one-time backfill
-and for an administrator's re-score of stored RF anomalies. With an
+detections posted to the bridge directly (the high-anomaly detections
+of summary uploads among them: the gateway passes
+`POST /api/detections/ingest-summary` to the bridge), for the one-time
+backfill and for an administrator's re-score of stored RF anomalies. With an
 RTL-SDR and the default settings the gateway's score stays below the
 0.7 automatic-alert threshold (a bound worked out from its weights),
 so RF alerts come from the alert rules and watch bands; see
@@ -351,7 +353,7 @@ DetectionStore (facade)
 ├── _signatures: SignatureLibraryStore
 ├── _fingerprints: FingerprintStore (optional — requires sentinel)
 ├── _fuzz: FuzzSessionStore (optional — requires sentinel)
-└── ... (39 sub-store files in src/sigrift/bridge/storage/)
+└── ... (40 sub-store files in src/sigrift/bridge/storage/)
 ```
 
 ### Learned-State Persistence and Bundles
@@ -414,7 +416,7 @@ SigRift/
 │   ├── sigrift/                       # Python package (PYTHONPATH=src)
 │   │   ├── bridge/                    # FastAPI backend
 │   │   │   ├── routers/               # 47 API router files
-│   │   │   ├── storage/               # 39 SQLite storage backend files
+│   │   │   ├── storage/               # 40 SQLite storage backend files
 │   │   │   └── anomaly/               # Scoring, correlation, FHSS, drift
 │   │   ├── lib/                       # ML models, DSP, taxonomy
 │   │   │   ├── dsp/                   # Signal processing, demodulation
@@ -443,7 +445,7 @@ SigRift/
 │           │       └── …              # config, builder, query, models
 │           └── sigrift-gateway/       # Community binary (thin wrapper)
 ├── tests/
-│   ├── bridge/                        # Python tests (~7,500)¹
+│   ├── bridge/                        # Python tests (~8,100)¹
 │   └── e2e/                           # Playwright end-to-end suite
 ├── SECURITY.md                        # Security architecture
 ├── INSTALL.md                         # Deployment guide

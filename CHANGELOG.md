@@ -7,6 +7,777 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [0.2.2] — 2026-12-21
+
+This patch release, codenamed Solstice, closes a race in the edge agent
+that could change another file's mode as root, stops the admin console
+from showing stored webhook signing secrets, masks the tokens in webhook
+URLs there except in the Edit form, adds a Rotate secret action for
+webhooks, and stops ordinary Wi-Fi, Bluetooth and empty channels from
+matching "critical" threat signatures. Many wrong labels, legends,
+panels and counters on the dashboard are corrected: the Spectrum Viewer
+shows only measured spectrum, five panels stay hidden while they have
+nothing to show, `/metrics` counts detections, and the Bluetooth cards
+and device list, the RF anomaly summary and the ML Advisor now read what
+the servers send. Hourly totals now count every row of the hour, and the
+Wi-Fi, Bluetooth and Zigbee stats count the last 24 hours. In the
+default summary mode the bridge now scores Wi-Fi networks on the edge's
+frame and client counts, so a Wi-Fi score alert can fire there, and the
+Bluetooth vulnerability check no longer lists CVEs it cannot know. Most
+leftovers planted in the RF scanner's data volume no longer block the
+installers' lifecycle commands. New installs start with three default
+alert rules turned off: two that need classes the shipped model never
+outputs, and one that fires on hobby analog video; existing installs
+keep their rules as they are. For people who train models, training now
+runs on Apple GPUs (MPS).
+
+Upgrade as for v0.2.1: run this release's `install-release.sh`, or
+`git pull && scripts/quickstart.sh` in a source checkout. **Then re-run
+`edge-install.sh` on each edge node** (see Upgrade notes).
+
+### Added
+- Training tooling (for people who train models; nothing changes for
+  operators): `--device auto|cuda|mps|cpu` in
+  `training/train_open_default.py`. `auto` picks CUDA, then Apple's Metal
+  backend (MPS), then the CPU, and an accelerator that was asked for but
+  is missing stops the run. CUDA and MPS train with fp16 autocast and a
+  gradient scaler. MPS trains in one process only: in a multi-process run
+  (`torchrun`), `--device mps` is refused and `auto` uses CUDA or the
+  CPU.
+
+### Changed
+- **Threat signatures match on evidence, not on frequency alone.**
+  Before, a detection inside a signature's range matched it whatever its
+  class, so ordinary Wi-Fi at 2437 MHz matched 29 signatures, six of them
+  critical, and an empty channel matched critical jammers. Signature
+  matches appear in the Threats tab's Test Match and in the bridge's own
+  anomaly scores; the gateway's live score never used them and is
+  unchanged. Now:
+  - A signature matches only inside its range (widened by half the
+    capture width, about 1 MHz, or by half the detection's bandwidth when
+    that is known and larger) and only when the signal class compares as
+    the signature's. Each class is compared as the one of the 16 shipped
+    classes it maps to. A GPS jammer's class is not checked, because no
+    shipped class covers it, and a check without a class matches any.
+    Power is no longer compared: the scanner reports uncalibrated dBFS
+    and the signatures' ranges are in dBm.
+  - A match on frequency and class alone is a **band hint**, reported as
+    `low`. It says that something is active in a band such devices use,
+    not that one is present, and it adds nothing to an anomaly's score.
+    Before, almost any match raised the score the bridge computes, by up
+    to about 0.2 with the default weights, so re-scoring stored RF
+    anomalies now gives lower scores and can remove more of them.
+  - 29 Wi-Fi, Bluetooth LE, 802.15.4 and drone-link signatures (24 of
+    them active) need frame evidence, such as a decoded identity. Nothing
+    in this release supplies it, so they do not match yet. The Threats
+    tab marks them "Needs frame evidence".
+  - 10 jammer-type signatures need the frequency's power to rise at least
+    6 dB above its stable learned baseline, as a clear outlier there.
+    This is checked when the bridge stores an RF anomaly itself (summary
+    uploads) and when stored anomalies are re-scored. A microwave oven, a
+    strong nearby transmitter or an overloaded receiver looks the same,
+    so such a match is `medium` at most, and the anomaly's reason says
+    what it saw and names the signatures that fit.
+  - No match is reported above `medium` in this release, and 51 of the 75
+    active signatures can match.
+- **Seven threat signatures are now inactive by default:** the four
+  counter-surveillance tools (OUI-SPY Detector AP, Flock-You Scanner AP,
+  Mesh-Detect Scanner, AntiHunter Fox Tracker), because using such a tool
+  is not a threat; DECT Phone Interceptor and Bluetooth Audio
+  Interceptor, because interception transmits nothing; and Amazon
+  Sidewalk Listening Device, because Sidewalk carries no audio. "Show
+  inactive" in the Threats tab lists them, and Enable turns one back on;
+  all but the DECT and Sidewalk ones also need frame evidence, so they
+  still do not match.
+- **Corrected threat signatures.** Four ranges: Spread-Spectrum Room Bug
+  (902–928 MHz), 2.4 GHz Analog Video TX (to 2483.5 MHz), IMSI Catcher
+  (2600 MHz LTE) (2620–2690 MHz, the band 7 downlink) and FPV Racing
+  Drone (5.8 GHz) (5645–5945 MHz, the analog FPV bands and the HackRF
+  scan's 5660 MHz centre; it was 5725–5875 MHz). Three levels, now
+  `low`: Narrowband Carrier (Beacon), Anomalous ISM 915 Burst and FHSS
+  Unknown Protocol. 36 descriptions, among them false claims about
+  TETRA, FirstNet, passports and payment cards; the wide jammer ranges
+  now say what else uses them.
+- **Existing installs get the new threat signatures at the first start.**
+  Shipped signatures you have not edited are updated in place. Those you
+  edited or renamed are left as they are, and those you created are never
+  touched. Nothing is deleted. At each start the log names a renamed one,
+  and an edited one if this release changed its definition (as a warning
+  on the start that applies the update).
+- Threats tab: Test Match asks for a frequency, offers the 16 classifier
+  classes instead of free text, drops the unused power field, and lists
+  the signatures that need evidence a test cannot supply. Signatures can
+  be enabled and disabled, and shipped ones offer Disable instead of
+  Delete, since a deleted one returns at the next start. Admin → Scorer
+  Weights no longer highlights the signature row or pins it first.
+- Threat signature API: `GET /api/signatures/threats/list` takes
+  `include_inactive`; `PUT /api/signatures/{id}` accepts `active`; `POST
+  /api/signatures/threats/match` returns `needs_evidence` and, per match,
+  `match_kind`, `reported_level`, `evidence` and `requires`
+  (`threat_level` stays the signature's own level, `power_dbm` is
+  accepted and not used, and a request without `freq_hz` now gets no
+  matches and a `note` that it is required); `POST
+  /api/signatures/threats/seed` also returns `reconciled`;
+  `/api/signatures/stats` adds `threat_inactive_count` and
+  `threat_needs_frame_evidence_count`. `seed` is kept for shipped
+  signatures: creating or editing another signature with that `source`
+  stores `manual`.
+- **New installs start with three of the seven default alert rules off
+  and two others renamed.** "GPS Jammer Detected" and "Trunked Radio
+  Activity" need classes the shipped 16-class model never outputs
+  (`gps-jammer`; `p25`, `dmr` or `tetra`), so they could not fire. "Drone
+  Signal Detected" fired on every analog FPV video (`fpv-analog`)
+  detection, which is common hobby traffic. All three are now added
+  disabled. "Novel Signal Detected" is now "Unrecognised Class Label": it
+  fires on family `UNKNOWN`, a class name SigRift has no family for,
+  which only a model with other class names produces. "Mesh Network
+  Detected" is now "LoRa Activity" and matches `lora-css` only; with the
+  shipped model it never matched anything else. "Drone Signal Detected"
+  no longer lists `dji-ofdm` and `elrs`, which ingest stores as `ofdm`
+  and `lora-css`, so they never matched. Each default rule now has a
+  description that says what it fires on or which classes it needs. The
+  Condition-Based Alert Rules lists in Admin → Alerts and in the
+  dashboard's Alerts panel show it under the rule's name, and `GET
+  /api/alerts/rules/conditions` returns it as `description` (empty for
+  other rules). Saving a default rule with new conditions or logic clears
+  its description, since it no longer says what the rule fires on; a
+  change of name, severity, cooldown or Enabled keeps it. See
+  `docs/detection-coverage.md`. **Existing installs keep their rules
+  exactly as they are:** SigRift adds the default rules only when no
+  default rule is stored, so an upgrade changes none of them, and their
+  rules have no description. To make the same changes by hand, open Admin
+  → Alerts, choose Edit on the rule under Condition-Based Alert Rules,
+  untick Enabled or change its name or conditions, and choose Save Rule.
+  A rule's alerts, webhook payloads included, carry its name
+  (`rule_<name>`), so after a rename update any receiver that matches on
+  it. An install that has deleted every default rule gets the new set,
+  the three disabled rules included, at its next start.
+- **Five panels stay hidden while they have nothing to show.** Cross-Node
+  Correlation is shown once two or more nodes have reported detections in
+  the last 4 hours, and then stays until the page is reloaded. Before it
+  is shown it asks only for the clusters, and for nothing at all while
+  fewer than two nodes are registered. The Wideband Monitor and Detected
+  Peaks are shown once a node running the optional spectrum sweeper has
+  posted a wideband snapshot, and hidden again if no snapshot is left;
+  until then they ask only for `/api/spectrum/monitor`, and no longer
+  tell you that edge nodes must POST to `/api/spectrum/snapshots`. TDOA
+  Geolocation and the Wi-Fi tab's Device Clusters, which nothing in this
+  edition fills, are hidden. A hidden panel is not shown, and its badge
+  and placeholder text are not either.
+- The Spectrum Viewer's band list now has the heading "Known bands in
+  view": it lists the entries of a fixed table of known bands that
+  overlap the tuned range, not signals that were detected. The API
+  reference describes the list in `/ws/spectrum` the same way, gives the
+  `node_poll` status message there, and says under
+  `/api/spectrum/connect` that a `node_poll` connection has no live
+  spectrum.
+- Admin → Notifications: each webhook has a **Rotate secret** action.
+  After a confirmation it gives the webhook a new signing secret and
+  shows it once, in the same dialog as a new webhook's secret. Deliveries
+  are signed with the new secret at once, and failed deliveries waiting
+  for a retry are dropped, as when a webhook's URL changes. The API is
+  `POST /api/admin/webhooks/{id}/rotate-secret` (admin only, like the
+  other webhook routes); it returns the secret once as `signing_secret`,
+  and the audit log records the rotation as `admin_rotate_webhook_secret`
+  without any secret. Restoring a configuration snapshot taken before a
+  rotation puts the old secret (and the webhook's URL at the time) back;
+  the restore confirmation now says so.
+- The dashboard, login and startup pages, the admin console's browser tab
+  and the browser notification title say SigRift instead of "The Bridge",
+  as do the titles, sidebars and footers of the help pages (their text
+  still calls the backend the Bridge). The help pages drop a "v4.0.0"
+  label that matched no release. Saved browser preferences are kept.
+- The anomaly legend shows the weights the gateway actually scores with
+  at ingest (ten dimensions, three of which need IQ samples and score 0
+  there) and its real learning damping (25% off every dimension except
+  `novel_class`), instead of six hard-coded weights and "dampened 50%".
+  It notes that Admin → Scorer Weights sets the bridge's re-scoring
+  weights, not these.
+- The Signal Browser's badge counts the classes it lists and the classes
+  the shipped classifier outputs (57 and 16 today), read from the
+  taxonomies when the page is served, instead of "40 classes". The API
+  reference and deployment guide no longer give a 40-class figure.
+- Uploaded IQ in the Deep-Dive is badged "Uploaded IQ capture (node …)"
+  instead of "Real Captured Waveform": any key allowed to act for a node
+  can upload samples, synthetic ones included.
+- Training tooling: `--num-workers` now defaults to each training
+  process's share of the usable cores, from 4 up to 16 on CUDA and up to
+  6 on MPS, where the GPU sets the pace (4 on the CPU, as before).
+  Workers persist between epochs with two batches queued each, epochs are
+  split into whole batches (each worker's share used to end in a short
+  batch of its own), and multi-process runs on the CPU use gloo. The
+  model metadata gains a `device` key. ONNX export traces a CPU copy, so
+  the graph does not depend on the training device.
+- **The bridge now answers `GET /api/bluetooth/stats` and `GET
+  /api/bluetooth/devices`**, as it already did for Wi-Fi; the gateway
+  answered them with fields the dashboard does not read (see Fixed). The
+  bridge's stats replace the gateway's `total`, `by_type`, `recent_1h`
+  and `unique_addrs`: they count the devices heard in the last 24 hours
+  (`total_devices`, `type_breakdown`, `top_manufacturers`; the nodes in
+  `active_bt_nodes` are those of the last hour) and give `ble_count`,
+  `classic_count` and `anomaly_count` (the active anomaly queue, score
+  0.3 and up). The device list has one row per device heard in the last
+  `hours` (new, 1 to 2160, default 24), newest first, with
+  `avg_rssi_dbm`, `observation_count`, `node_ids`, `service_uuids` and
+  `last_seen` in UTC. `offset` is no longer read, the default `limit` is
+  100, and a `limit` above 500 is refused (422).
+- **The Wi-Fi, Bluetooth and Zigbee stats count the last 24 hours**,
+  hourly totals included (`/api/wifi/stats`, `/api/bluetooth/stats`,
+  `/api/zigbee/stats`). They read only the raw rows before: the last one
+  to two hours for Wi-Fi, four to five for Bluetooth and Zigbee.
+- Wi-Fi uploads (`POST /api/wifi/ingest` and `/api/wifi/ingest-summary`)
+  accept only a MAC address (six hex pairs, separated all by `:` or all
+  by `-`, in any case, stored as sent) or an empty value as a network's
+  `bssid` or a frame's `client_mac`. Any string was stored as a network
+  key before. Found in a CodeQL review.
+- `scripts/release_notes.py` renders a release's notes from its section
+  of this file: the summary, the Upgrade notes and the fixed install,
+  upgrade, artefact and image sections. A test renders them for the
+  declared version, so a missing or malformed section fails before the
+  tag.
+
+### Fixed
+- **Hourly Wi-Fi, Bluetooth and Zigbee totals kept only part of each
+  hour.** The periodic cleanup turns raw rows into hourly totals and
+  then deletes them, every 30 minutes by default. It deleted part of an
+  hour, and the next pass replaced that hour's total with one computed
+  from the rows still there. For a network or device heard all the time,
+  an hour's total kept half of its rows at best and almost none at
+  worst, depending on the minute at which the passes ran; one heard for
+  only a few minutes often kept its full count. Every release so far did
+  this. It made `frame_count` too low in `/api/wifi/networks`,
+  `/api/wifi/channels`, `/api/wifi/timeline` and the Wi-Fi network
+  export, and `observation_count` in `/api/bluetooth/devices/{addr}`,
+  which also counted the rows two to four hours old twice. With the
+  default summary upload the dashboard shows none of these numbers (its
+  Channel Utilization chart compares channels by them), and nothing
+  reads the Zigbee totals yet. An hour is now rolled up once it is over,
+  its raw rows are deleted as a whole in the same pass, and a stored
+  total is never replaced by one that counts fewer rows; raw rows stay
+  up to an hour longer for it. Totals stored by an earlier release stay
+  as they are, except the hour that release had partly rolled up (see
+  Upgrade notes): the rows behind the others are gone. The maintenance
+  tasks `purge_wifi_metadata`, `purge_old_data` and `full_cleanup` roll
+  up the hours they delete in the same way, and `aggregate_wifi` takes
+  whole hours that ended at least two hours ago.
+- **Other stored summaries also shrank when raw rows aged out.** The
+  FHSS summary of an hour, the RF detection summaries and the hourly
+  detection aggregates were computed again from the raw rows still there
+  once the raw purge had taken part of their hour, and replaced with the
+  smaller count. A stored summary is now never replaced by one that
+  counts fewer rows. For a node on the older summary protocol, an hour
+  keeps the larger of the node's own count and the count of its
+  high-anomaly detections, which are counted apart, so such an hour can
+  still read low.
+- **The Wi-Fi and Bluetooth reads counted an hour twice while it was
+  both rolled up and still in the raw rows**: between the roll-up and
+  the purge, after a purge that failed, and after the `aggregate_wifi`
+  task, which copies without deleting. The lists, details, timelines and
+  Channel Utilization now count each row once and read the raw rows and
+  the totals at one moment, and a timeline counts the hour its window
+  starts in.
+- The daily Bluetooth and Zigbee device lifecycles counted only the raw
+  rows of each day, so a day's discovery count lost the hours already
+  rolled up. They now count the whole day, a day's count is never
+  replaced by a smaller one, and a failed daily roll-up is logged as a
+  warning, not at debug level.
+- An IQ capture session was made from the captures its hour had when the
+  first pass ran, and never completed. It is now made once its hour is
+  over, and a session stored from part of an hour is completed in place.
+- A roll-up or purge step of the periodic cleanup that failed skipped
+  every later step, and several such errors were logged only at debug
+  level. Each step now runs on its own, a failure is logged as a
+  warning, and the `scheduled_full_cleanup` job shows as failed with the
+  names of the failed steps, keeping the counts of those that worked.
+- **The Bluetooth cards and device list did not read what the gateway
+  sent.** The Bluetooth tab's Total, BLE, Classic and Anomalies cards,
+  Summary's Bluetooth Devices and BT Anomalies counts and the Bluetooth
+  tab's badge showed `--`, and the ML Advisor said that Bluetooth
+  scanning was not active. The device list had one row per sighting:
+  devices repeated, the badge counted rows, the type filter did nothing
+  and Services was always `--`. The bridge now answers both routes (see
+  Changed), and the list shows each device heard in the last 24 hours
+  once, newest first. Every release so far did this.
+- **The RF anomaly summary always said 0 families and 0 nodes.** The
+  gateway's summary sent neither count. It now sends `unique_families`
+  and `unique_nodes`, and like the bridge it no longer counts anomalies
+  marked `stale-resolved`, which can lower its totals and
+  `active_anomalies` in `/api/detections/stats`.
+- **The ML Advisor in Admin counted 0 classes and 0 detections**, and
+  its advice started from that: it read fields that neither server
+  sends. It now reads the class distribution both send, and its anomaly
+  advice uses the active anomaly count; the dismissal-rate advice is
+  gone, since no server reports dismissals.
+- **Wi-Fi networks in summary mode were scored as one frame from no
+  clients.** Every summary counted as a single frame, so its score was
+  multiplied by 0.4, stored anomalies showed `frame_count` 1 and
+  `client_count` 0, and a network's client-count baseline never learned.
+  The bridge now scores each summary on the edge's frame and client
+  counts. Scores of 0.4 or more are stored, and 0.7 or more raise a
+  Wi-Fi alert, in summary mode too (see Upgrade notes). Detection
+  coverage now describes Wi-Fi scoring for both upload modes; it said
+  that raw-mode evil-twin candidates never reach 0.4, which was wrong.
+- **The Bluetooth vulnerability check listed CVEs that scanned devices
+  may not have.** With no reported Bluetooth version it guessed one from
+  the device type (4.0 for BLE and dual-mode, 3.0 for Classic), so every
+  scanned device was listed with CVEs and every Classic device was
+  flagged as a deprecated version. It now lists CVEs only for a reported
+  version. No scanner reports one, so `/api/bluetooth/vulnerabilities`
+  lists none for scanned devices, and its summary's `cve_frequency` and
+  `critical_devices` are empty. Several entries now follow NVD: KNOB
+  covers BR/EDR up to 5.1, BIAS up to 5.2, BLURtooth starts at 4.2,
+  BLUFFS is BR/EDR only, and CVE-2017-0781 and CVE-2017-0782 are remote
+  code execution in Android's Bluetooth stack, no longer matched for
+  BLE-only devices. SweynTooth and BrakTooth still carry placeholder
+  IDs, not CVE numbers.
+- **Re-scoring stored anomalies blocked the bridge.** The RF rescore and
+  its simulation, the inline and bulk re-evaluation of RF and Wi-Fi
+  anomalies, the two maintenance re-evaluate tasks and the scoring of
+  each summary upload's anomalous detections ran on the bridge's event
+  loop; they now run in a worker thread. `POST
+  /api/admin/rescore-rf-anomalies` also held the database write lock
+  from its first write to its end, so the gateway's writes waited and
+  could fail; it now scores first and writes in one transaction. A row
+  the gateway refreshed meanwhile is left as it is and counted in a new
+  `skipped` field of the response and the audit entry, which the admin
+  console shows.
+- **Leftovers in the RF scanner's data volume no longer block the
+  lifecycle commands.** Code in the RF scanner's container can write to
+  `edge_data`. Hundreds of `.sigrift-restore-*` or `.sigrift-replaced-*`
+  directories there made every lifecycle command fail, because the list
+  passed between the installer's steps outgrew the limit for one
+  argument. The installers now list at most 32 per volume and kind, plus
+  the ones a command asks about, and report the rest as "and N more". A
+  FIFO, a device or a very deep tree made every source restore point
+  fail; a restore point now skips them in `edge_data`, records the first
+  100 and prints how many it skipped, while `bridge_data`,
+  `bridge_secrets` and the PKI copy stay strict. Removing a very deep
+  tree no longer reopens it from the top at each level. A
+  `.sigrift-restore-*` directory that no journal names is now removed by
+  `--rollback --finish`, which the refusal it causes now names as the
+  next step. Sizes of kept copies past the walk cap show as "at least"
+  in `--status`, `--list-snapshots` and the upgrade's space check.
+- **A bridge that could not write the generated admin password still
+  created the admin.** Outside production, with no users and no
+  `BRIDGE_ADMIN_PASSWORD`, the bridge generates the first admin's
+  password and shows it only in `/tmp/sigrift-admin-pw`. When it could
+  not write that file (another user's file at that name in a shared
+  `/tmp`, or a full disk), it created the admin anyway, with a password
+  nobody had seen and a forced change at first login, and logged
+  `Password written to None`. Nobody could sign in, and restarting did
+  not help, since the bridge seeds an admin only while no user exists. It
+  now creates no account and refuses to start, naming the file and the
+  error: set `BRIDGE_ADMIN_PASSWORD` and start it again. Installs made
+  with `scripts/quickstart.sh` or `install-release.sh` always set
+  `BRIDGE_ADMIN_PASSWORD` and never took this path. An admin locked out
+  this way by an earlier version can be given a password as
+  TROUBLESHOOTING.md "Admin password lost" shows (Option A).
+- **Admin → System → Active Sessions always said "No active sessions".**
+  The card read the bridge's own response shape, but the gateway serves
+  `/api/admin/sessions` and answers with a plain list. The card now reads
+  that list (and still reads the bridge's shape) and shows each session's
+  user, role, token prefix, creation and expiry. It does not show the
+  session's address or browser.
+- **A new webhook's signing secret was never shown.** The create response
+  is the one meant to show it (the list never returns it), but the admin
+  console dropped it, so a receiver could not check the
+  `X-Bridge-Signature` header. Creating a webhook now opens a dialog with
+  the secret, a Copy button and how the signature is formed; it stays
+  open until the admin confirms that the secret is stored, as for a new
+  API key.
+- **The Incidents tab's Escalated and MTTA tiles never showed a value.**
+  `/api/incidents/metrics` returned no escalated count, so the Escalated
+  tile always read 0 and the total left escalated incidents out; MTTA was
+  never computed, so its tile always read "--". The metrics now return
+  the count in every state, a total over all of them, and `mtta_hours`:
+  the mean time from an incident's creation to the first action on its
+  timeline (an assignment, state change, note, evidence, escalation,
+  resolution or closure; a linked detection does not count). It is
+  computed from the existing timeline, with no schema change. Escalated
+  incidents now also count in the Incidents tab badge, and an MTTR of
+  exactly zero is shown as such.
+- **Most of the Threats tab's stat row never filled.** The "Threat Sigs"
+  tile and the category line showed "--" and the four level tiles 0,
+  because `/api/signatures/stats` did not return the fields the tab
+  reads. It now returns `threat_count`, `by_threat_category` and
+  `by_threat_level`, counted over the active signatures. The tile is now
+  labelled "Active Threat Sigs", and a line below gives the active,
+  waiting-for-evidence and inactive counts.
+- **The Deep-Dive called a new class "expected".** Its Baseline
+  Comparison said "Match — expected at this frequency" for a class the
+  scorer had just found new at that frequency: it compared the class with
+  the whole network's 24 h class list, which includes the anomaly's own
+  detection. It now says "New class at this frequency" when the anomaly's
+  `novel_class` dimension is 0.5 or more, and otherwise whether the
+  network saw the class in the last 24 hours. The investigation checklist
+  no longer passes every stable or missing baseline as "matches
+  baseline": a learning baseline still gets a warning, any other is
+  graded by the anomaly score, and a detection without a score says so.
+- **The Summary tab flagged the scanner's own frequencies.** Its
+  frequency panels called 225–400 MHz "UHF Mil" and flagged the scanner's
+  own 315 MHz and 390 MHz scan centres as "Military band activity"; 31
+  more centres in the scanner's scan lists (HF, CB, ADS-B, GSM 900,
+  Inmarsat, 3.5 GHz and others) were flagged "Unregistered band"; and on
+  a one-node install every frequency was a "Single-node sighting" once
+  more than three were active. 225–400 MHz is now "UHF 225–400 MHz" with
+  no reason attached, the GPS ranges read "1575 MHz (GPS L1 band)" and so
+  on, every centre in the scanner's scan lists falls in a named band, and
+  single-node sightings are flagged only when more than one node reports.
+  The panel's help text no longer claims it shows anomaly scores.
+- **The Spectrum Viewer showed spectrum frames that were never
+  measured.** Every viewer socket ran its own loop that sent five frames
+  a second of random noise around -60 dB, whatever the connection. On an
+  rtl_tcp connection these frames were mixed in with the real ones; on a
+  node reached through its HTTP status service they also had -20 dB peaks
+  at the node's scan-list frequencies in view, and were all the viewer
+  showed, under a "Streaming" badge. Frames now come only from the
+  rtl_tcp stream. A viewer of a node without rtl_tcp gets one status
+  message, "This node does not expose rtl_tcp; no live spectrum", which
+  the panel shows in place of a plot, with the badge "No live spectrum".
+  The badge reads "Streaming" only while frames arrive: it drops back to
+  "Connected" when the socket closes or no frame has come for 5 seconds.
+- **`sigrift_detections_total` on `/metrics` was always 0.** Nothing
+  added to it, and detections are ingested by the gateway, which the
+  bridge's counter never saw. It now counts the new detections stored
+  since the bridge process started, when they reach the bridge's
+  post-ingest processing (alert rules, watch bands, webhooks): those the
+  gateway ingests and hands to the bridge, and those the bridge stores
+  itself (summary uploads' high-anomaly detections, and a bridge run
+  without the gateway). A detection sent again counts once. One the
+  gateway could not hand over (its queue was full, or the bridge was down
+  for all three attempts) is not counted; the gateway's `/health` counts
+  those under `post_ingest_hooks`. The metric keeps its name, type
+  (counter) and labels (none); its help text now says what it counts.
+  Like any Prometheus counter it starts at 0 when the bridge starts and
+  never decreases while it runs, so read it with `rate()` or
+  `increase()`.
+- **Alert rules with a bandwidth condition now fire.** Rules were checked
+  without the detection's bandwidth, so a condition on `bandwidth_hz`
+  never matched. Ingest and the rule's Test now use the bandwidth the
+  node sent or, since the shipped scanner sends none, the bridge's
+  estimate for the class and frequency. Of the 16 shipped classes only
+  tone, AM, FM, GFSK, OFDM and LoRa have an estimate; a detection of
+  another class sent without a bandwidth never matches a bandwidth
+  condition.
+- **A threat signature created in the Threats tab was never listed or
+  matched.** The New Signature form sent the category, level, range,
+  timings and powers only as tags, so the stored signature had no
+  category. The form now sends them as fields that `POST
+  /api/signatures/` stores and validates (422 naming the field), and
+  shows the bridge's reason when it refuses one. Signatures created with
+  the old form are not repaired: create them again.
+- **Importing signatures dropped their threat fields**, so an imported
+  threat signature never appeared in the Threats tab or matched, and an
+  id already in the library failed with a 500 after the records before it
+  had been stored. `POST /api/signatures/import` now keeps and validates
+  the threat fields (422 naming the record and the field), answers 409
+  for an id already present or given twice, and stores nothing when it
+  refuses an import. A record without a name, protocol or signal class is
+  still skipped, not refused; `imported` counts the records stored.
+  Signatures imported by an earlier version did not keep their threat
+  fields: delete them with `DELETE /api/signatures/{id}`, then import
+  them again. A copy of a shipped signature is stored with source
+  `import`, and inactive when the library has the shipped one, so a full
+  export from another install does not double the list.
+- **A shipped signature credited the Raven gunshot sensor to
+  SoundThinking.** Raven is reportedly a Flock Safety product. The
+  signature is now "Raven Gunshot Sensor (BLE)". An upgrade renames it in
+  place unless you edited it; to take the new name then, delete the
+  edited one with `DELETE /api/signatures/{id}`, and the next start adds
+  it under the new name.
+- The Cross-Node Correlation panel never loaded: nothing started it, so
+  its figures stayed "--" and its range and Refresh buttons did nothing.
+  It now polls every 30 s while the SDR tab is open and two or more nodes
+  are registered (see Changed for when it is shown); a single-node
+  install never asks. The lit range button is the 4 h range it asks for,
+  not 1 h. Its range buttons and cluster cards had no styling, and its
+  timeline was labelled in UTC beside cards in local time. The cards now
+  look like the rest of the dashboard and the timeline shows local time;
+  `GET /api/detections/correlations/timeline` gained `timestamps`, the
+  start of each slot, next to the unchanged UTC `time_labels`.
+- The Wideband Monitor's node list stayed at "All Nodes": it read a
+  `nodes` field that `GET /api/nodes/` does not return.
+- Threats tab: the list sorted levels alphabetically instead of by
+  severity; a renamed shipped signature came back as a duplicate at the
+  next start (a rename is now refused with 409). Tied matches came in
+  database order, and once a library held 10,000 signatures newer than
+  the shipped ones, the next start added every shipped signature again.
+- The operations guide said that every detection is compared with the
+  threat signatures at ingest, and described a `signature_matches` table,
+  automatic incidents and `/api/threats/*` paths. The gateway compares
+  none, and the table, the automatic incidents and the paths do not
+  exist. The guide now describes the library as it works. Its incident
+  lifecycle now lists the `escalated` status and says that any status can
+  be set at any time.
+- Detection coverage now says that each scan visit classifies one
+  snapshot of about 4 ms, that the USRP mode scans the RTL-SDR list (so
+  only a HackRF watches 2.4 and 5 GHz), and that the vendor database for
+  Wi-Fi MAC prefixes is not shipped.
+- The bridge logged "OUI database not found" at every MAC vendor lookup.
+  It now looks for the file once and logs its absence once.
+- Eight labels in the scanner's source named the wrong service (151.625,
+  154.57, 169.445, 446.0, 467.5625, 769.0, 1381.05 and 1800.0 MHz).
+  Nothing displays them and the frequencies are unchanged, so no node
+  needs updating for this.
+- The Spectrum Viewer's plots were measured while their tab was hidden,
+  so they opened stretched to about three times their height, with
+  blurred labels, until the window was resized. They now take their
+  panel's size when it is shown, their first and last frequency labels
+  are no longer cut off, and a new connection starts from an empty plot.
+- On a phone-sized screen the dashboard's tables ran past the edge of
+  their cards, and the whole page had to be scrolled sideways to read
+  them. Each table now scrolls inside its card, and a few buttons and
+  tiles wrap instead of running off the edge. In the admin console a wide
+  table, or the training accuracy chart, stretched the whole page; it now
+  stays inside its card. The dashboard's Alert settings, Known RF
+  patterns and "Mark as known" dialogs open in the middle of the window,
+  not in its top-left corner.
+- The Spectrum Viewer shaded each known band in view zero pixels wide,
+  and did not mark a listed band centred outside the plot. Each band is
+  now shaded across the part of its width in view. Disconnect now also
+  cancels a reconnect already scheduled, and each Connect gets its own
+  ten reconnects.
+- The 9 key opened Summary instead of a tab (it named a tab the dashboard
+  does not have). It now opens Incidents, and the shortcut overlay lists
+  the tab each number key opens.
+- The webhook form suggested a Slack URL and a "Slack #alerts" name.
+  Deliveries are a generic JSON body signed with HMAC-SHA256, which Slack
+  rejects, so such a webhook only ever logged failures. The form now
+  suggests a generic receiver and says that Slack, Teams and Discord need
+  a relay. The payload is unchanged.
+- Admin → Config Versions: with "Ignore timestamps" or "Ignore metrics"
+  on, a compare failed when a node's ID was `hasOwnProperty`. Two
+  snapshots stayed on "Loading", and a compare with the current
+  configuration reported that it could not create the current snapshot
+  and left its temporary "(temp compare)" snapshot behind. A node whose
+  ID was `__proto__` was left out of the comparison. Both now compare
+  like any other node.
+- Names every JavaScript object inherits (`__proto__`, `constructor`,
+  `toString`) still went missing silently in some dashboard lists: node
+  lists in the detection feed, anomaly groups and the Deep-Dive's node
+  checks, the RF anomaly, IQ capture and Wi-Fi anomaly filters (an SSID
+  is whatever a nearby transmitter broadcasts), the Unacked Critical
+  card's node count, and the signal activity plot's colours and legend.
+  They are now listed and counted like any other name.
+- `/api/health` logs a warning when it cannot list the nodes that still
+  use raw ingest. It still answers, with an empty `raw_ingest_nodes`; it
+  used to drop the list without a word. Found in a CodeQL review.
+- Training tooling: CPU runs no longer warn about CUDA autocast; periodic
+  DDP checkpoints are saved without the `module.` prefix and v0.2.0's
+  load again; a scaler state saved by a CPU run no longer breaks resuming
+  on a GPU; on macOS, closing a trainer no longer waits 5 s per
+  data-loader worker. INSTALL.md named torch 2.12.0 for the CUDA wheel;
+  the lock pins 2.13.0.
+- The MFA panel showed no remaining backup codes for MFA users behind
+  the gateway, whose `/api/auth/me` always reported 0; it now reports
+  the real count.
+- The RF Deep-Dive showed no power for any detection (it read
+  `power_db`; the servers send `power_dbm`) and no super-family for
+  most.
+- The detection feed dropped every live update: it expected a message
+  shape neither server sends, so only its 8-second poll updated it. It
+  now takes the gateway's detections and refetches when the bridge
+  announces a stored batch.
+- The deployment guide's table of the endpoints the gateway serves
+  itself listed one it does not serve and missed others.
+- Raw Wi-Fi uploads: a network's SSID and security now come from its
+  first beacon or probe response, and its channel from the most common
+  channel of its beacons and probe responses, not from the batch's first
+  frame. A batch that began with a data frame on an adjacent channel
+  missed a security downgrade, scored a channel change that did not
+  happen and added that channel to the network's learned channels. The
+  edge's Wi-Fi scanner takes a network's channel, band and width the
+  same way in its summaries, once it runs this release (see Upgrade
+  notes).
+- Bluetooth raw-upload scoring (`MLRF_SUMMARIZE=0`) reported a spoofed
+  identity when BlueZ resolved the real name of a device it first listed
+  under its address alias (the address with `-` for `:`), or the other
+  way round. The alias is no longer taken as a name, and the Bluetooth
+  scanner no longer stores it or `<unknown>` as a device name.
+- The bridge's proxy to upperCrust returned a 500 with a traceback when
+  a forwarded header (`X-API-Key`, `Content-Type`, `Content-Encoding`,
+  `Authorization`) or the query string held bytes that are not UTF-8.
+  They are now forwarded as latin-1. A request the proxy cannot send
+  (such as one with a non-ASCII query string) falls back to the bridge's
+  own route, as does a query that upperCrust refuses; upperCrust's
+  answer to a batch upload is passed back as before.
+- With raw Wi-Fi uploads (`MLRF_SUMMARIZE=0`), a network's client count
+  in the network list and detail added up each hour's clients. It now
+  counts each client once since the network was first heard.
+- A Wi-Fi hourly total now keeps its tenant, and raw Wi-Fi rows without
+  a channel or band are rolled up into one total instead of overwriting
+  each other.
+- A plain `--import` (without `--replace`) now records the copy it
+  keeps, so the next successful upgrade removes it, as it already did
+  after `--import --replace`.
+- A re-run of `scripts/quickstart.sh` whose startup check failed still
+  recorded a successful re-run and pruned old restore points; both now
+  happen only after the check passes.
+
+### Security
+- **The edge agent could change another file's mode as root.** The
+  heartbeat agent that `edge-install.sh` installs
+  (`sigrift-edge.service`) runs as root and writes `scanner-config.json`
+  into `/var/lib/sigrift-edge`, a directory that often belongs to `pi`,
+  the user the scanner units run as. It made the new file readable by
+  setting the mode through the file's temporary name, so code running as
+  `pi`, such as a compromised scanner, could replace that name with a
+  symlink at the right moment and have the agent make the link's target
+  readable by every user (0644), for any file the unit can write. A node
+  is exposed when the directory that holds `scanner-config.json` belongs
+  to `pi` (or another user can write to it). That happens once `rf-edge`,
+  `wifi-scan` or another `User=pi` unit with
+  `StateDirectory=sigrift-edge` has started, or when the directory was
+  created with `install -d -o pi`, as the edge README shows; a node is
+  also exposed when `MLRF_SCANNER_CONFIG_PATH` points into a directory
+  `pi` can write. Where `edge-install.sh` alone created
+  `/var/lib/sigrift-edge`, it belongs to root until one of those units
+  starts. The agent now sets the mode on the open file; the file is still
+  written atomically with mode 0644. Found in a CodeQL review. Edge nodes
+  get this fix only when the installer runs on them again (see Upgrade
+  notes).
+- **Admin → Config Versions showed webhook signing secrets and full
+  webhook URLs.** `GET /api/admin/config-snapshots/{id}`, which the
+  snapshot view and both compares read, returned `webhooks.json` as
+  stored. It now shows each webhook's URL, and a name that is a URL, as
+  the audit log does: scheme, host and port, the rest masked as `/***`,
+  followed by a short keyed fingerprint of the full value; and each
+  signing secret as `[redacted]` with such a fingerprint. A compare still
+  shows a changed URL path or a rotated secret as a change. Snapshots are
+  stored and restored unchanged: a restore puts back the real URLs and
+  secrets. An admin who used this view to look up a lost secret can give
+  the webhook a new one with Rotate secret.
+- The Notifications tab of the admin console showed each webhook's full
+  URL in its table. Chat webhooks (Slack, Teams, Discord and the like)
+  carry their token in the path, so the table now shows only the scheme,
+  host and port, with any path, query or fragment masked as `/***`, as
+  the audit log already did. A webhook created without a name before
+  0.2.0 was named after its full URL; such a name is now masked the same
+  way in the table and in the Delivery Log, as the server's logs already
+  did. Edit still loads the full URL and name into the form.
+- `PUT /api/admin/webhooks/{id}` returned the webhook's signing secret,
+  so every Enable, Disable or Edit in the admin console sent it to the
+  browser. The update response now leaves it out, as the list does. The
+  stored secret is unchanged.
+- The bridge now logs a warning when it cannot remove the generated admin
+  password file, which holds the password in plain text: at shutdown, or
+  a partly written file after a failed write. Both used to fail without a
+  word and leave the file in place. A file already removed is not
+  reported. Found in a CodeQL review.
+
+### Upgrade notes
+- **Re-run `edge-install.sh` on each edge node after upgrading the
+  bridge.** Download it from the bridge again, with the commands under
+  "Heartbeat agent installed by `edge-install.sh`" in
+  `src/sigrift/edge/README.md` (no flags needed): a copy saved from a
+  v0.2.0 or v0.2.1 bridge installs that release again. The new script
+  installs the heartbeat agent of the release the bridge now runs
+  (`main` when the server is a source checkout); that is how the edge
+  agent fix above reaches a node. A node that runs a hand-made
+  `mlrf-agent` unit from a checkout gets it with its next update of that
+  checkout.
+- **The Wi-Fi and Bluetooth scanner fixes reach a scanner only when it
+  runs this release's code** (see Fixed): the Wi-Fi summaries' channel,
+  band and width, and the Bluetooth scanner no longer storing a device's
+  address alias as its name. `edge-install.sh` installs only the
+  heartbeat agent and does not bring them. The server's `wifi-scan` and
+  `bt-scan` services get them when the source-checkout upgrade rebuilds
+  them. A hand-deployed `wifi-scan` or `mlrf-bt-scanner` unit gets them
+  once its copy of the code (`/opt/rf-edge/bin/wifi_scan.py` for
+  `wifi-scan`) is replaced with this release's and the unit restarted.
+  Rows stored before keep the alias as a name until they age out.
+- No configuration, compose or database schema change: a v0.2.0 or v0.2.1
+  `install-release.sh` can install this release. The first start updates
+  the shipped threat signatures you have not edited (see Changed). The
+  installer does not count that update as new data, so an upgrade that
+  fails its health check still rolls back by itself, and `--rollback`
+  puts the database back as it was before the upgrade, the previous
+  signatures with it: detections, alerts, API keys and webhooks added
+  since are discarded. When anything would go, it lists it and needs a
+  confirmation first.
+  Running v0.2.1 by hand on the upgraded database is not supported: it
+  keeps the new definitions, ignores the evidence they ask for, and adds
+  the Raven signature again under its old name.
+- **Expect a step in the Wi-Fi, Bluetooth and Zigbee counts.** New hours
+  are counted in full, and the hours before them stay too low (see
+  Fixed), so `frame_count` rises. A Bluetooth device's
+  `observation_count` can fall, since its rows two to four hours old no
+  longer count twice. Right after the upgrade, the hour the earlier
+  release had partly rolled up counts only its rolled-up part, for 30 to
+  60 minutes for each Wi-Fi network and two to three hours for each
+  Bluetooth device, until this release rolls that hour up; a Wi-Fi
+  network then keeps the larger part of that hour. The stats on the
+  Summary, Wi-Fi, Bluetooth and Zigbee tabs can read much higher, since
+  they now count the whole last 24 hours. The dashboard's timelines plot
+  no frame counts, so a step in them has another cause. In the Wi-Fi tab
+  the Channel Utilization bars can shift.
+- **Scripts that read `GET /api/bluetooth/devices` or
+  `/api/bluetooth/stats` get a new shape** (see Changed). The device
+  list has one row per device, without `id`, `timestamp`, `rssi_dbm` or
+  `connectable` (use `avg_rssi_dbm` and `last_seen`), with `node_ids` (a
+  list) instead of `node_id`, and only the devices heard in the last 24
+  hours unless `hours` is given. The response no longer echoes `limit`
+  or `offset`, and a `limit` above 500 is refused (422) instead of
+  lowered to 500. The stats return `total_devices`, `type_breakdown`,
+  `top_manufacturers`, `active_bt_nodes`, `ble_count`, `classic_count`
+  and `anomaly_count` instead of `total`, `by_type`, `recent_1h` and
+  `unique_addrs`. After a rollback to v0.2.1 both answer in their
+  earlier shape again (one device row per sighting).
+- **Wi-Fi score alerts can now fire in summary mode.** Default
+  summary-mode installs start storing Wi-Fi anomalies (score 0.4 or
+  more), and at 0.7 or more a Wi-Fi alert fires, where none could
+  before. At the default weights an alert needs, in the one upload
+  where an access point the bridge has learned first advertises a
+  network name known on another one (the evil-twin term), a security
+  downgrade as well and more besides: after a downgrade to Open or WEP,
+  both strong deauthentication frames and a large signal jump, or three
+  of deauthentication frames, a signal jump, a new channel and a client
+  surge; after a smaller downgrade, nearly all four. The evil-twin term
+  with any one of these, or with a downgrade alone, stays below 0.5.
+  Networks with clients can show a small client-surge rise (at most
+  0.07) for up to about 17 minutes while their client baseline learns. A
+  network whose security was lowered on purpose adds about 0.22 to its
+  score each window until its Wi-Fi baseline is reset. Anomalies stored
+  before the upgrade keep `frame_count` 1 and `client_count` 0.
+- Wi-Fi uploads from other senders whose `bssid` or `client_mac` is not
+  a MAC address are now refused: 422 from `/api/wifi/ingest`, 400 from
+  `/api/wifi/ingest-summary`. SigRift's edge nodes send valid addresses.
+- Copies that a plain `--import` kept before this release have no
+  record, so no upgrade removes them; `--rollback --finish` does.
+
+### Known limits
+- Training tooling: under `torchrun` each process decides early stopping
+  on its own validation split; set `--patience` to at least `--epochs`
+  for multi-process runs (training/README.md).
+- 24 of the 75 active threat signatures wait for frame evidence that this
+  release does not supply, so they do not match yet.
+- On edge nodes that upload every Wi-Fi frame (`MLRF_SUMMARIZE=0`), a
+  client's frame count in the Wi-Fi tab includes its whole network's
+  frames for the hours already rolled up. The default summary upload
+  stores no client addresses and is not affected.
+- At the default weights a Wi-Fi score alert needs the evil-twin term
+  (see Upgrade notes); otherwise a known network's score stays at 0.65
+  or below and a new one at 0.5 or below, in both upload modes.
+- The Bluetooth vulnerability check lists no CVEs for scanned devices,
+  because no scanner reports a Bluetooth version, and its risk scores
+  rest on address type and signal behaviour only.
+- The RF feed never highlights a detection as an anomaly: the page reads
+  a field neither server sends. The gateway's RF anomaly summary counts
+  from score 0 by default, the bridge's from 0.3.
+- The Zigbee tab lists only the raw rows of the last four to five hours,
+  while its stats count the last 24 hours.
+- RF detection summaries and their generation records are kept beyond
+  `BRIDGE_RETENTION_DAYS`.
+- The known limits of v0.2.1, and through it v0.2.0, still apply, except
+  two this release narrows or lifts. Very many leftover directories, a
+  very deep tree, a FIFO or a device in `edge_data` no longer slow or
+  block the lifecycle commands (see Fixed). A planted
+  `.sigrift-restore-*` directory still makes an upgrade refuse until
+  `--rollback --finish` removes it, and a planted `.sigrift-replaced-*`
+  copy in a phase other than done makes `--rollback --finish` refuse
+  too, until it is removed by hand (TROUBLESHOOTING.md). In summary mode
+  a Wi-Fi network's score is no longer held below 0.4.
+
 ## [0.2.1] — 2026-12-10
 
 This patch release fixes the archive passphrase prompt's handling of
@@ -414,13 +1185,14 @@ A source checkout upgrades with `git pull && scripts/quickstart.sh`
   a rollback with the copy of `quickstart.sh` that v0.2.0-rc1 kept, run
   `python3 scripts/scanner_setup.py start --recreate` in the checkout.
 - **On macOS, `--dashboard-only` and the lifecycle commands stopped with
-  "unbound variable" (v0.2.0-rc1).** macOS's `/bin/bash` 3.2 treats the
-  expansion of an empty array as an unset variable under `set -u`:
-  `scripts/quickstart.sh --dashboard-only` stopped at its build, and an
-  upgrade, `--resume`, `--rollback`, a release re-run and the check after
-  an upgrade that took no restore point stopped too. These expansions now
-  give the same words on every bash version, and a test keeps new ones
-  out. Reported and fixed by courier6 (#12, #13).
+  "unbound variable".** macOS's `/bin/bash` 3.2 treats the expansion of
+  an empty array as an unset variable under `set -u`:
+  `scripts/quickstart.sh --dashboard-only` stopped at its build (since
+  v0.1.0), and an upgrade, `--resume`, `--rollback`, a release re-run
+  and the check after an upgrade that took no restore point stopped too
+  (new in v0.2.0-rc1). These expansions now give the same words on every
+  bash version, and a test keeps new ones out. Reported and fixed by
+  courier6 (#12, #13).
 - **An `--import --replace` recorded the copies it kept as 0 B
   (v0.2.0-rc1).** The next upgrade's plan then said "(0 B)"; it now
   records their size. In a source checkout, `--status`, `--list-snapshots`

@@ -3,7 +3,9 @@
 Covers:
   - Session token WebSocket auth (create user session, connect WS with it)
   - Session token auth across ALL WebSocket endpoints
-  - Spectrum viewer lifecycle: connect -> WS stream -> disconnect
+  - Spectrum viewer lifecycle: connect -> open the WS -> disconnect
+  - Viewer frames: only the rtl_tcp streamer's, none made up; a node
+    without rtl_tcp gets a "no live spectrum" status instead
   - Spectrum config endpoint state after connect/disconnect
   - RBAC: VIEWER can access /config and /nodes but not /connect or /disconnect
   - Multiple WS clients on spectrum endpoint
@@ -12,8 +14,10 @@ Covers:
 
 from __future__ import annotations
 
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Iterator
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,6 +27,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from sigrift.lib.security.credentials import generate_api_key, hash_credential
 from sigrift.bridge.detection_store import DetectionStore
+from sigrift.bridge.routers.spectrum import _NodeSpectrumPoller
 from sigrift.bridge.state import AppState
 
 
@@ -64,6 +69,17 @@ def _register_node(client: TestClient, node_id: str = "node-01", host: str = "19
         "port": 8080,
     })
     assert resp.status_code == 200
+
+
+def _messages_until_pong(ws: Any) -> list[str]:
+    """Send a ping and return every message the socket sends up to its pong."""
+    ws.send_text("ping")
+    seen: list[str] = []
+    for _ in range(200):
+        seen.append(ws.receive_text())
+        if seen[-1] == "pong":
+            return seen
+    raise AssertionError(f"no pong after {len(seen)} messages")
 
 
 # ===========================================================================
@@ -208,7 +224,11 @@ class TestSessionTokenAllWsEndpoints:
 
 
 class TestSpectrumViewerLifecycle:
-    """Full lifecycle: connect to node, verify WS receives frames, disconnect."""
+    """Full lifecycle: connect to a node, open the viewer WS, disconnect.
+
+    The streamer is not started, so the socket is tracked while open and
+    sends no frames (only the reply to a ping), then is cleaned up.
+    """
 
     @patch("sigrift.lib.shiny.spectrum_streamer.SpectrumStreamer.connect", new_callable=AsyncMock, return_value=True)
     @patch("sigrift.lib.shiny.spectrum_streamer.SpectrumStreamer.set_params", new_callable=AsyncMock)
@@ -217,7 +237,7 @@ class TestSpectrumViewerLifecycle:
         self, mock_start, mock_params, mock_conn,
         bridge_app: FastAPI, master_key: str,
     ) -> None:
-        """Connect to node -> open WS -> verify tracked -> disconnect."""
+        """Connect to node -> open WS -> tracked, no frames -> disconnect."""
         app_state: AppState = bridge_app.state.app_state
 
         with TestClient(bridge_app, headers={"X-API-Key": master_key}) as tc:
@@ -236,23 +256,15 @@ class TestSpectrumViewerLifecycle:
             assert data["connected"] is True
             assert data["node_id"] == "lifecycle-node"
 
-            # 3. Open a WS connection for spectrum data
+            # 3. Open a WS connection for spectrum data.  Frames come only
+            # from the rtl_tcp streamer (not started here), so the first
+            # thing the socket sends is the reply to a ping.
             with tc.websocket_connect(
                 "/api/spectrum/ws/spectrum",
                 subprotocols=["bridge-v1", master_key],
             ) as ws:
                 assert len(app_state.ws_spectrum_clients) == 1
-                # The WS may receive streaming spectrum frames since
-                # we have an active connection. Send ping and drain
-                # messages until we get the pong reply.
-                ws.send_text("ping")
-                got_pong = False
-                for _ in range(20):  # Read up to 20 messages
-                    msg = ws.receive_text()
-                    if msg == "pong":
-                        got_pong = True
-                        break
-                assert got_pong is True, "Expected pong reply from spectrum WS"
+                assert _messages_until_pong(ws) == ["pong"]
 
             # 4. After WS close, client should be cleaned up
             assert len(app_state.ws_spectrum_clients) == 0
@@ -261,6 +273,118 @@ class TestSpectrumViewerLifecycle:
             resp = tc.get("/api/spectrum/disconnect")
             assert resp.status_code == 200
             assert resp.json()["connected"] is False
+
+
+# ===========================================================================
+# 3b. The viewer shows measured frames only
+# ===========================================================================
+
+_STREAMER = "sigrift.lib.shiny.spectrum_streamer.SpectrumStreamer"
+
+
+@contextmanager
+def _node_answers(rtl_tcp: bool) -> Iterator[Any]:
+    """rtl_tcp answers or not; the node's HTTP status service always does.
+
+    Yields the status-fetch mock, so a test can tell who asked the node.
+    """
+    with (
+        patch(f"{_STREAMER}.connect", new_callable=AsyncMock, return_value=rtl_tcp),
+        patch(f"{_STREAMER}.set_params", new_callable=AsyncMock),
+        patch(f"{_STREAMER}.start_streaming", new_callable=AsyncMock),
+        patch.object(
+            _NodeSpectrumPoller,
+            "_fetch_node_status",
+            return_value={"service": "rf-scan", "frequencies": [433.92]},
+        ) as fetch,
+    ):
+        yield fetch
+
+
+def _connect(tc: TestClient, node_id: str) -> dict[str, Any]:
+    _register_node(tc, node_id, "10.0.0.7")
+    resp = tc.post("/api/spectrum/connect", json={
+        "node_id": node_id,
+        "center_freq_hz": 433920000,
+        "gain_db": 40,
+        "sample_rate_hz": 2048000,
+    })
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+class TestSpectrumViewerShowsOnlyMeasuredFrames:
+    """Frames reach a viewer only from the rtl_tcp streamer.
+
+    Each socket used to run its own loop that sent five frames a second of
+    random noise with peaks at the node's scan-list frequencies, for any
+    connection, so they looked like RF and interleaved with the real frames.
+    """
+
+    def test_an_rtl_tcp_viewer_gets_the_streamers_frames_and_no_others(
+        self, bridge_app: FastAPI, master_key: str,
+    ) -> None:
+        streamer = bridge_app.state.spectrum_streamer
+        frame = {
+            "type": "spectrum", "magnitudes_db": [-71.5, -42.0], "f0": 432.896,
+            "f1": 434.944, "fc": 433.92, "bw": 2.05, "bins": 2, "t": 1.0, "signals": [],
+        }
+        with (
+            TestClient(bridge_app, headers={"X-API-Key": master_key}) as tc,
+            _node_answers(rtl_tcp=True),
+        ):
+            assert _connect(tc, "rtl-node")["source"] == "rtl_tcp"
+            with tc.websocket_connect(
+                "/api/spectrum/ws/spectrum",
+                subprotocols=["bridge-v1", master_key],
+            ) as ws:
+                first = _messages_until_pong(ws)
+                time.sleep(0.5)  # the old loop would have sent two frames by now
+                assert first + _messages_until_pong(ws) == ["pong", "pong"]
+                # A frame the streamer computed from rtl_tcp samples arrives.
+                tc.portal.call(streamer.clients.broadcast, frame)
+                assert ws.receive_json() == frame
+
+    def test_a_viewer_of_a_node_without_rtl_tcp_is_told_there_is_no_live_spectrum(
+        self, bridge_app: FastAPI, master_key: str,
+    ) -> None:
+        with (
+            TestClient(bridge_app, headers={"X-API-Key": master_key}) as tc,
+            _node_answers(rtl_tcp=False) as fetch,
+        ):
+            assert _connect(tc, "http-node")["source"] == "node_poll"
+            with tc.websocket_connect(
+                "/api/spectrum/ws/spectrum",
+                subprotocols=["bridge-v1", master_key],
+            ) as ws:
+                assert ws.receive_json() == {
+                    "type": "status",
+                    "live": False,
+                    "source": "node_poll",
+                    "node_id": "http-node",
+                    "message": "This node does not expose rtl_tcp; no live spectrum",
+                }
+                first = _messages_until_pong(ws)
+                time.sleep(0.5)
+                assert first + _messages_until_pong(ws) == ["pong", "pong"]
+            # Only /connect asked the node for its status; the viewer did not.
+            fetch.assert_called_once_with("http://10.0.0.7:8080/")
+
+    def test_no_status_message_once_the_viewer_is_disconnected(
+        self, bridge_app: FastAPI, master_key: str,
+    ) -> None:
+        with (
+            TestClient(bridge_app, headers={"X-API-Key": master_key}) as tc,
+            _node_answers(rtl_tcp=False),
+            patch(f"{_STREAMER}.disconnect", new_callable=AsyncMock),
+        ):
+            _connect(tc, "gone-node")
+            assert tc.get("/api/spectrum/disconnect").json() == {"connected": False}
+            with tc.websocket_connect(
+                "/api/spectrum/ws/spectrum",
+                subprotocols=["bridge-v1", master_key],
+            ) as ws:
+                assert _messages_until_pong(ws) == ["pong"]
 
 
 # ===========================================================================

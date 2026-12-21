@@ -927,10 +927,17 @@ def engine(image):
         return engine_ns[name]
     if engine_lists:
         # The lifecycle entries as the engine sent on stdin lists them (its
-        # checks of what edge_data holds), on the real volume directories.
-        lifecycle = engine_fn("st_lifecycle")([(k, vol_dir(x)) for k, x in (
+        # checks of what edge_data holds, and its cap with the ids the
+        # request names), on the real volume directories.
+        roots = [(k, vol_dir(x)) for k, x in (
             ("bridge_data", vol), ("bridge_secrets", svol), ("edge_data", evol))
-            if x and os.path.isdir(vol_dir(x))])
+            if x and os.path.isdir(vol_dir(x))]
+        engine_fn("st_lifecycle")  # compiles the engine
+        if "ST_LIST_MAX" in engine_ns:
+            ids = req.get("ids") if isinstance(req.get("ids"), list) else []
+            lifecycle = engine_fn("st_lifecycle")(roots, engine_ns["ST_LIST_MAX"], ids)
+        else:
+            lifecycle = engine_fn("st_lifecycle")(roots)
     markers = [m for m in ("bridge_data", "bridge_secrets") if m in (
         data.get("restore_markers") or (["bridge_data"] if data.get("restore_marker") else []))
         or m in real_markers]
@@ -960,7 +967,13 @@ def engine(image):
             facts["audit_chain"] = {"chain": "unreadable", "head_id": None, "head_tag": None, "at": {}}
         elif dbp and os.path.isfile(dbp):
             import sqlite3
-            conn = sqlite3.connect("file:%s?mode=ro" % dbp, uri=True)
+            # As the engine's open_ro: without a -wal (no live writer) the
+            # file is read as immutable, so no -wal or -shm is left in the
+            # volume.
+            uri = "file:%s?mode=ro" % dbp
+            if not os.path.exists(dbp + "-wal"):
+                uri += "&immutable=1"
+            conn = sqlite3.connect(uri, uri=True)
             try:
                 facts["audit_chain"] = engine_fn("st_audit_chain")(
                     conn, [i for i in req.get("audit_at") or () if type(i) is int])

@@ -420,7 +420,7 @@ async def _proxy_post_to_uppercrust(scope, receive, send) -> tuple[bool, bytes]:
     import urllib.request
 
     path = scope.get("path", "")
-    qs = scope.get("query_string", b"").decode()
+    qs = scope.get("query_string", b"").decode("latin-1")
     url = f"{_UPPERCRUST_URL}{path}"
     if qs:
         url += f"?{qs}"
@@ -439,7 +439,7 @@ async def _proxy_post_to_uppercrust(scope, receive, send) -> tuple[bool, bytes]:
     for hname in (b"content-type", b"content-encoding", b"x-api-key", b"authorization"):
         val = headers_raw.get(hname)
         if val:
-            fwd_headers[hname.decode()] = val.decode()
+            fwd_headers[hname.decode()] = val.decode("latin-1")
 
     try:
 
@@ -496,7 +496,7 @@ async def _proxy_post_to_uppercrust(scope, receive, send) -> tuple[bool, bytes]:
 async def _proxy_to_uppercrust(scope, receive, send, *, api_key: str = ""):
     """Forward a GET request to upperCrust and stream the response back."""
     path = scope.get("path", "")
-    qs = scope.get("query_string", b"").decode()
+    qs = scope.get("query_string", b"").decode("latin-1")
     url = f"{_UPPERCRUST_URL}{path}"
     if qs:
         url += f"?{qs}"
@@ -770,7 +770,7 @@ class CombinedMiddleware:
                 await response(scope, receive, send)
                 return
             # Forward the original API key header to upperCrust (not key_id)
-            _proxy_api_key = headers_raw.get(b"x-api-key", b"").decode()
+            _proxy_api_key = headers_raw.get(b"x-api-key", b"").decode("latin-1")
 
         # Proxy read-heavy dashboard queries
         if method == "GET" and path in _UPPERCRUST_PROXY_PATHS:
@@ -1252,8 +1252,9 @@ def _write_owner_only_file(path: Path, text: str) -> None:
     try:
         fd = os.open(path, flags, 0o600)
     except FileExistsError:
-        # unlink() removes a symlink itself, never its target.
-        path.unlink()
+        # unlink() removes a symlink itself, never its target.  Gone already
+        # (removed by another process in the meantime) is just as good.
+        path.unlink(missing_ok=True)
         fd = os.open(path, flags, 0o600)
     try:
         if hasattr(os, "fchmod"):
@@ -1268,8 +1269,10 @@ def _write_owner_only_file(path: Path, text: str) -> None:
         # No partial password file is left behind (nothing deletes it).
         try:
             path.unlink()
-        except OSError:
-            pass
+        except FileNotFoundError:
+            pass  # already gone
+        except OSError as exc:
+            logger.warning("Could not remove %s after a failed write: %s", path, exc)
         raise
 
 
@@ -1553,6 +1556,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if os.environ.get("BRIDGE_SEED_THREATS", "true").lower() in ("true", "1", "yes"):
         if hasattr(signature_library_store, "seed_threat_signatures"):
             signature_library_store.seed_threat_signatures()
+    # Bring unmodified shipped signatures to this release's definition. Runs
+    # with seeding off too (it never adds rows), and before the RF scorer and
+    # the rf_anomalies backfill below use the library.
+    try:
+        signature_library_store.reconcile_seed_signatures()
+    except Exception:
+        logger.error(
+            "Updating the shipped threat signatures failed; they keep their "
+            "previous definition",
+            exc_info=True,
+        )
 
     # -- Incident store -----------------------------------------------------
     from sigrift.bridge.storage.incidents import IncidentStore
@@ -2274,8 +2288,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                         f"username: {admin_user}\npassword: {admin_pass}\n",
                     )
                 except OSError as _pw_err:
-                    logger.warning("Could not write admin password file: %s", _pw_err)
-                    _admin_pw_file = None
+                    # The file is the only place the generated password is
+                    # shown.  Creating the account anyway would leave an
+                    # admin nobody can sign in as, and no later start would
+                    # seed another: the users table would no longer be empty.
+                    raise _RefuseToStart(
+                        "Could not write the generated admin password to "
+                        f"{_admin_pw_file} ({_pw_err.strerror or _pw_err}), so "
+                        "no admin account was created. Set BRIDGE_ADMIN_PASSWORD "
+                        "(in .env for docker compose) and start the bridge again."
+                    ) from _pw_err
                 logger.warning(
                     "No users found. Created default admin user '%s'. "
                     "Password written to %s inside the bridge container "
@@ -2335,23 +2357,44 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             # skips it (a kept .pre-migration copy is database-sized).
             await _sweep_migration_leftovers(detection_store)
             job = app_state.start_job("scheduled_full_cleanup", trigger="scheduled")
+            # Each roll-up and purge runs on its own: a step that fails is
+            # logged and skips only itself, so that one persistent error does
+            # not stop every later step on every pass. The job then reports
+            # the steps that failed.
+            failed_steps: dict[str, str] = {}
+
+            async def _step(name, default, fn, *args):
+                try:
+                    return await asyncio.to_thread(fn, *args)
+                except Exception as step_exc:
+                    failed_steps[name] = str(step_exc)
+                    logger.warning(
+                        "Periodic cleanup step %s failed: %s", name, step_exc
+                    )
+                    return default
+
             try:
-                # 1. Aggregate wifi_metadata rows >30min old into hourly buckets
-                aggregated = await asyncio.to_thread(
-                    detection_store.aggregate_wifi_hourly, 1
+                # 1+2. Wi-Fi: raw rows -> hourly totals, once the hour has been
+                # over for 1 h. Whole hours only: this runs every 30 min, and
+                # a pass that purged part of an hour made the next one replace
+                # that hour's total with what was left of it.
+                aggregated, deleted_meta = await _step(
+                    "wifi_rollup", (0, 0), detection_store.roll_up_wifi, 1
                 )
-                # 2. Purge raw wifi_metadata >1h (safe — already aggregated)
-                deleted_meta = await asyncio.to_thread(
-                    detection_store.cleanup_wifi_metadata, 1
+                deleted_anomalies = await _step(
+                    "wifi_anomalies",
+                    0,
+                    detection_store.cleanup_wifi_anomalies,
+                    retention_days,
                 )
-                deleted_anomalies = await asyncio.to_thread(
-                    detection_store.cleanup_wifi_anomalies, retention_days
+                deleted_detections = await _step(
+                    "detections", 0, detection_store.cleanup, retention_days
                 )
-                deleted_detections = await asyncio.to_thread(
-                    detection_store.cleanup, retention_days
-                )
-                deleted_rf_anomalies = await asyncio.to_thread(
-                    detection_store.cleanup_rf_anomalies, retention_days
+                deleted_rf_anomalies = await _step(
+                    "rf_anomalies",
+                    0,
+                    detection_store.cleanup_rf_anomalies,
+                    retention_days,
                 )
                 # 2b. Auto-resolve RF anomalies absorbed into baseline
                 try:
@@ -2365,8 +2408,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 except Exception as exc:
                     logger.debug("RF auto-resolve skipped: %s", exc)
                 # 3. Purge hourly summaries >retention_days
-                deleted_hourly = await asyncio.to_thread(
-                    detection_store.cleanup_wifi_hourly, retention_days
+                deleted_hourly = await _step(
+                    "wifi_hourly",
+                    0,
+                    detection_store.cleanup_wifi_hourly,
+                    retention_days,
                 )
                 # 3b. Prune spectrum_materialized (the largest table on disk;
                 # it grows unbounded without this — staging accumulated 26M
@@ -2383,55 +2429,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 except Exception as spec_exc:
                     logger.debug("spectrum_materialized cleanup skipped: %s", spec_exc)
                 # 4. Compact dismissed WiFi anomalies (keep only most recent per BSSID)
-                compacted_wifi = await asyncio.to_thread(
-                    detection_store.compact_dismissed_wifi_anomalies
+                compacted_wifi = await _step(
+                    "wifi_dismissed_compaction",
+                    0,
+                    detection_store.compact_dismissed_wifi_anomalies,
                 )
-                # 5. BT: aggregate raw -> hourly summaries, then purge raw
-                # (mirrors WiFi at #1+#2). Without aggregate_bt_hourly the
-                # bt_devices_hourly table never gets populated, raw rows
-                # are deleted at 4h via cleanup_bt_devices, and read
-                # queries that merge raw + hourly see only the raw side.
-                aggregated_bt = 0
-                deleted_bt_devices = 0
-                deleted_bt_hourly = 0
-                deleted_bt_anomalies = 0
-                try:
-                    aggregated_bt = await asyncio.to_thread(
-                        detection_store.aggregate_bt_hourly, 2
-                    )
-                    deleted_bt_devices = await asyncio.to_thread(
-                        detection_store.cleanup_bt_devices, 4
-                    )
-                    deleted_bt_hourly = await asyncio.to_thread(
-                        detection_store.cleanup_bt_hourly, retention_days
-                    )
-                    deleted_bt_anomalies = await asyncio.to_thread(
-                        detection_store.cleanup_bt_anomalies, retention_days
-                    )
-                except Exception as bt_exc:
-                    logger.debug(
-                        "BT cleanup skipped (tables may not exist): %s", bt_exc
-                    )
-                # 6. Zigbee: aggregate raw -> hourly summaries, then purge raw
-                # (same fix as BT — both stores have aggregate methods that
-                # were never wired into the periodic cleanup loop).
-                aggregated_zb = 0
-                deleted_zb_devices = 0
-                deleted_zb_hourly = 0
-                try:
-                    aggregated_zb = await asyncio.to_thread(
-                        detection_store.aggregate_zigbee_hourly, 2
-                    )
-                    deleted_zb_devices = await asyncio.to_thread(
-                        detection_store.cleanup_zigbee_devices, 4
-                    )
-                    deleted_zb_hourly = await asyncio.to_thread(
-                        detection_store.cleanup_zigbee_hourly, retention_days
-                    )
-                except Exception as zb_exc:
-                    logger.debug(
-                        "Zigbee cleanup skipped (tables may not exist): %s", zb_exc
-                    )
+                # 5. BT: raw rows -> hourly totals, once the hour has been
+                # over for 4 h (mirrors WiFi at #1+#2). One cut-off for both
+                # steps: the read queries add raw and hourly rows, so a row
+                # must not be in both.
+                aggregated_bt, deleted_bt_devices = await _step(
+                    "bt_rollup", (0, 0), detection_store.roll_up_bt, 4
+                )
+                deleted_bt_hourly = await _step(
+                    "bt_hourly", 0, detection_store.cleanup_bt_hourly, retention_days
+                )
+                deleted_bt_anomalies = await _step(
+                    "bt_anomalies",
+                    0,
+                    detection_store.cleanup_bt_anomalies,
+                    retention_days,
+                )
+                # 6. Zigbee: the same as BT.
+                aggregated_zb, deleted_zb_devices = await _step(
+                    "zigbee_rollup", (0, 0), detection_store.roll_up_zigbee, 4
+                )
+                deleted_zb_hourly = await _step(
+                    "zigbee_hourly",
+                    0,
+                    detection_store.cleanup_zigbee_hourly,
+                    retention_days,
+                )
                 # 7. Cleanup old config snapshots
                 deleted_config_snapshots = 0
                 try:
@@ -2457,70 +2485,64 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     logger.debug("Security state cleanup skipped: %s", sec_exc)
                 # 9. Detection summary rollup from raw (for non-summarizing nodes)
                 det_summary_rollup = 0
-                try:
-                    _det_summary_store = getattr(
-                        detection_store, "_detection_summaries", None
+                _det_summary_store = getattr(
+                    detection_store, "_detection_summaries", None
+                )
+                if _det_summary_store is not None:
+                    det_summary_rollup = await _step(
+                        "rf_summary_rollup", 0, _det_summary_store.rollup_from_raw, 2
                     )
-                    if _det_summary_store is not None:
-                        det_summary_rollup = await asyncio.to_thread(
-                            _det_summary_store.rollup_from_raw, 2
-                        )
-                except Exception as exc:
-                    logger.debug("Detection summary rollup skipped: %s", exc)
                 # 10. IQ session rollup
                 iq_session_rollup = 0
-                try:
-                    _iq_store = iq_metadata_store
-                    if _iq_store is not None:
-                        iq_session_rollup = await asyncio.to_thread(
-                            _iq_store.rollup_to_sessions, 1
-                        )
-                        await asyncio.to_thread(
-                            _iq_store.cleanup_sessioned_metadata, 24
-                        )
-                except Exception as exc:
-                    logger.debug("IQ session rollup skipped: %s", exc)
+                if iq_metadata_store is not None:
+                    iq_session_rollup = await _step(
+                        "iq_session_rollup",
+                        0,
+                        iq_metadata_store.rollup_to_sessions,
+                        1,
+                    )
+                    await _step(
+                        "iq_sessioned_metadata",
+                        0,
+                        iq_metadata_store.cleanup_sessioned_metadata,
+                        24,
+                    )
                 # 11. FHSS dedup
                 fhss_dedup_count = 0
-                try:
-                    _fhss_store = getattr(detection_store, "_fhss", None)
-                    if _fhss_store is not None:
-                        fhss_dedup_count = await asyncio.to_thread(
-                            _fhss_store.dedup_to_summaries, 1
-                        )
-                        await asyncio.to_thread(_fhss_store.cleanup_raw_fhss, 7)
-                        await asyncio.to_thread(_fhss_store.cleanup_fhss_summaries, 90)
-                except Exception as exc:
-                    logger.debug("FHSS dedup skipped: %s", exc)
+                _fhss_store = getattr(detection_store, "_fhss", None)
+                if _fhss_store is not None:
+                    fhss_dedup_count = await _step(
+                        "fhss_dedup", 0, _fhss_store.dedup_to_summaries, 1
+                    )
+                    await _step("fhss_raw", 0, _fhss_store.cleanup_raw_fhss, 7)
+                    await _step(
+                        "fhss_summaries", 0, _fhss_store.cleanup_fhss_summaries, 90
+                    )
                 # 12. Device lifecycle daily rollup
                 device_lifecycle_count = 0
-                try:
-                    _lifecycle_store = getattr(
-                        detection_store, "_device_lifecycle", None
+                _lifecycle_store = getattr(detection_store, "_device_lifecycle", None)
+                if _lifecycle_store is not None:
+                    rollup = await _step(
+                        "device_lifecycle_rollup",
+                        {},
+                        _lifecycle_store.run_daily_rollup,
                     )
-                    if _lifecycle_store is not None:
-                        rollup = await asyncio.to_thread(
-                            _lifecycle_store.run_daily_rollup
-                        )
-                        device_lifecycle_count = sum(rollup.values())
-                        await asyncio.to_thread(
-                            _lifecycle_store.archive_old_devices, 7, 7
-                        )
-                        await asyncio.to_thread(_lifecycle_store.cleanup_lifecycles, 90)
-                except Exception as exc:
-                    logger.debug("Device lifecycle rollup skipped: %s", exc)
+                    device_lifecycle_count = sum(rollup.values())
+                    await _step(
+                        "device_archive", {}, _lifecycle_store.archive_old_devices, 7, 7
+                    )
+                    await _step(
+                        "device_lifecycles", 0, _lifecycle_store.cleanup_lifecycles, 90
+                    )
                 # 13. Aircraft tracks: positions older than the retention
                 # (RETENTION_HOURS), and rows the reads skip (dated ahead of
                 # the clock, or a non-number where a number belongs).
                 deleted_aircraft = 0
-                try:
-                    _aircraft_store = getattr(detection_store, "_aircraft", None)
-                    if _aircraft_store is not None:
-                        deleted_aircraft = await asyncio.to_thread(
-                            _aircraft_store.cleanup_stale
-                        )
-                except Exception as exc:
-                    logger.debug("Aircraft track cleanup skipped: %s", exc)
+                _aircraft_store = getattr(detection_store, "_aircraft", None)
+                if _aircraft_store is not None:
+                    deleted_aircraft = await _step(
+                        "aircraft_tracks", 0, _aircraft_store.cleanup_stale
+                    )
                 result = {
                     "aggregated_wifi_hourly": aggregated,
                     "deleted_wifi_metadata": deleted_meta,
@@ -2545,7 +2567,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     "device_lifecycle": device_lifecycle_count,
                     "deleted_aircraft_tracks": deleted_aircraft,
                 }
-                app_state.finish_job(job, result=result)
+                if failed_steps:
+                    app_state.finish_job(
+                        job,
+                        result=result,
+                        error="; ".join(
+                            f"{name}: {msg}" for name, msg in failed_steps.items()
+                        ),
+                    )
+                else:
+                    app_state.finish_job(job, result=result)
                 logger.info(
                     "Periodic cleanup: aggregated %d wifi hourly, "
                     "%d wifi_metadata, %d wifi_anomalies, "
@@ -2764,12 +2795,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         except asyncio.CancelledError:
             pass
         # Ensure file is removed on shutdown regardless
-        if _admin_pw_file is not None and _admin_pw_file.exists():
+        if _admin_pw_file is not None:
             try:
                 _admin_pw_file.unlink()
                 logger.info("SEC-M18: Admin password file removed on shutdown")
-            except OSError:
-                pass
+            except FileNotFoundError:
+                pass  # already removed by the 60 s auto-delete or by hand
+            except OSError as exc:
+                logger.warning(
+                    "Failed to remove admin password file on shutdown: %s", exc
+                )
 
     # Stop spectrum materializer
     materializer.stop()
@@ -3141,8 +3176,24 @@ def _mount_static_and_templates(app: FastAPI) -> None:
 
         @app.get("/dashboard", response_class=HTMLResponse, include_in_schema=False)
         async def dashboard(request: Request) -> HTMLResponse:
-            """Serve the Bridge dashboard index page."""
-            return _templates.TemplateResponse(request, "index.html")
+            """Serve the Bridge dashboard index page.
+
+            The signal browser's badge counts the taxonomy classes it lists
+            (``/api/signals/classes``) and the classes the shipped model
+            outputs, both read from the taxonomies rather than written into
+            the page.
+            """
+            from sigrift.bridge.class_map import CANONICAL_CLASSES
+            from sigrift.lib.taxonomy_open import OPEN_DEFAULT_CLASSES
+
+            return _templates.TemplateResponse(
+                request,
+                "index.html",
+                {
+                    "taxonomy_class_count": len(CANONICAL_CLASSES),
+                    "model_class_count": len(OPEN_DEFAULT_CLASSES),
+                },
+            )
 
         @app.get("/admin", response_class=HTMLResponse, include_in_schema=False)
         async def admin_page(request: Request) -> HTMLResponse:
@@ -3317,6 +3368,7 @@ def create_test_app(
     signature_library_store = SignatureLibraryStore(ctx)
     if hasattr(signature_library_store, "seed_threat_signatures"):
         signature_library_store.seed_threat_signatures()
+    signature_library_store.reconcile_seed_signatures()
 
     from sigrift.bridge.storage.incidents import IncidentStore
 

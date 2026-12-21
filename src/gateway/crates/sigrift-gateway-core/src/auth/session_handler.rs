@@ -664,6 +664,13 @@ pub async fn me(
             let user = users::get_user_by_username(&conn, &username, "default")
                 .ok()
                 .flatten();
+            // The MFA panel shows how many backup codes are left, as the
+            // bridge's /api/auth/me does.
+            let backup_codes_remaining = user
+                .as_ref()
+                .filter(|u| u.mfa_enabled)
+                .and_then(|u| mfa::get_backup_code_count(&conn, u.id).ok())
+                .unwrap_or(0);
             (
                 StatusCode::OK,
                 Json(serde_json::json!({
@@ -674,7 +681,7 @@ pub async fn me(
                     "email": user.as_ref().map_or("", |u| &u.email),
                     "last_login": user.as_ref().and_then(|u| u.last_login.as_deref()),
                     "mfa_enabled": user.as_ref().is_some_and(|u| u.mfa_enabled),
-                    "backup_codes_remaining": 0,
+                    "backup_codes_remaining": backup_codes_remaining,
                 })),
             )
                 .into_response()
@@ -3636,6 +3643,54 @@ pub(crate) mod tests {
         assert_eq!(
             body,
             serde_json::json!({"auth_type": "api_key", "key_id": "ops-key", "role": "viewer"})
+        );
+    }
+
+    /// Regression: the gateway answered `backup_codes_remaining: 0` for
+    /// every session, so the MFA panel told every MFA user they had no
+    /// backup codes left. It counts the unused ones now, as the bridge does
+    /// (and only for a user with MFA on).
+    #[tokio::test]
+    async fn me_counts_the_unused_backup_codes_of_an_mfa_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_support::app_state(&dir);
+        let user = insert_login_user(&state, "alice");
+        {
+            let mut conn = state.db_pool.get().unwrap();
+            let codes: Vec<(String, Vec<u8>)> =
+                (0..8).map(|i| (format!("hash-{i}"), vec![i; 16])).collect();
+            mfa::store_backup_codes(&mut conn, user, &codes).unwrap();
+            conn.execute(
+                "UPDATE mfa_backup_codes SET used = 1 WHERE user_id = ?1 AND code_hash = 'hash-3'",
+                [user],
+            )
+            .unwrap();
+        }
+        let ask = |state: Arc<AppState>| async move {
+            let mut req = axum::http::Request::get("/api/auth/me")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(AuthInfo::Session {
+                username: "alice".into(),
+                user_id: user,
+                role: crate::auth::rbac::Role::Viewer,
+                session_token: "t".into(),
+                expires_at: String::new(),
+                tenant_id: "default".into(),
+                scope: String::new(),
+            });
+            into_json(me(State(state), req).await).await
+        };
+        let body = ask(Arc::clone(&state)).await;
+        assert_eq!(
+            (&body["mfa_enabled"], &body["backup_codes_remaining"]),
+            (&serde_json::json!(false), &serde_json::json!(0))
+        );
+        mfa::enable_mfa(&state.db_pool.get().unwrap(), user).unwrap();
+        let body = ask(state).await;
+        assert_eq!(
+            (&body["mfa_enabled"], &body["backup_codes_remaining"]),
+            (&serde_json::json!(true), &serde_json::json!(7))
         );
     }
 

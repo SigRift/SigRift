@@ -112,10 +112,37 @@ class TestCVEMatching:
         """CVE-2023-24023 (BLUFFS) should match BT 4.2-5.4 devices."""
         device = _clean_modern_device()
         device["bt_version"] = "5.2"
-        device["device_type"] = "ble"
+        device["device_type"] = "classic"
         result = scanner.assess_device(device)
         cve_ids = [c["cve_id"] for c in result["matched_cves"]]
         assert "CVE-2023-24023" in cve_ids
+
+    @staticmethod
+    def _cves(scanner, device_type, version):
+        device = _clean_modern_device()
+        device["device_type"] = device_type
+        device["bt_version"] = version
+        return [c["cve_id"] for c in scanner.assess_device(device)["matched_cves"]]
+
+    def test_bluffs_does_not_match_ble(self, scanner):
+        """BLUFFS is a BR/EDR flaw."""
+        assert "CVE-2023-24023" not in self._cves(scanner, "ble", "5.2")
+
+    def test_blueborne_rce_does_not_match_ble(self, scanner):
+        assert "CVE-2017-0781" not in self._cves(scanner, "ble", "4.2")
+
+    def test_knob_matches_bt51(self, scanner):
+        assert "CVE-2019-9506" in self._cves(scanner, "classic", "5.1")
+        assert "CVE-2019-9506" not in self._cves(scanner, "classic", "5.2")
+
+    def test_bias_matches_bt52(self, scanner):
+        assert "CVE-2020-10135" in self._cves(scanner, "classic", "5.2")
+        assert "CVE-2020-10135" not in self._cves(scanner, "classic", "5.3")
+
+    def test_blurtooth_starts_at_42(self, scanner):
+        assert "CVE-2020-15802" not in self._cves(scanner, "dual", "4.0")
+        assert "CVE-2020-15802" not in self._cves(scanner, "dual", "4.1")
+        assert "CVE-2020-15802" in self._cves(scanner, "dual", "4.2")
 
     def test_bluffs_does_not_match_old_bt(self, scanner):
         """BLUFFS should NOT match BT 3.0."""
@@ -677,17 +704,14 @@ class TestCustomWeights:
 
 
 class TestVersionInference:
-    def test_ble_infers_40(self, scanner):
-        result = scanner.assess_device({"device_type": "ble"})
-        assert result["bt_version"] == "4.0"
-
-    def test_classic_infers_30(self, scanner):
-        result = scanner.assess_device({"device_type": "classic"})
-        assert result["bt_version"] == "3.0"
-
-    def test_dual_infers_40(self, scanner):
-        result = scanner.assess_device({"device_type": "dual"})
-        assert result["bt_version"] == "4.0"
+    @pytest.mark.parametrize("device_type", ["ble", "classic", "dual"])
+    def test_without_a_reported_version_there_is_none(self, scanner, device_type):
+        """No version is guessed from the device type, so no CVE is claimed."""
+        result = scanner.assess_device({"device_type": device_type})
+        assert result["bt_version"] == ""
+        assert result["matched_cves"] == []
+        assert result["vuln_match"] == 0
+        assert not [f for f in result["flags"] if f.startswith("deprecated_bt_version")]
 
     def test_explicit_version_overrides_inference(self, scanner):
         result = scanner.assess_device({

@@ -384,6 +384,13 @@ class BtScanner:
                 if len(parts) >= 2 and parts[0] == "Device":
                     addr = parts[1]
                     name = parts[2] if len(parts) > 2 else ""
+                    # BlueZ's alias for an unnamed device is its address
+                    # with '-' for ':': no name.
+                    if name.strip().lower() in (
+                        "<unknown>",
+                        addr.lower().replace(":", "-"),
+                    ):
+                        name = ""
                     rssi = self._get_rssi(addr)
                     devices.append(
                         {

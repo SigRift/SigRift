@@ -947,6 +947,73 @@ def test_finish_removes_only_the_kept_copies_and_snapshot_takes_a_manual_point(u
     assert len(manual) == 1 and manual[0]["protected"] in ("journal", "manual")
 
 
+LEFTOVER = "from an earlier restore that no journal here names"
+
+
+def test_finish_removes_orphan_staging_and_the_copies_past_the_listing_cap(upgraded):
+    """A staging directory no journal names (an interrupted restore of an
+    older version left it) blocked --rollback and --snapshot, and only a
+    hand-run docker command removed it. The refusal now points to
+    --rollback --finish, which removes it (not while a restore marker is
+    there). The facts list at most 32 copies per volume and kind: --status
+    names the rest as "and N more", copies in phase done past the cap do
+    not block --snapshot, and --rollback --finish removes them all."""
+    w = upgraded
+    stg = w.vol() / ".sigrift-restore-20260101T000000Z"
+    stg.mkdir()
+    (stg / "detections.db").write_bytes(b"x" * 100)
+    for args in (("--rollback", "--dry-run"), ("--snapshot", "--dry-run")):
+        r = w.run(*args)
+        assert r.returncode == 3 and "bridge_data holds .sigrift-restore-20260101T000000Z " + \
+            LEFTOVER in r.stderr, (args, r.stderr)
+        assert tail(r)[0] == "Next: bash install-release.sh --rollback --finish", tail(r)
+    before = w.digest()
+    r = w.run("--rollback", "--finish", "--dry-run")
+    assert r.returncode == 0 and ".sigrift-restore-20260101T000000Z from every volume" in \
+        r.stdout, r.stdout + r.stderr
+    assert w.digest() == before and stg.is_dir()
+    marker = w.vol("bridge_secrets") / ".sigrift-restore-incomplete"
+    marker.write_text(json.dumps({"format": 1, "op": "rollback", "id": "20260101T000000Z"}))
+    r = w.run("--rollback", "--finish")
+    assert r.returncode == 3 and "a restore marker keeps them" in r.stderr, r.stdout + r.stderr
+    assert "\"A restore marker without a journal\"" in r.stderr and stg.is_dir()
+    marker.unlink()
+    r = w.run("--rollback", "--finish")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not stg.exists() and w.journal()["finish_staging"] == "20260101T000000Z"
+    r = w.run("--rollback", "--dry-run")
+    assert LEFTOVER not in r.stderr, r.stderr
+    assert w.run("--rollback", "--finish").stdout.strip().endswith("volumes.")  # nothing left
+    # 40 copies in phase done and 34 staging directories, past the cap.
+    done = json.dumps({"format": 1, "phase": "done"})
+    for i in range(40):
+        p_ = w.vol() / (".sigrift-replaced-20260102T000000Z-%d" % i)
+        p_.mkdir()
+        (p_ / ".sigrift-phase").write_text(done)
+    s = json.loads(w.run("--status", "--json").stdout)
+    assert "replaced_more" not in s  # rp-list's key, with another shape
+    assert len(s["replaced"]) == 32 and s["lifecycle_more"] == {"bridge_data": {
+        "staging": 0, "replaced_done": 8, "replaced_none": 0, "replaced_other": 0}}, s
+    r = w.run("--status")
+    assert r.stdout.count("  kept      .sigrift-replaced-") == 32, r.stdout
+    assert "  kept      and 8 more .sigrift-replaced-* in bridge_data; remove with " \
+        "--rollback --finish" in r.stdout, r.stdout
+    assert w.run("--snapshot", "--dry-run").returncode == 0
+    for i in range(34):
+        (w.vol() / (".sigrift-restore-20260103T000000Z-%d" % i)).mkdir()
+    r = w.run("--snapshot", "--dry-run")
+    assert r.returncode == 3 and LEFTOVER in r.stderr, r.stderr
+    r = w.run("--rollback", "--finish", "--dry-run")
+    assert r.returncode == 0 and "8 more .sigrift-replaced-*" in r.stdout and \
+        "2 more .sigrift-restore-*" in r.stdout and "(at least " in r.stdout, r.stdout
+    r = w.run("--rollback", "--finish")
+    assert r.returncode == 0, r.stdout + r.stderr
+    j = w.journal()
+    assert j["finish_all"] is True and j["finish_staging"] == "all" and len(j["ids"]) == 32
+    assert not [p_ for p_ in w.vol().iterdir() if p_.name.startswith(".sigrift-re")]
+    assert w.run("--snapshot", "--dry-run").returncode == 0
+
+
 # ── refusals that change nothing (11.5 #28, #29, #38, #39, #40, #42) ─────────
 
 

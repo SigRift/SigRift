@@ -302,7 +302,7 @@ test('Simulate Rescore shows what a rescore would change, can copy it, and only 
 });
 
 test('Rescore needs confirmation, reports what it changed, and needs a new simulation afterwards', async () => {
-    let answer = () => reply(200, { updated: 3, removed: 2, total: 10 });
+    let answer = () => reply(200, { updated: 3, removed: 2, skipped: 0, total: 10 });
     const page = await advancedTab({
         routes: { 'POST /api/admin/simulate-rescore-rf': () => reply(200, SIMULATION), 'POST /api/admin/rescore-rf-anomalies': () => answer() },
     });
@@ -319,6 +319,12 @@ test('Rescore needs confirmation, reports what it changed, and needs a new simul
     assert.deepEqual([status.textContent, status.style.color], ['3 updated, 2 removed (of 10 total)', 'var(--accent-green)']);
     assert.equal(page.byId('sdr-simulate-results').style.display, 'none');
     assert.deepEqual([rescore.disabled, rescore.textContent], [true, 'Rescore Anomalies']);
+
+    answer = () => reply(200, { updated: 60, removed: 35, skipped: 5, total: 100 });
+    await page.click(page.byId('sdr-simulate-btn'));
+    await page.click(rescore);
+    await page.click(page.button('Rescore'));
+    assert.equal(status.textContent, '60 updated, 35 removed, 5 skipped (changed meanwhile) (of 100 total)');
 
     answer = () => reply(500, { detail: 'database is locked' });
     await page.click(page.byId('sdr-simulate-btn'));
@@ -363,11 +369,32 @@ function advice(page, area) {
 const sorted = recs => [...recs].sort();
 
 const classes = (...counts) => Object.fromEntries(counts.map((count, i) => ['class_' + i, count]));
+/* GET /api/detections/distribution as both servers send it, from {class: count}. */
+const dist = counts => Object.entries(counts).map(([signal_class, count]) => ({ signal_class, family: 'other', count, avg_confidence: 0.9 }));
+
+test('the advisor counts classes and detections from the distribution list the servers send', async () => {
+    const page = await advisor({ '/api/detections/distribution?hours=24': [
+        { signal_class: 'bpsk', family: 'psk', count: 20, avg_confidence: 0.9 },
+        { signal_class: 'bpsk', family: 'other', count: 4, avg_confidence: 0.8 },
+        { signal_class: 'fsk', family: 'fsk', count: 8, avg_confidence: 0.7 },
+        { signal_class: 'lora-css', family: 'css', count: 2, avg_confidence: 0.6 }] });
+    assert.deepEqual(cards(page).slice(0, 2), ['3 Signal Classes (24h)', '34 Detections (24h)']);
+    assert.ok(advice(page, 'cls').recs.includes('MEDIUM Expand signal taxonomy'));
+    assert.ok(page.byId('ml-cls-body').textContent.includes('Only 3 classes active'), page.byId('ml-cls-body').textContent);
+    assert.ok(!advice(page, 'data').recs.includes('MEDIUM Limited frequency band coverage'), 'lora-css covers another band');
+});
+
+test('class names every object inherits count like any other, and a missing count counts nothing', async () => {
+    const page = await advisor({ '/api/detections/distribution?hours=24': [
+        { signal_class: 'constructor', count: 2 }, { signal_class: '__proto__', count: 1 }, { signal_class: 'toString', count: 'many' },
+        { signal_class: 'hasOwnProperty' }, { count: 5 }, null] });
+    assert.deepEqual(cards(page).slice(0, 2), ['4 Signal Classes (24h)', '3 Detections (24h)']);
+});
 
 test('Analyze Platform reads the platform data once asked and summarises it', async () => {
     const page = await advisor({
-        '/api/detections/distribution?hours=24': { classes: classes(500, 500), total: 1000 },
-        '/api/detections/anomalies/summary': { total_rf: 1500 },
+        '/api/detections/distribution?hours=24': dist(classes(500, 500)),
+        '/api/detections/anomalies/summary': { total: 1500, by_priority: { critical: 1500 }, by_family: [], by_node: [] },
         '/api/training/runs': { runs: [{}, {}] },
         '/api/nodes/': [{ node_id: 'a', status: 'active' }],
         '/api/metrics': { ingest: { detections_per_second: 4.26 } },
@@ -392,18 +419,18 @@ test('every source the advisor reads may fail: it still advises, from empty data
 
 test('classification advice: imbalance, taxonomy size, accuracy, hardware data and rare classes', async () => {
     const many = Object.fromEntries(Array.from({ length: 16 }, (_, i) => ['c' + i, 100]));
-    for (const [name, dist, runs, expected] of [
-        ['severe imbalance and low accuracy', { classes: { bpsk: 2100, fsk: 100 }, total: 2200 }, [{ best_val_accuracy: 0.71, data_source: 'synthetic' }],
+    for (const [name, distribution, runs, expected] of [
+        ['severe imbalance and low accuracy', dist({ bpsk: 2100, fsk: 100 }), [{ best_val_accuracy: 0.71, data_source: 'synthetic' }],
             ['HIGH Model accuracy below 80%', 'HIGH No hardware-captured training data', 'HIGH Severe class imbalance detected', 'MEDIUM Expand signal taxonomy']],
-        ['moderate imbalance, good accuracy, hardware data', { classes: { bpsk: 600, fsk: 100 }, total: 700 },
+        ['moderate imbalance, good accuracy, hardware data', dist({ bpsk: 600, fsk: 100 }),
             [{ best_val_accuracy: 0.85, data_source: 'hardware-sdr' }, { best_val_accuracy: 0.5 }],
             ['MEDIUM Expand signal taxonomy', 'MEDIUM Model accuracy good but improvable', 'MEDIUM Moderate class imbalance']],
-        ['a balanced wide taxonomy with an excellent model and a rare class', { classes: { ...many, rare: 1 }, total: 1601 },
+        ['a balanced wide taxonomy with an excellent model and a rare class', dist({ ...many, rare: 1 }),
             [{ best_val_accuracy: 0.95, data_source: 'hardware' }],
             ['HIGH Severe class imbalance detected', 'LOW Rare signal classes: rare']],
-        ['a balanced wide taxonomy', { classes: many, total: 1600 }, [{ best_val_accuracy: 0.95, data_source: 'hardware' }], []],
+        ['a balanced wide taxonomy', dist(many), [{ best_val_accuracy: 0.95, data_source: 'hardware' }], []],
     ]) {
-        const page = await advisor({ '/api/detections/distribution?hours=24': dist, '/api/training/runs': { runs } });
+        const page = await advisor({ '/api/detections/distribution?hours=24': distribution, '/api/training/runs': { runs } });
         const { badge, recs } = advice(page, 'cls');
         assert.deepEqual(sorted(recs), expected, name);
         assert.equal(badge, String(expected.length), name);
@@ -411,37 +438,42 @@ test('classification advice: imbalance, taxonomy size, accuracy, hardware data a
     }
 });
 
-test('anomaly advice: alert volume, dismissal rate and cross-node correlation', async () => {
+test('anomaly advice: alert volume and cross-node correlation, from the summary both servers send', async () => {
     const nodes = n => Array.from({ length: n }, (_, i) => ({ node_id: 'n' + i, status: 'active' }));
-    for (const [name, summary, corr, nodeList, expected] of [
-        // 400 still active (3000 - 2600) is under the volume limit.
-        ['mostly dismissed', { total_rf: 3000, dismissed_rf: 2600 }, {}, nodes(1),
-            ['MEDIUM 80%+ anomalies dismissed — thresholds too sensitive']],
-        ['a high active count from the server', { total_rf: 900, active_rf: 900 }, {}, [], ['HIGH High anomaly volume (900 active)']],
-        ['very few anomalies on a correlated fleet', { total_rf: 4 }, { total_correlations_24h: 12, avg_nodes_per_correlation: 2.5 }, nodes(3),
+    // GET /api/detections/anomalies/summary counts the active anomalies in total.
+    const summary = total => ({ total, by_priority: {}, by_family: [], by_node: [], unique_families: [], unique_nodes: [] });
+    for (const [name, answer, corr, nodeList, expected] of [
+        ['a high active count', summary(900), {}, [], ['HIGH High anomaly volume (900 active)']],
+        ['at the volume limit', summary(500), {}, [], []],
+        ['very few anomalies on a correlated fleet', summary(4), { total_correlations_24h: 12, avg_nodes_per_correlation: 2.5 }, nodes(3),
             ['LOW Multi-node correlation active', 'LOW Very few anomalies — thresholds may be too high']],
-        ['a fleet that never correlates', { total_rf: 50 }, { total_correlations_24h: 0 }, nodes(2), ['MEDIUM No cross-node correlations detected']],
+        ['no anomalies at all', summary(0), {}, nodes(1), []],
+        ['a fleet that never correlates', summary(50), { total_correlations_24h: 0 }, nodes(2), ['MEDIUM No cross-node correlations detected']],
     ]) {
-        const page = await advisor({ '/api/detections/anomalies/summary': summary, '/api/detections/correlations/summary?hours=24': corr, '/api/nodes/': nodeList });
+        const page = await advisor({ '/api/detections/anomalies/summary': answer, '/api/detections/correlations/summary?hours=24': corr, '/api/nodes/': nodeList });
         const recs = advice(page, 'anom').recs.filter(r => r !== 'LOW Review 7-dimension anomaly scoring weights');
         assert.deepEqual(sorted(recs), sorted(expected), name);
         assert.equal(advice(page, 'anom').badge, String(expected.length + 1), name);
     }
 });
 
+/* The bridge's answer to GET /api/bluetooth/stats for `total` BLE devices. */
+const btStats = total => ({ total_devices: total, type_breakdown: { ble: total }, top_manufacturers: [], active_bt_nodes: ['n1'],
+    ble_count: total, classic_count: 0, anomaly_count: 0 });
+
 test('data advice: node count, spectrum sweeps, Bluetooth, database size and band coverage', async () => {
     const page = await advisor({
         '/api/nodes/': [{ node_id: 'solo', status: 'active' }],
         '/api/spectrum/monitor/peaks?hours=24': { count: 7 },
-        '/api/bluetooth/stats': { total_devices: 3 },
+        '/api/bluetooth/stats': btStats(3),
         '/api/metrics': { database: { db_size_mb: 2048.4 } },
-        '/api/detections/distribution?hours=24': { classes: { 'lora-css': 5 }, total: 5 },
+        '/api/detections/distribution?hours=24': dist({ 'lora-css': 5 }),
     });
     assert.deepEqual(sorted(advice(page, 'data').recs), ['HIGH Single-node deployment', 'LOW Limited spectrum peak data (7 peaks)',
         'MEDIUM Large database (2048 MB)']);
-    for (const [name, dist, expected] of [['Zigbee alone', { zigbee: 1 }, false], ['WiFi OFDM alone', { 'wifi-ofdm': 1 }, false], ['neither', { bpsk: 1 }, true]]) {
-        const other = await advisor({ '/api/detections/distribution?hours=24': { classes: dist, total: 1 }, '/api/spectrum/monitor/peaks?hours=24': { count: 50 },
-            '/api/bluetooth/stats': { total_devices: 1 } });
+    for (const [name, counts, expected] of [['Zigbee alone', { zigbee: 1 }, false], ['WiFi OFDM alone', { 'wifi-ofdm': 1 }, false], ['neither', { bpsk: 1 }, true]]) {
+        const other = await advisor({ '/api/detections/distribution?hours=24': dist(counts), '/api/spectrum/monitor/peaks?hours=24': { count: 50 },
+            '/api/bluetooth/stats': btStats(1) });
         assert.equal(advice(other, 'data').recs.includes('MEDIUM Limited frequency band coverage'), expected, name);
         assert.ok(!advice(other, 'data').recs.some(r => /spectrum|Bluetooth/.test(r)), name);
     }

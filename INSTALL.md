@@ -320,8 +320,10 @@ bridge container (chmod 0600, auto-deleted after 60 s; read it with
 **flag the admin account so your first
 login is restricted to the change-password endpoint**. You'll be
 prompted to set a real password before anything else in the
-dashboard works. The quickstart script avoids this dance by taking
-your password up front.
+dashboard works. If the bridge cannot write that file, it creates no
+account and refuses to start (`Could not write the generated admin
+password ...`); set `BRIDGE_ADMIN_PASSWORD` and start it again. The
+quickstart script avoids this dance by taking your password up front.
 
 ---
 
@@ -487,7 +489,7 @@ Requirements and caveats:
   is used.
 - **CUDA / cuDNN versions:** the edge image pins `onnxruntime-gpu==1.26.0`,
   which requires **CUDA 12.\*** and **cuDNN 9.\*** on the host/runtime.
-  The CUDA `torch==2.12.0` wheel bundles its own CUDA libs, so it only
+  The CUDA `torch==2.13.0` wheel bundles its own CUDA libs, so it only
   needs a compatible NVIDIA driver. If you run a `cuda`-built edge image
   on a host without those libs, it logs a CUDA-load error and falls back
   to CPU (harmless, but build the default CPU image for CPU hosts).
@@ -646,6 +648,7 @@ sigrift-bridge sigrift-gateway sigrift-node@local-01`.
   does it auto-generate one, write it to a 0600 file that
   auto-deletes in 60 s, and force you to rotate it before using the
   dashboard (see [Forced password change](#forced-password-change)).
+  If it cannot write that file, it refuses to start instead.
 - **Dashboard is behind auth.** Single-host or not, login with
   username + password is required. Turn on MFA for production use.
 - **Single-host ≠ single-tenant.** Multiple accounts are supported;
@@ -1005,7 +1008,7 @@ signature made by any other workflow or branch of the repository —
 then check what you downloaded against it, and only then run anything:
 
 ```bash
-V=v0.2.1
+V=v0.2.2
 R=https://github.com/SigRift/SigRift/releases/download/$V
 for f in sigrift-$V.tar.gz SHA256SUMS SHA256SUMS.sig SHA256SUMS.pem; do
     curl -fsSLO "$R/$f"
@@ -1255,7 +1258,7 @@ Download and check the new release as in
 inside the install folder), and run its installer there:
 
 ```bash
-tar xzf sigrift-v0.2.1.tar.gz && cd sigrift-v0.2.1
+tar xzf sigrift-v0.2.2.tar.gz && cd sigrift-v0.2.2
 bash install-release.sh --dry-run   # the plan; changes nothing
 bash install-release.sh
 ```
@@ -1627,10 +1630,10 @@ terminal a rollback that needs a confirmation takes `--confirm VERSION`.
 `SIGRIFT_PULL=never` uses images already on this host (`docker load`)
 instead of pulling; both must be there before anything changes.
 
-The installer from before this one (v0.1.0) still replaces a `.env` that
-has no `BRIDGE_ADMIN_PASSWORD=` line, and still starts a second, empty
-stack when run from a newly unpacked folder: once this installer has run
-on an install, use only it or a newer one.
+The v0.1.0 installer still replaces a `.env` that has no
+`BRIDGE_ADMIN_PASSWORD=` line, and still starts a second, empty stack when
+run from a newly unpacked folder: once this installer has run on an
+install, use only it or a newer one.
 
 ### Archives and passphrases
 

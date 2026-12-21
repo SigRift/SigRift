@@ -546,6 +546,23 @@ test('alert rules show stored names and hostile condition values as text', async
     assert.ok(f.toasts().includes('Rule deleted'));
 });
 
+test('a rule\'s description shows as text under its name; a rule without one shows none', async () => {
+    const description = 'Needs a model that outputs the gps-jammer class. ' + MARKUP + QUOTE;
+    const rules = [
+        { rule_id: 'r 1', name: 'GPS Jammer Detected', severity: 'critical', enabled: false, conditions: [], description },
+        { rule_id: 'r 2', name: 'Own rule', conditions: [], description: '' },
+        { rule_id: 'r 3', name: 'Older rule', conditions: [], description: null },
+    ];
+    const f = dashboard({ routes: url => url.startsWith('/api/alerts/rules/conditions?') ? rules : undefined });
+    await settle();
+    const list = f.el('condition-rules-list');
+    const items = list.querySelectorAll('.cr-item');
+    assert.equal(items[0].querySelector('.cr-description').textContent, description);
+    assert.equal(items[0].querySelector('.cr-name').textContent, 'GPS Jammer Detected');
+    assert.deepEqual(items.slice(1).map(item => item.querySelector('.cr-description')), [null, null]);
+    assert.deepEqual(injected(list), []);
+});
+
 test('editing a stored rule decodes its name once into the form and saves exactly that rule', async () => {
     const rule = { rule_id: 'r 1', name: 'Rule &lt;script&gt;alert(1)&lt;/script&gt; &amp;amp;', severity: 'critical', logic: 'OR',
         cooldown_seconds: 60, enabled: false, conditions: [{ field: 'signal_class', operator: 'in', value: ['<img src=x onerror=1>', 'fm'] },
@@ -611,7 +628,7 @@ test('activity, ingest and frequency panels render node and signal strings as te
     assert.ok(active.textContent.includes('edge-<b>1</b>'));
     const suspicious = f.el('suspicious-freqs-list');
     assert.ok(suspicious.textContent.includes('Single-node sighting (edge-<b>1</b>)'), suspicious.textContent);
-    assert.ok(suspicious.textContent.includes('Military band activity'));
+    assert.ok(suspicious.textContent.includes('Unregistered band (9000 MHz)'));
     for (const panel of [activity, ingest, active, suspicious, f.el('unique-freqs-grid')]) assert.deepEqual(injected(panel), []);
 });
 

@@ -609,7 +609,9 @@ class DetectionAnalyticsStore:
 
         Aggregates detections older than 1 hour into the
         ``detection_aggregates`` table.  Uses INSERT OR REPLACE
-        to update existing aggregates.
+        to update existing aggregates.  A stored aggregate is never
+        replaced by one that counts fewer detections: after the raw purge,
+        cut at the second, part of the oldest hour's detections are gone.
 
         Parameters
         ----------
@@ -628,6 +630,7 @@ class DetectionAnalyticsStore:
                 (hour, node_id, signal_class, family, detection_count,
                  avg_confidence, avg_snr_db, avg_power_dbm, avg_anomaly,
                  min_freq_hz, max_freq_hz, tenant_id, max_anomaly_score)
+            SELECT * FROM (
             SELECT
                 strftime('%Y-%m-%dT%H:00:00', timestamp) as hour,
                 node_id,
@@ -645,6 +648,15 @@ class DetectionAnalyticsStore:
             FROM detections
             WHERE tenant_id = ? AND timestamp < ?
             GROUP BY hour, node_id, signal_class, family
+            ) AS fresh
+            WHERE NOT EXISTS (
+                SELECT 1 FROM detection_aggregates AS stored
+                WHERE stored.hour = fresh.hour
+                  AND stored.node_id = fresh.node_id
+                  AND stored.signal_class = fresh.signal_class
+                  AND stored.family = fresh.family
+                  AND stored.detection_count > fresh.detection_count
+            )
         """
 
         with self._ctx.write_transaction() as conn:

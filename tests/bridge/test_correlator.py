@@ -418,6 +418,20 @@ class TestCorrelationEndpoints:
         data = resp.json()
         assert data["total_correlations_24h"] >= 1
 
+    def test_timeline_slots_carry_their_start_times(
+        self, client: TestClient, registered_node: str,
+    ) -> None:
+        """Each slot's UTC label comes with the timestamp it stands for."""
+        before = datetime.now(timezone.utc)
+        data = client.get("/api/detections/correlations/timeline?hours=24&buckets=48").json()
+        after = datetime.now(timezone.utc)
+        starts = [datetime.fromisoformat(value) for value in data["timestamps"]]
+        assert len(starts) == 48
+        assert before <= starts[0] + timedelta(hours=24) <= after
+        assert {b - a for a, b in zip(starts, starts[1:])} == {timedelta(minutes=30)}
+        assert all(start.utcoffset() == timedelta(0) for start in starts)
+        assert data["time_labels"] == [start.strftime("%H:%M") for start in starts]
+
     def test_correlations_requires_auth(
         self, bridge_app,
     ) -> None:

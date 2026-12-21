@@ -58,6 +58,7 @@ from sigrift.bridge.models import (
     AlertSeverity,
 )
 from sigrift.bridge.persistence import PersistenceManager
+from sigrift.bridge.rf_utils import bandwidth_or_estimate
 from sigrift.bridge.state import AppState
 from sigrift.bridge.utils import utcnow
 
@@ -89,9 +90,11 @@ def _to_response(a: dict[str, Any]) -> AlertResponse:
 
 def _to_rule_response(r: dict[str, Any]) -> AlertRuleResponse:
     """Convert a raw rule dict to an AlertRuleResponse model."""
+    description = r.get("description")
     return AlertRuleResponse(
         rule_id=r.get("rule_id", ""),
         name=r.get("name", ""),
+        description=description if isinstance(description, str) else "",
         severity=r.get("severity", "warning"),
         conditions=r.get("conditions", []),
         logic=r.get("logic", "AND"),
@@ -518,6 +521,22 @@ async def update_condition_rule(
     changes = body.model_dump(exclude_none=True)
     if "name" in changes:
         changes["name"] = html.escape(changes["name"])
+    stored = next(
+        (r for r in persistence.get_alert_rules() if r.get("rule_id") == safe_id),
+        None,
+    )
+    if stored is not None and stored.get("description"):
+        # A default rule's description says what the rule fires on, which
+        # its conditions and logic decide. Once either changes, drop the
+        # description rather than leave a wrong one; a save that changes
+        # only the name, severity, cooldown or Enabled keeps it.
+        old_conditions = stored.get("conditions")
+        old_logic = stored.get("logic", "AND")
+        if (
+            changes.get("conditions", old_conditions) != old_conditions
+            or changes.get("logic", old_logic) != old_logic
+        ):
+            changes["description"] = ""
     rule = persistence.update_alert_rule(safe_id, changes)
     if rule is not None:
         app_state: AppState = request.app.state.app_state
@@ -605,7 +624,17 @@ async def test_condition_rule(
 
     for det in recent:
         det_dict = det if isinstance(det, dict) else det.__dict__
-        if evaluate_rule(det_dict, test_rule):
+        # Ingest checks a detection stored without a bandwidth (the
+        # gateway's) against the estimate for its class: so does the test.
+        probe = {
+            **det_dict,
+            "bandwidth_hz": bandwidth_or_estimate(
+                det_dict.get("bandwidth_hz"),
+                det_dict.get("signal_class"),
+                det_dict.get("freq_hz"),
+            ),
+        }
+        if evaluate_rule(probe, test_rule):
             matches.append(det_dict)
 
     return {

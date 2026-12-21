@@ -38,6 +38,60 @@ torchrun --standalone --nproc_per_node=2 \
 Rank-0 owns checkpoint saves and ONNX export; other ranks compute
 forward/backward and all-reduce gradients.
 
+Multi-process training uses NCCL on CUDA and gloo on the CPU. MPS has
+no multi-process backend, so `--device mps` under `torchrun` is refused.
+
+Early stopping is decided by each process on its own validation
+split, so under `torchrun` one process can stop while the others keep
+training and wait for it. Until that is shared across processes, set
+`--patience` to at least `--epochs` for multi-process runs.
+
+## Devices
+
+`--device auto` (the default) trains on CUDA when torch can see a GPU,
+then on Apple's Metal backend (MPS), then on the CPU. Pass `--device
+cuda`, `mps` or `cpu` to choose; an accelerator that is not available
+stops the run with an error instead of falling back to the CPU.
+
+- **CUDA and MPS** train with fp16 autocast and a gradient scaler.
+- **CPU** trains in fp32.
+- **ONNX export** always traces a CPU copy of the model, so a run on any
+  device exports the same graph.
+
+On a Mac with Apple silicon, one process:
+
+```bash
+python training/train_open_default.py --device mps --epochs 200
+```
+
+## Data workers
+
+Every training window is synthesised on the CPU, at about 1 ms each, so
+an accelerator only stays busy with enough data workers. `--num-workers`
+sets the count for each training process; validation uses half.
+
+- **CUDA:** the process's share of the usable cores, less two, from 4 up
+  to 16. Usable cores are those the process may run on, so `taskset`,
+  `docker --cpuset-cpus` and Slurm limits count; a `docker --cpus` quota
+  does not, so pass `--num-workers` there. Under `torchrun` the cores are
+  shared between the processes on the host.
+- **MPS:** the same, up to 6. On Apple silicon the GPU, not the data,
+  sets the pace, and more workers only cost memory.
+- **CPU:** 4, where the workers compete with the model for the same cores.
+
+Workers stay alive between epochs and queue 2 batches each
+(`persistent_workers` and `prefetch_factor` in `TrainingConfig`). A
+queued batch is 16 MiB of shared memory at the default batch size and
+window length, so give a Docker container enough `--shm-size`. Each
+worker is a separate Python process with torch loaded, so lower
+`--num-workers` if memory runs short.
+
+Each worker generates and batches its own share of the epoch. The shares
+are whole batches, so every sample is used and an epoch has the same
+batches, at most one of them short, whatever the worker count; under
+`torchrun` every process therefore runs the same number of steps. The
+count is capped so that every worker has at least one full batch.
+
 ## Outputs
 
 Each run writes:

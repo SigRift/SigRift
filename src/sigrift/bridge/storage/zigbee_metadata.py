@@ -18,8 +18,25 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sigrift.bridge.cache import MISSING, CacheTag
+from sigrift.bridge.storage.base import recent_window
 
 logger = logging.getLogger(__name__)
+
+#: SQL condition on a raw ``zigbee_devices`` row, ``{r}`` being the table or
+#: its alias: false when the hourly total of its key (hour, device, node,
+#: tenant) is stored. A read that adds raw rows and hourly totals skips such
+#: rows, so an hour that is in both tables counts once. Rows newer than the
+#: newest stored hour need no lookup.
+ZIGBEE_RAW_NOT_ROLLED_UP = """CASE WHEN {r}.timestamp >= (
+                SELECT COALESCE(strftime('%Y-%m-%dT%H:00:00', MAX(hour), '+1 hour'), '')
+                FROM zigbee_devices_hourly)
+            THEN 1 ELSE NOT EXISTS (
+                SELECT 1 FROM zigbee_devices_hourly AS rolled
+                WHERE rolled.hour = strftime('%Y-%m-%dT%H:00:00', {r}.timestamp)
+                  AND rolled.ieee_addr = {r}.ieee_addr
+                  AND rolled.node_id = {r}.node_id
+                  AND rolled.tenant_id = {r}.tenant_id)
+            END"""
 
 
 class ZigbeeMetadataStore:
@@ -113,7 +130,12 @@ class ZigbeeMetadataStore:
         pan_id: str | None = None,
         node_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List discovered Zigbee devices, merged from raw + hourly."""
+        """List discovered Zigbee devices from the raw rows.
+
+        The raw rows are rolled up into ``zigbee_devices_hourly`` and
+        deleted once their hour has been over for 4 hours, so the list
+        holds the devices of the last 4 to 5 hours.
+        """
         cache_key = f"{CacheTag.GET_ZB_DEVICES.value}:{limit}:{device_type}:{pan_id}:{node_id}:{self._ctx.tenant_id}"
         cached = self._ctx.cache.get(cache_key)
         if cached is not MISSING:
@@ -235,30 +257,41 @@ class ZigbeeMetadataStore:
     # ------------------------------------------------------------------
 
     def get_zigbee_stats(self) -> dict[str, Any]:
-        """Summary statistics for Zigbee devices."""
+        """Summary statistics for Zigbee devices over the last 24 hours.
+
+        Raw rows and hourly totals together; see
+        ``storage.base.recent_window`` for the window.
+        """
         cache_key = f"{CacheTag.GET_ZB_STATS.value}:{self._ctx.tenant_id}"
         cached = self._ctx.cache.get(cache_key)
         if cached is not MISSING:
             return cached
 
         conn = self._ctx.get_conn()
-        cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+        since, hour_since = recent_window(24)
+        # Each device of the window once, whether its rows are raw, rolled
+        # up, or both.
+        devices = """(
+            SELECT ieee_addr, pan_id, node_id, device_type FROM zigbee_devices
+            WHERE tenant_id = ? AND timestamp >= ?
+            UNION ALL
+            SELECT ieee_addr, pan_id, node_id, device_type FROM zigbee_devices_hourly
+            WHERE tenant_id = ? AND hour >= ?)"""
+        both = (self._ctx.tenant_id, since, self._ctx.tenant_id, hour_since)
 
         row = conn.execute(
-            """SELECT COUNT(DISTINCT ieee_addr) as total_devices,
+            f"""SELECT COUNT(DISTINCT ieee_addr) as total_devices,
                       COUNT(DISTINCT pan_id) as total_pan_ids,
                       COUNT(DISTINCT node_id) as active_nodes
-               FROM zigbee_devices
-               WHERE tenant_id = ? AND timestamp >= ?""",
-            (self._ctx.tenant_id, cutoff),
+               FROM {devices}""",
+            both,
         ).fetchone()
 
         type_rows = conn.execute(
-            """SELECT device_type, COUNT(DISTINCT ieee_addr) as count
-               FROM zigbee_devices
-               WHERE tenant_id = ? AND timestamp >= ?
+            f"""SELECT device_type, COUNT(DISTINCT ieee_addr) as count
+               FROM {devices}
                GROUP BY device_type""",
-            (self._ctx.tenant_id, cutoff),
+            both,
         ).fetchall()
 
         stats = {
@@ -274,11 +307,21 @@ class ZigbeeMetadataStore:
     # Hourly aggregation
     # ------------------------------------------------------------------
 
-    def aggregate_zigbee_hourly(self, cutoff_hours: int = 2) -> int:
-        """Roll up raw zigbee_devices older than *cutoff_hours* into hourly buckets."""
+    def aggregate_zigbee_hourly(
+        self, cutoff_hours: int = 2, *, before: str | None = None
+    ) -> int:
+        """Roll up raw zigbee_devices older than *cutoff_hours* into hourly buckets.
+
+        *before* gives the cut-off as a timestamp instead; the caller that
+        purges the raw rows next passes the same one to both (see
+        ``storage.base.whole_hours_before``). A stored row is never replaced
+        by one computed from fewer observations: part of that hour's raw rows
+        are gone.
+        """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=cutoff_hours)).isoformat()
+        )
         with self._ctx.write_transaction() as conn:
             cursor = conn.execute(
                 """INSERT OR REPLACE INTO zigbee_devices_hourly (
@@ -289,16 +332,25 @@ class ZigbeeMetadataStore:
                        stack_profile, security_enabled, parent_addr,
                        tenant_id
                    )
+                   SELECT * FROM (
                    SELECT strftime('%Y-%m-%dT%H:00:00', timestamp) as hour,
                           ieee_addr, short_addr, device_name, device_type,
                           pan_id, extended_pan_id, channel, manufacturer, node_id,
                           AVG(rssi_dbm), MIN(rssi_dbm), MAX(rssi_dbm), AVG(lqi),
-                          COUNT(*), clusters_json,
+                          COUNT(*) as observation_count, clusters_json,
                           stack_profile, MAX(security_enabled), parent_addr,
                           tenant_id
                    FROM zigbee_devices
-                   WHERE tenant_id = ? AND timestamp < ?
-                   GROUP BY strftime('%Y-%m-%dT%H:00:00', timestamp), ieee_addr, node_id""",
+                   WHERE +tenant_id = ? AND timestamp < ?
+                   GROUP BY strftime('%Y-%m-%dT%H:00:00', timestamp), ieee_addr, node_id
+                   ) AS fresh
+                   WHERE NOT EXISTS (
+                       SELECT 1 FROM zigbee_devices_hourly AS stored
+                       WHERE stored.hour = fresh.hour
+                         AND stored.ieee_addr = fresh.ieee_addr
+                         AND stored.node_id = fresh.node_id
+                         AND stored.observation_count > fresh.observation_count
+                   )""",
                 (self._ctx.tenant_id, cutoff),
             )
         return cursor.rowcount
@@ -307,11 +359,17 @@ class ZigbeeMetadataStore:
     # Cleanup
     # ------------------------------------------------------------------
 
-    def cleanup_zigbee_devices(self, max_age_hours: int = 24) -> int:
-        """Delete raw zigbee_devices rows older than *max_age_hours*."""
+    def cleanup_zigbee_devices(
+        self, max_age_hours: int = 24, *, before: str | None = None
+    ) -> int:
+        """Delete raw zigbee_devices rows older than *max_age_hours*.
+
+        *before* gives the cut-off as a timestamp instead.
+        """
         cutoff = (
-            datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
-        ).isoformat()
+            before
+            or (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)).isoformat()
+        )
         total_deleted = 0
         batch_size = 50_000
         while True:
@@ -319,7 +377,7 @@ class ZigbeeMetadataStore:
                 cursor = conn.execute(
                     """DELETE FROM zigbee_devices WHERE rowid IN (
                        SELECT rowid FROM zigbee_devices
-                       WHERE tenant_id = ? AND timestamp < ? LIMIT ?)""",
+                       WHERE +tenant_id = ? AND timestamp < ? LIMIT ?)""",
                     (self._ctx.tenant_id, cutoff, batch_size),
                 )
             deleted = cursor.rowcount
@@ -330,9 +388,9 @@ class ZigbeeMetadataStore:
             self._ctx.cache.invalidate_prefix(CacheTag.GET_ZB_DEVICES.value)
             self._ctx.cache.invalidate_prefix(CacheTag.GET_ZB_STATS.value)
             logger.info(
-                "Cleaned up %d zigbee_devices rows older than %dh",
+                "Cleaned up %d zigbee_devices rows older than %s",
                 total_deleted,
-                max_age_hours,
+                cutoff,
             )
         return total_deleted
 

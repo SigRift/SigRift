@@ -907,11 +907,17 @@ async def ingest_wifi_summary(
     # for the scorer and the flood alert. An edge older than v0.2.0 sends
     # only the window-wide body.deauth_count: never spread over every
     # network (it would flag all of them), so it raises no flood alert.
+    # The edge's frame and client counts go with it, so the scorer does
+    # not treat a whole window as one frame from no clients.
     summary_hints = []
     for rec, net in zip(records, body.networks):
         rec_copy = dict(rec)
         if net.deauth_count > 0:
             rec_copy["_deauth_count"] = net.deauth_count
+        if net.frame_count > 0:
+            rec_copy["_frame_count"] = net.frame_count
+        if net.client_count > 0:
+            rec_copy["_client_count"] = net.client_count
         summary_hints.append(rec_copy)
 
     # -- Anomaly scoring on summary data ------------------------------------
@@ -1060,6 +1066,50 @@ async def ingest_wifi_summary(
 # ---------------------------------------------------------------------------
 
 
+def _reevaluate_wifi_anomalies(
+    anomalies: list[dict[str, Any]], wifi_scorer: Any
+) -> dict[str, int]:
+    """Re-evaluate *anomalies* in place (each gets ``reeval``); worker thread."""
+    still_count = 0
+    resolved_count = 0
+    for anomaly in anomalies:
+        try:
+            result = wifi_scorer.reevaluate(anomaly)
+            anomaly["reeval"] = result
+            if result["still_anomalous"]:
+                still_count += 1
+            else:
+                resolved_count += 1
+        except Exception as exc:
+            logger.warning(
+                "Inline reevaluate failed for anomaly %s: %s",
+                anomaly.get("id"),
+                exc,
+            )
+    return {"still_anomalous": still_count, "resolved": resolved_count}
+
+
+def _resolved_wifi_ids(
+    anomalies: list[dict[str, Any]], wifi_scorer: Any
+) -> tuple[list[int], int, int]:
+    """(ids no longer anomalous, still anomalous, errors); worker thread."""
+    still_count = 0
+    resolved_ids: list[int] = []
+    errors = 0
+    for anomaly in anomalies:
+        try:
+            result = wifi_scorer.reevaluate(anomaly)
+            if result["still_anomalous"]:
+                still_count += 1
+            else:
+                aid = anomaly.get("id")
+                if aid is not None:
+                    resolved_ids.append(aid)
+        except Exception:
+            errors += 1
+    return resolved_ids, still_count, errors
+
+
 @router.get("/anomalies")
 async def get_wifi_anomalies(
     request: Request,
@@ -1091,26 +1141,9 @@ async def get_wifi_anomalies(
     if reevaluate:
         wifi_scorer = getattr(request.app.state, "wifi_scorer", None)
         if wifi_scorer is not None:
-            still_count = 0
-            resolved_count = 0
-            for anomaly in anomalies:
-                try:
-                    result = wifi_scorer.reevaluate(anomaly)
-                    anomaly["reeval"] = result
-                    if result["still_anomalous"]:
-                        still_count += 1
-                    else:
-                        resolved_count += 1
-                except Exception as exc:
-                    logger.warning(
-                        "Inline reevaluate failed for anomaly %s: %s",
-                        anomaly.get("id"),
-                        exc,
-                    )
-            reeval_summary = {
-                "still_anomalous": still_count,
-                "resolved": resolved_count,
-            }
+            reeval_summary = await asyncio.to_thread(
+                _reevaluate_wifi_anomalies, anomalies, wifi_scorer
+            )
 
     total = await asyncio.to_thread(store.count_wifi_anomalies, min_score=min_score)
 
@@ -1300,21 +1333,9 @@ async def reeval_and_dismiss_all(
         include_frames=False,
     )
 
-    still_count = 0
-    resolved_ids: list[int] = []
-    errors = 0
-
-    for anomaly in all_anomalies:
-        try:
-            result = wifi_scorer.reevaluate(anomaly)
-            if result["still_anomalous"]:
-                still_count += 1
-            else:
-                aid = anomaly.get("id")
-                if aid is not None:
-                    resolved_ids.append(aid)
-        except Exception:
-            errors += 1
+    resolved_ids, still_count, errors = await asyncio.to_thread(
+        _resolved_wifi_ids, all_anomalies, wifi_scorer
+    )
 
     # Bulk dismiss resolved in batches of 500
     dismissed_count = 0
@@ -1437,7 +1458,7 @@ async def reevaluate_wifi_anomalies_bulk(
     for anomaly in anomalies:
         aid = anomaly.get("id")
         try:
-            result = wifi_scorer.reevaluate(anomaly)
+            result = await asyncio.to_thread(wifi_scorer.reevaluate, anomaly)
             results[str(aid)] = result
         except Exception as exc:
             logger.warning("Re-evaluate anomaly %s failed: %s", aid, exc)
@@ -1480,7 +1501,7 @@ async def reevaluate_wifi_anomaly(
         )
 
     try:
-        result = wifi_scorer.reevaluate(anomalies[0])
+        result = await asyncio.to_thread(wifi_scorer.reevaluate, anomalies[0])
     except Exception as exc:
         logger.warning("Re-evaluate anomaly %d failed: %s", anomaly_id, exc)
         raise HTTPException(

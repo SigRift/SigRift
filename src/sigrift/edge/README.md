@@ -244,7 +244,9 @@ f=$(mktemp) && curl -fsSL --cacert /etc/sigrift-edge/ca.pem -o "$f" \
   `StateDirectory=`, which in this root unit would re-own the directory
   to root at every start and lock the `pi` scanner units out. The agent
   writes the file through a new random temporary name (`mkstemp`), never
-  a fixed one a `pi` process could plant a symlink at, and the unit keeps
+  a fixed one a `pi` process could plant a symlink at, and sets its mode
+  on the open file rather than by name, so a symlink swapped in for that
+  name cannot turn the change onto another file. The unit keeps
   `/proc/sys`, `/sys`, kernel modules and cgroups read-only
   (`ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
   `ProtectControlGroups=yes`).

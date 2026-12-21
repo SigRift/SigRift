@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Admin — The Bridge</title>
-    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v=29">
+    <title>Admin — SigRift</title>
+    <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}?v=30">
     <link rel="stylesheet" href="{{ url_for('static', path='panel_help.css') }}?v=1">
 </head>
 <body>
@@ -376,16 +376,18 @@
                         <div class="card-content">
                             <p style="color:var(--text-secondary);margin-bottom:12px;">
                                 Webhooks fire HTTP POST requests when alerts are created (RF anomalies, WiFi anomalies, node health).
+                                Each request carries a generic JSON body, signed with HMAC-SHA256 in the <code>X-Bridge-Signature</code> header.
+                                Slack, Teams and Discord expect their own message format, so they need a relay in between.
                             </p>
                             <div id="admin-webhook-form" style="display:none;margin-bottom:16px;padding:12px;background:var(--bg-secondary);border-radius:6px;">
                                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;">
                                     <div style="flex:2;min-width:200px;">
                                         <label style="font-size:12px;color:var(--text-secondary);">URL</label>
-                                        <input type="url" id="webhook-url-input" class="form-input" placeholder="https://hooks.slack.com/...">
+                                        <input type="url" id="webhook-url-input" class="form-input" placeholder="https://receiver.example/sigrift">
                                     </div>
                                     <div style="flex:1;min-width:120px;">
                                         <label style="font-size:12px;color:var(--text-secondary);">Name</label>
-                                        <input type="text" id="webhook-name-input" class="form-input" placeholder="Slack #alerts">
+                                        <input type="text" id="webhook-name-input" class="form-input" placeholder="SOC webhook">
                                     </div>
                                     <div style="flex:1;min-width:140px;">
                                         <label style="font-size:12px;color:var(--text-secondary);">Severity Filter</label>
@@ -787,7 +789,7 @@
                             <h3 class="sub-heading" data-help-label="Job Activity" data-help="Shows recorded maintenance job progress and outcomes. Wait for completion and inspect errors before assuming an operation succeeded.">Job Activity
                                 <button class="btn btn-sm" id="jobs-refresh-btn" style="margin-left:12px;">Refresh</button>
                             </h3>
-                            <div id="db-jobs"></div>
+                            <div id="db-jobs" class="table-wrap"></div>
 
                             <h3 class="sub-heading" data-help-label="Retention Policy" data-help="Controls how long eligible observations are retained. Review the scope before reducing retention, because removed data cannot be recovered without a backup.">Retention Policy</h3>
                             <div id="retention-policy-card" class="admin-info-card" style="margin-bottom:16px;padding:12px;border:1px solid var(--border-primary);border-radius:6px;background:var(--bg-secondary);">
@@ -886,7 +888,7 @@
                                     <option value="168">Growth: 7d</option>
                                 </select>
                             </h3>
-                            <div id="system-db-stats"></div>
+                            <div id="system-db-stats" class="table-wrap"></div>
                         </div>
                     </div>
                 </section>
@@ -909,7 +911,7 @@
                             <div id="system-config"></div>
 
                             <h3 class="sub-heading" data-help-label="Active Sessions" data-help="Reviews current login sessions. End sessions you no longer recognize or need; do not share session credentials.">Active Sessions</h3>
-                            <div id="system-sessions"></div>
+                            <div id="system-sessions" class="table-wrap"></div>
                         </div>
                     </div>
 
@@ -959,7 +961,9 @@
                         <div class="card-content">
                             <p style="color:var(--text-secondary);font-size:0.85em;margin-bottom:16px;">
                                 Each weight controls how much that dimension contributes to the final anomaly score.
-                                <strong>SIGNATURE_MATCH</strong> must be &gt;0 for threat signature detection to be active.
+                                Signature match is used when the bridge scores an RF anomaly (summary uploads' high-anomaly
+                                detections, and re-scoring); it adds only when a signature's required evidence is present.
+                                The live gateway score does not use signatures.
                                 Total: <span id="scorer-total" style="font-weight:bold;">--</span>
                             </p>
                             <div id="scorer-weights-container" style="display:grid;grid-template-columns:1fr 1fr;gap:12px;"></div>
@@ -1210,7 +1214,7 @@
                     </div>
                     <div class="card" style="margin-top:16px;">
                         <div class="card-header">
-                            <h2 class="card-title" data-help-label="Snapshot Detail" data-help="Inspect the selected configuration snapshot before restoring it. Confirm its time and content match the change you intend.">Snapshot Detail</h2>
+                            <h2 class="card-title" data-help-label="Snapshot Detail" data-help="Inspect the selected configuration snapshot before restoring it. Confirm its time and content match the change you intend. Webhook signing secrets, and webhook URLs past the host and port, are masked here; a restore puts back the stored values. To give a webhook a new secret, use Rotate secret under Notifications.">Snapshot Detail</h2>
                         </div>
                         <div class="card-content">
                             <div id="config-snap-detail">
@@ -1459,11 +1463,11 @@
          the shape glyph. -->
     <script src="{{ url_for('static', path='severity.js') }}?v=1"></script>
     <script src="{{ url_for('static', path='html_text.js') }}?v=2"></script>
-    <script src="{{ url_for('static', path='admin.js') }}?v=47"></script>
+    <script src="{{ url_for('static', path='admin.js') }}?v=52"></script>
     <script src="{{ url_for('static', path='training.js') }}?v=30"></script>
     <script src="{{ url_for('static', path='protocol_admin.js') }}?v=2"></script>
     <script src="{{ url_for('static', path='crypto_admin.js') }}?v=3"></script>
-    <script src="{{ url_for('static', path='scorer_weights.js') }}?v=2"></script>
+    <script src="{{ url_for('static', path='scorer_weights.js') }}?v=3"></script>
     <script src="{{ url_for('static', path='panel_help.js') }}?v=1"></script>
 </body>
 </html>

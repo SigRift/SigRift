@@ -284,6 +284,16 @@ def test_move_then_import_round_trip(inst, usb, host, tmp_path):
     s = json.loads(run(new, "--status", "--json", host=host).stdout)
     assert s["imported"]["archive_id"] == moved["archive_id"]
     assert s["imported"]["edges"]["other"] == ["pi-1"]
+    # A plain import keeps what it replaced (the empty volumes it filled)
+    # as .sigrift-replaced-<its id>, and records it in finish_pending with
+    # its size, so the next upgrade that succeeds removes it (it had no
+    # entry, and stayed until --rollback --finish).
+    imp = hr["history"][-1]["journal"]
+    assert (host.volume(TARGET + "_bridge_data") / (".sigrift-replaced-" + imp)).is_dir()
+    assert [x["id"] for x in s["finish_pending"]] == [imp], s["finish_pending"]
+    assert s["finish_pending"][0]["bytes"] == sum(x["bytes"] for x in s["replaced"]
+                                                  if x["id"] == imp) > 0
+    assert hr["history"][-1]["replaced"] is None  # the history's field stays --replace's
     # The same archive again here: refused (M-IMPORT-AGAIN).
     again = unpacked_release(tmp_path, name="again")
     r = run(again, "--import", str(f), host=host)
@@ -815,8 +825,9 @@ def test_a_source_replace_lists_edge_datas_copy_and_the_next_upgrade_removes_it(
     assert r.returncode == 0, out(r)
     assert (edge / "journal.db").read_bytes() == b"edge"
     vols = ("bridge_data", "bridge_secrets", "edge_data")
-    # (The plain --import before it kept a copy in the bridge's volumes too,
-    # with no finish entry: v0.2.1 removes that one.)
+    # (The plain --import before it kept a copy in the bridge's volumes
+    # too; it ran before the checkout's .env named the project, so its
+    # record is in the folder name's state directory, not lab's.)
     [kept] = edge.glob(".sigrift-re*")
     imp = kept.name[len(".sigrift-replaced-"):]
     for v in vols:
@@ -825,14 +836,15 @@ def test_a_source_replace_lists_edge_datas_copy_and_the_next_upgrade_removes_it(
     reps = {x["volume"]: x for x in s["replaced"] if x["id"] == imp}
     assert sorted(reps) == sorted(vols), s["replaced"]
     assert all(x["phase"] == "done" for x in s["replaced"]) and reps["edge_data"]["bytes"] >= 9000
-    [fp] = s["finish_pending"]
-    assert fp["id"] == imp and fp["bytes"] == sum(x["bytes"] for x in reps.values()), (fp, reps)
+    [fp] = [x for x in s["finish_pending"] if x["id"] == imp]
+    assert fp["bytes"] == sum(x["bytes"] for x in reps.values()), (fp, reps)
     r = qs("--snapshot")
     assert r.returncode == 0, out(r)
     git.at("b" * 40)
     r = qs()
     assert r.returncode == 0, out(r)
-    assert "this upgrade replaces it." in r.stdout, r.stdout
+    assert "==> Removed the copy a rollback or an import kept (.sigrift-replaced-%s, " % imp \
+        in r.stdout and "this upgrade replaces it." in r.stdout, r.stdout
     for v in vols:
         assert not (host.volume("lab_" + v) / kept.name).exists(), v
 

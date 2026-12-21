@@ -48,10 +48,10 @@ from sigrift.bridge.alert_engine import evaluate_detection as _evaluate_detectio
 from sigrift.bridge.instrumentation import get_tracer, trace_span
 from sigrift.bridge.anomaly.correlator import NodeCorrelator
 from sigrift.bridge.anomaly.fhss import FHSSDetector
-from sigrift.bridge.anomaly.scorer import AnomalyDimension
 from sigrift.bridge.class_map import normalize_class, normalize_family
 from sigrift.bridge.classification_refiner import refine_classification
-from sigrift.bridge.rf_utils import estimate_bandwidth
+from sigrift.bridge.rf_utils import bandwidth_or_estimate, estimate_bandwidth
+from sigrift.bridge.routers.metrics import record_detection
 from sigrift.bridge.state import AppState
 from sigrift.bridge.storage.aircraft import rejection_summary
 from sigrift.bridge.utils import get_detection_store, utcnow
@@ -676,6 +676,9 @@ async def _evaluate_condition_rules(
             "anomaly_score": det.anomaly_score,
             "node_id": det.node_id,
             "family": det.family,
+            "bandwidth_hz": bandwidth_or_estimate(
+                det.bandwidth_hz, det.signal_class, det.freq_hz
+            ),
             "confidence": det.confidence,
         }
 
@@ -1061,14 +1064,16 @@ async def post_ingest(
     Stages: edge-decoded message storage, ``protocol_decode`` job queueing,
     RF baseline updates, the activity log, FHSS and cross-node correlation
     (every ``_ANALYSIS_EVERY_N``-th batch per node), cross-sensor
-    correlation, whitelist / calibration / drift, signature matching, the
-    ``rf_anomalies`` rows, anomaly alerts, condition alert rules (their
-    ``trigger_count`` is persisted) and watch-band alerts — with webhooks,
-    syslog and the alert WebSocket feed for every alert created.
+    correlation, whitelist / calibration / drift, the ``rf_anomalies``
+    rows (scored by the bridge's scorer, whose threat-signature term needs
+    a signature's required evidence), anomaly alerts, condition alert
+    rules (their ``trigger_count`` is persisted) and watch-band alerts —
+    with webhooks, syslog and the alert WebSocket feed for every alert
+    created.
 
     *native_analysis*: the gateway already ran FHSS detection, cross-node
     correlation and the ``rf_anomalies`` upsert for this batch, so those
-    stages (and the signature matching that only feeds ``rf_anomalies``)
+    stages, and with them the bridge's scoring and signature evidence,
     are skipped instead of storing everything twice.
 
     Each stage is isolated (:class:`_Stage`).  Returns ``alerts_created``,
@@ -1082,6 +1087,9 @@ async def post_ingest(
     total = len(detections)
     if inserted is None:
         inserted = total
+    # sigrift_detections_total on /metrics: each newly stored detection
+    # reaches this function once, whichever route stored it.
+    record_detection(inserted)
     result: dict[str, Any] = {
         "alerts_created": 0,
         "correlation_count": 0,
@@ -1289,37 +1297,6 @@ async def post_ingest(
                 )
                 drift_detector.mark_retrained()
 
-    # Match against threat signature library (opt-in: only boost scores
-    # when SIGNATURE_MATCH weight is non-zero in scorer config).  The
-    # matches only enrich the rf_anomalies rows below.
-    sig_store = getattr(state, "signature_library_store", None)
-    _sig_weight = 0.0
-    rf_scorer_obj = getattr(state, "rf_scorer", None)
-    if rf_scorer_obj is not None:
-        _sig_weight = rf_scorer_obj.config.weights.get(
-            AnomalyDimension.SIGNATURE_MATCH, 0.0
-        )
-    # Cache signature match results per detection for use in both
-    # the anomaly_score pipeline and rf_anomalies enrichment below.
-    _sig_match_cache: dict[str, dict[str, Any]] = {}
-    if sig_store is not None and _sig_weight > 0 and not native_analysis:
-        for det in detections:
-            try:
-                matches = sig_store.match_by_parameters(
-                    freq_hz=det.freq_hz,
-                    signal_class=det.signal_class,
-                    bandwidth_hz=det.bandwidth_hz,
-                    power_dbm=det.power_dbm,
-                )
-                if matches:
-                    _sig_match_cache[det.detection_id] = matches[0]
-            except Exception as exc:
-                logger.warning(
-                    "Signature matching failed for %s: %s",
-                    det.detection_id,
-                    exc,
-                )
-
     # Protocol detection filtering — disabled protocols skip scoring/alerting
     # but are still stored above for audit purposes.
     det_cfg = getattr(state, "detection_config", None) or {}
@@ -1358,9 +1335,7 @@ async def post_ingest(
     ]
     if anomalous_dets and not native_analysis:
         with _Stage("rf_anomalies", node_id):
-            await _insert_rf_anomalies(
-                state, app_state, store, anomalous_dets, _sig_match_cache
-            )
+            await _insert_rf_anomalies(state, app_state, store, anomalous_dets)
 
     # Operator-known RF patterns affect alerts only. Detections, learned
     # statistics, original scores and rf_anomalies remain available for review.
@@ -1405,15 +1380,8 @@ async def post_ingest(
     return result
 
 
-async def _insert_rf_anomalies(
-    state: Any,
-    app_state: AppState,
-    store: Any,
-    anomalous_dets: list[Any],
-    sig_match_cache: dict[str, dict[str, Any]],
-) -> None:
-    """Score *anomalous_dets* and upsert them as ``rf_anomalies`` rows."""
-    rf_scorer = getattr(state, "rf_scorer", None)
+def _score_rf_anomaly_rows(rf_scorer: Any, anomalous_dets: list[Any]) -> list[dict]:
+    """The rf_anomalies rows for *anomalous_dets*, scored; worker thread."""
     rf_anomaly_dicts = []
     for det in anomalous_dets:
         d: dict[str, Any] = {
@@ -1431,28 +1399,16 @@ async def _insert_rf_anomalies(
         }
         if rf_scorer:
             try:
-                # Inject cached signature match score into the record
-                # BEFORE scoring so it flows through the scorer pipeline
-                cached_sig = sig_match_cache.get(det.detection_id)
-                if cached_sig is not None:
-                    d["signature_match_score"] = cached_sig["match_score"]
-                result = rf_scorer.score(d)
+                result = rf_scorer.score(
+                    {**d, "signature_bandwidth_hz": det.bandwidth_hz}
+                )
                 d["priority"] = result.priority
                 d["dimensions"] = result.dimensions
                 d["reasons"] = list(result.reasons)
-                # Enrich dimensions and metadata from cached match
-                if cached_sig is not None:
-                    d["dimensions"]["signature_match"] = cached_sig["match_score"]
-                    d["reasons"].append(
-                        f"Matches threat signature: {cached_sig['name']} "
-                        f"({cached_sig.get('threat_category', 'unknown')})"
-                    )
-                    d["signature_match"] = {
-                        "name": cached_sig["name"],
-                        "threat_category": cached_sig.get("threat_category", ""),
-                        "threat_level": cached_sig.get("threat_level", ""),
-                        "match_score": cached_sig["match_score"],
-                    }
+                sig = result.signature_match
+                if sig is not None:
+                    d["dimensions"]["signature_match"] = sig["match_score"]
+                    d["signature_match"] = dict(sig)
             except Exception as exc:
                 logger.warning(
                     "Scorer/signature enrichment failed for %s: %s",
@@ -1460,6 +1416,29 @@ async def _insert_rf_anomalies(
                     exc,
                 )
         rf_anomaly_dicts.append(d)
+    return rf_anomaly_dicts
+
+
+async def _insert_rf_anomalies(
+    state: Any,
+    app_state: AppState,
+    store: Any,
+    anomalous_dets: list[Any],
+) -> None:
+    """Score *anomalous_dets* and upsert them as ``rf_anomalies`` rows.
+
+    A threat signature counts only when the scorer found its required
+    evidence; the scorer then also gives its reason. The detection's
+    bandwidth (sent by the node or estimated at ingest) widens a
+    signature's range to half of it; rf_anomalies does not store it. It is
+    given to signature matching only: usually it is the estimate for the
+    class, not a measurement, so it must not score the bandwidth dimension.
+    """
+    rf_scorer = getattr(state, "rf_scorer", None)
+    # Scoring reads baselines and the signature library: off the event loop.
+    rf_anomaly_dicts = await asyncio.to_thread(
+        _score_rf_anomaly_rows, rf_scorer, anomalous_dets
+    )
     # RF auto-snooze: if an anomaly has been seen many times with a
     # low score, it's a baseline signal — snooze it automatically.
     det_config = getattr(app_state, "_detection_config", None) or {}

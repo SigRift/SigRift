@@ -29,6 +29,10 @@ from pydantic import BaseModel, Field
 
 from sigrift.bridge import iq_store as _iq_store_module
 from sigrift.bridge.dependencies import Role, require_role
+from sigrift.bridge.storage.signature_library import (
+    DuplicateSignatureError,
+    threat_fields,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +217,9 @@ class UpdateSignatureRequest(BaseModel):
     bandwidth_hz: float | None = Field(None, description="Bandwidth")
     sample_rate_hz: float | None = Field(None, description="Sample rate")
     source: str | None = Field(None, description="Source")
+    active: bool | None = Field(
+        None, description="Enable or disable the signature for matching"
+    )
 
 
 class CreateFromDetectionRequest(BaseModel):
@@ -359,12 +366,43 @@ async def create_signature(
     sample_rate_hz: float | None = Form(None),
     tags: str = Form("[]"),
     source: str = Form(""),
+    threat_category: str = Form(""),
+    threat_level: str = Form(""),
+    freq_min_hz: float | None = Form(None),
+    freq_max_hz: float | None = Form(None),
+    burst_duration_ms: float | None = Form(None),
+    burst_interval_ms: float | None = Form(None),
+    power_min_dbm: float | None = Form(None),
+    power_max_dbm: float | None = Form(None),
     iq_file: UploadFile | None = File(None),
     _key_id: str = Depends(require_role(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Upload a new reference signature with optional IQ file."""
+    """Upload a new reference signature with optional IQ file.
+
+    The threat fields make it a threat signature (listed in the Threats
+    tab and matched); they are validated as an import's are (422 naming
+    the field). A ``source`` of ``seed``, which marks a shipped signature,
+    is stored as ``manual``.
+    """
     store = _get_signature_store(request)
     iq_store = _get_iq_store(request)
+    try:
+        threat = threat_fields(
+            {
+                "threat_category": threat_category,
+                "threat_level": threat_level,
+                "freq_min_hz": freq_min_hz,
+                "freq_max_hz": freq_max_hz,
+                "burst_duration_ms": burst_duration_ms,
+                "burst_interval_ms": burst_interval_ms,
+                "power_min_dbm": power_min_dbm,
+                "power_max_dbm": power_max_dbm,
+            }
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
 
     sig_id = str(uuid.uuid4())
     embedding = None
@@ -435,7 +473,8 @@ async def create_signature(
         iq_samples=iq_samples,
         sigmf_metadata=sigmf_metadata,
         tags=tag_list,
-        source=source,
+        source="manual" if source == "seed" else source,
+        **threat,
     )
 
     return store.get_signature(sig_id)
@@ -515,7 +554,12 @@ def update_signature(
     request: Request,
     _key_id: str = Depends(require_role(Role.ANALYST)),
 ) -> dict[str, Any]:
-    """Update signature metadata."""
+    """Update signature metadata.
+
+    A shipped signature (``source`` ``seed``) keeps its name (409). Another
+    signature cannot become one: a ``source`` of ``seed`` is stored as
+    ``manual``.
+    """
     store = _get_signature_store(request)
     sig = store.get_signature(sig_id)
     if sig is None:
@@ -524,6 +568,18 @@ def update_signature(
             detail=f"Signature {sig_id!r} not found",
         )
     updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    if (
+        sig.get("source") == "seed"
+        and "name" in updates
+        and updates["name"] != sig.get("name")
+    ):
+        # The next start would re-add the shipped name beside the renamed row.
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Seed signatures keep their shipped name",
+        )
+    if sig.get("source") != "seed" and updates.get("source") == "seed":
+        updates["source"] = "manual"
     if updates:
         store.update_signature(sig_id, **updates)
     return store.get_signature(sig_id)
@@ -616,9 +672,24 @@ def import_signatures(
     request: Request,
     _key_id: str = Depends(require_role(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Import signatures from JSON."""
+    """Import signatures from JSON, all or none.
+
+    Threat fields are kept and validated (422 naming the field); an exported
+    shipped signature (``source`` ``seed``) is stored with source
+    ``import``, inactive when the library has the shipped signature itself;
+    an id already in the library is a 409.
+    """
     store = _get_signature_store(request)
-    count = store.import_signatures(body.signatures)
+    try:
+        count = store.import_signatures(body.signatures)
+    except DuplicateSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
     return {"imported": count}
 
 
@@ -677,13 +748,18 @@ def list_threats(
     request: Request,
     threat_category: str | None = None,
     threat_level: str | None = None,
+    include_inactive: bool = False,
     _key_id: str = Depends(require_role(Role.VIEWER)),
 ) -> list[dict[str, Any]]:
-    """List threat signatures with optional category/level filters."""
+    """List threat signatures, most severe first, with optional filters.
+
+    Inactive signatures are listed only with ``include_inactive=true``.
+    """
     store = _get_signature_store(request)
     return store.get_threat_signatures(
         threat_category=threat_category,
         threat_level=threat_level,
+        active_only=not include_inactive,
     )
 
 
@@ -691,7 +767,9 @@ class ThreatMatchRequest(BaseModel):
     model_config = {"extra": "forbid"}
     freq_hz: float | None = None
     signal_class: str | None = None
-    power_dbm: float | None = None
+    power_dbm: float | None = Field(
+        None, description="Accepted and not used: detection power is not calibrated"
+    )
     bandwidth_hz: float | None = None
 
 
@@ -701,19 +779,42 @@ def match_threats(
     request: Request,
     _key_id: str = Depends(require_role(Role.VIEWER)),
 ) -> dict[str, Any]:
-    """Match observed signal parameters against threat signatures."""
+    """Check observed signal parameters against the threat signatures.
+
+    ``matches`` holds the signatures whose band and class fit (band hints,
+    reported ``low``); ``needs_evidence`` lists those that also fit but need
+    evidence this check cannot supply, such as decoded frames or a power
+    rise over the frequency's baseline.
+    """
     store = _get_signature_store(request)
-    matches = store.match_by_parameters(
+    results = store.match_by_parameters(
         freq_hz=body.freq_hz,
         signal_class=body.signal_class,
         power_dbm=body.power_dbm,
         bandwidth_hz=body.bandwidth_hz,
+        include_gated=True,
     )
-    return {
+    matches = [m for m in results if m.get("match_kind") != "needs_evidence"]
+    needs_evidence = [
+        {
+            "id": m.get("id"),
+            "name": m.get("name"),
+            "threat_category": m.get("threat_category"),
+            "threat_level": m.get("threat_level"),
+            "requires": m.get("requires", []),
+        }
+        for m in results
+        if m.get("match_kind") == "needs_evidence"
+    ]
+    response: dict[str, Any] = {
         "matched": len(matches) > 0,
         "count": len(matches),
         "matches": matches,
+        "needs_evidence": needs_evidence,
     }
+    if body.freq_hz is None:
+        response["note"] = "freq_hz is required"
+    return response
 
 
 @router.post("/threats/seed")
@@ -721,7 +822,14 @@ def seed_threats(
     request: Request,
     _key_id: str = Depends(require_role(Role.ADMIN)),
 ) -> dict[str, Any]:
-    """Seed the threat signature library with curated TSCM signatures."""
+    """Add missing shipped threat signatures and update unmodified ones.
+
+    ``seeded`` counts the signatures added; ``reconciled`` reports the
+    shipped signatures brought to this release's definition (``updated``,
+    ``deactivated``), those already current, and the names of those ``kept``
+    because they were edited or their new name is taken.
+    """
     store = _get_signature_store(request)
     count = store.seed_threat_signatures()
-    return {"seeded": count}
+    reconciled = store.reconcile_seed_signatures()
+    return {"seeded": count, "reconciled": reconciled}

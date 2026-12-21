@@ -27,6 +27,7 @@ function DetectionDashboard(dashboard) {
     // Debounce timers for WS-triggered renders
     this._feedRenderTimer = null;
     this._kpiThrottleTimer = null;
+    this._feedRefetchTimer = null;
     this._kpiThrottleMs = 3000;    // max 1 KPI fetch per 3s from WS events
 
     this.reevalSummary = null;
@@ -204,7 +205,7 @@ DetectionDashboard.prototype._getRfAnomalyField = function(a, key) {
 };
 
 DetectionDashboard.prototype._getRfUniqueFilterValues = function(key) {
-    var seen = {};
+    var seen = Object.create(null);
     var vals = [];
     for (var i = 0; i < this.anomalies.length; i++) {
         var v = this._getRfAnomalyField(this.anomalies[i], key);
@@ -703,7 +704,7 @@ DetectionDashboard.prototype._renderFeed = function() {
                 representative: det,
                 signal_class: det.signal_class || "unknown",
                 freq_band: det.freq_band || "--",
-                nodes: {},
+                nodes: Object.create(null),
                 count: 0,
                 totalConf: 0,
                 totalSNR: 0,
@@ -711,7 +712,7 @@ DetectionDashboard.prototype._renderFeed = function() {
                 anomaly: false,
                 totalAnomalyScore: 0,
                 anomalyScoreCount: 0,
-                baselineStatuses: {}
+                baselineStatuses: Object.create(null)
             };
         }
         var g = groups[key];
@@ -1167,7 +1168,7 @@ DetectionDashboard.prototype._renderAnomalyQueueGrouped = function(c, filtered) 
                 max_score: 0,
                 max_score_idx: -1,
                 total_seen: 0,
-                nodes: {},
+                nodes: Object.create(null),
                 first_ts: a.timestamp || a.detected_at,
                 last_ts: a.timestamp || a.detected_at,
                 has_iq: false
@@ -1487,8 +1488,22 @@ DetectionDashboard.prototype._connectWS = function() {
     if (!s.db || !s.db._connectWS) return;
 
     s.db._connectWS("detections", "/api/detections/ws/feed", function(d) {
-        if (s.paused || !s._active) return;
+        if (s.paused || !s._active || !d) return;
+        // The gateway's feed sends each stored detection as a bare record.
+        if (d.type == null && d.detection_id && d.signal_class) d = { type: "detection", detection: d };
+        // The bridge's feed says a batch was stored: read the feed again,
+        // once per burst.
+        if (d.type === "batch") {
+            if (!s._feedRefetchTimer) {
+                s._feedRefetchTimer = setTimeout(function() {
+                    s._feedRefetchTimer = null;
+                    if (s._active && !s.paused) { s._fetchFeed(); s._fetchKPIs(); }
+                }, 1000);
+            }
+            return;
+        }
         if (d.type === "detection" && d.detection) {
+            if (!d.detection.freq_band && d.detection.freq_hz) d.detection.freq_band = ChartUtils.formatFreq(d.detection.freq_hz);
             s.feed.unshift(d.detection);
             if (s.feed.length > 200) s.feed.length = 200;
             // Debounce feed renders — batch rapid WS events into one render
@@ -1558,7 +1573,7 @@ DetectionDashboard.prototype._showDeepDive = function(detection) {
 
     // Fetch IQ data: prefer real captured, fall back to synthetic
     if (hasIQ && detId) {
-        s._setIQSourceBadge("captured", detId);
+        s._setIQSourceBadge("captured", detId, detection.node_id);
         s.db.apiFetch("/api/detections/" + encodeURIComponent(detId) + "/iq?format=json")
             .then(function(d) {
                 s._drawDDConstellation(d.constellation_x, d.constellation_y);
@@ -1624,7 +1639,7 @@ DetectionDashboard.prototype._showDeepDive = function(detection) {
         s.db.apiFetch("/api/detections/recent?minutes=60&limit=100")
             .then(function(d) {
                 var dets = (d && d.detections) ? d.detections : (Array.isArray(d) ? d : []);
-                var nodeSet = {};
+                var nodeSet = Object.create(null);
                 for (var i = 0; i < dets.length; i++) { if (dets[i].node_id) nodeSet[dets[i].node_id] = true; }
                 var nodes = Object.keys(nodeSet);
                 if (window.dashboard && window.dashboard.nodeComparison && nodes.length >= 2) {
@@ -1704,9 +1719,9 @@ DetectionDashboard.prototype._renderDeepDiveContext = function(det) {
         { label: "Class", value: det.signal_class || "--" },
         { label: "Confidence", value: det.confidence != null ? (det.confidence * 100).toFixed(1) + "%" : "--" },
         { label: "SNR", value: det.snr_db != null ? det.snr_db.toFixed(1) + " dB" : "--" },
-        { label: "Power", value: det.power_db != null ? det.power_db.toFixed(1) + " dB" : "--" },
+        { label: "Power", value: det.power_dbm != null ? det.power_dbm.toFixed(1) + " dBm" : "--" },
         { label: "Family", value: det.family || "--" },
-        { label: "Super-Family", value: det.super_family || "--" },
+        { label: "Super-Family", value: det.super_family || _familyToSuperFamily(det.family) || "--" },
         { label: "Frequency", value: det.freq_band || (det.center_freq_hz ? ChartUtils.formatFreq(det.center_freq_hz) : "--") },
         { label: "Node", value: det.node_id || "--" },
         { label: "Time", value: ChartUtils.formatTime(det.timestamp || det.detected_at) },
@@ -1730,15 +1745,23 @@ DetectionDashboard.prototype._fetchDeepDiveBaseline = function(det) {
     var c = document.getElementById("dd-baseline");
     if (!c) return;
     var s = this;
-    var freq = det.freq_band || "";
     var cls = det.signal_class || "";
+    // The scorer's own verdict for this frequency: novel_class >= 0.5 means
+    // the class was new in this frequency's baseline.
+    var dims = det.dimensions && typeof det.dimensions === "object" ? det.dimensions : null;
+    var novelHere = dims !== null && Number(dims.novel_class) >= 0.5;
 
+    // The distribution is network-wide (every node and frequency) and
+    // includes this detection, so it says what the network saw, not what
+    // this frequency expects.
     s.db.apiFetch("/api/detections/distribution?hours=24")
         .then(function(d) {
             // API returns [{signal_class, family, count, avg_confidence}, ...]
             var classes = Array.isArray(d) ? d : (d && d.classes ? d.classes : []);
+            var novelHtml = "<span class=\"baseline-mismatch\">New class at this frequency — the scorer had not seen "
+                + esc(cls) + " here before</span>";
             if (!classes.length) {
-                c.innerHTML = "<span class=\"baseline-unknown\">No baseline data for this frequency band</span>";
+                c.innerHTML = novelHere ? novelHtml : "<span class=\"baseline-unknown\">No detections on the network in the last 24 h</span>";
                 return;
             }
             var expectedNames = [];
@@ -1746,8 +1769,8 @@ DetectionDashboard.prototype._fetchDeepDiveBaseline = function(det) {
                 expectedNames.push(classes[i].name || classes[i].signal_class || classes[i].class_name);
             }
             var isMatch = expectedNames.indexOf(cls) !== -1;
-            var h = "<span class=\"" + (isMatch ? "baseline-match" : "baseline-mismatch") + "\">"
-                + (isMatch ? "Match — " + esc(cls) + " is expected at this frequency" : "Mismatch — " + esc(cls) + " is NOT expected at this frequency")
+            var h = novelHere ? novelHtml : "<span class=\"" + (isMatch ? "baseline-match" : "baseline-mismatch") + "\">"
+                + (isMatch ? "Seen on the network in the last 24 h — " + esc(cls) : "Not seen on the network in the last 24 h — " + esc(cls))
                 + "</span>";
             h += "<div class=\"baseline-class-list\">";
             for (var j = 0; j < expectedNames.length; j++) {
@@ -1941,11 +1964,14 @@ DetectionDashboard.prototype._drawDDTimeDomain = function(iVals, qVals) {
 
 /* -- IQ Source Badge ---------------------------------------------- */
 
-DetectionDashboard.prototype._setIQSourceBadge = function(source, detId) {
+DetectionDashboard.prototype._setIQSourceBadge = function(source, detId, nodeId) {
     var el = document.getElementById("dd-iq-source");
     if (!el) return;
     if (source === "captured") {
-        el.innerHTML = "<span class=\"iq-source-badge captured\">Real Captured Waveform</span>";
+        // Any key allowed to act for the node can upload IQ, so the badge
+        // says where the samples came from, not that they are a real capture.
+        el.innerHTML = "<span class=\"iq-source-badge captured\">Uploaded IQ capture"
+            + (nodeId ? " (node " + esc(nodeId) + ")" : "") + "</span>";
         // Fetch IQ quality metadata if available
         if (detId) {
             var s = this;
@@ -2000,7 +2026,7 @@ function _rfBandDescription(freqHz) {
     if (mhz >= 150 && mhz <= 174) return "VHF Business";
     if (mhz >= 137 && mhz <= 174) return "VHF High";
     if (mhz >= 315 && mhz <= 315.1) return "ISM 315 MHz";
-    if (mhz >= 225 && mhz <= 400) return "Military UHF";
+    if (mhz >= 225 && mhz <= 400) return "UHF 225–400 MHz";
     if (mhz >= 400 && mhz <= 410) return "UHF SATCOM";
     if (mhz >= 430 && mhz <= 440) return "ISM 433 MHz";
     if (mhz >= 420 && mhz <= 450) return "70cm Amateur";
@@ -2013,7 +2039,7 @@ function _rfBandDescription(freqHz) {
     if (mhz >= 960 && mhz <= 1215) return "L-Band Aero";
     if (mhz >= 1200 && mhz <= 1300) return "23cm Amateur";
     if (mhz >= 1525 && mhz <= 1559) return "L-Band SATCOM";
-    if (mhz >= 1559 && mhz <= 1610) return "GPS/GNSS L1";
+    if (mhz >= 1559 && mhz <= 1610) return "GNSS L1 band (1559–1610 MHz)";
     if (mhz >= 1710 && mhz <= 2170) return "Cellular AWS/PCS";
     if (mhz >= 2400 && mhz <= 2500) return "ISM 2.4 GHz";
     if (mhz >= 2500 && mhz <= 2700) return "BRS/EBS 2.5 GHz";
@@ -2132,14 +2158,15 @@ DetectionDashboard.prototype._renderInvestigationChecklist = function(det) {
     }
     steps.push({ label: "SNR Check", status: snrStatus, detail: snrDetail });
 
-    // Step 2: Baseline Comparison
+    // Step 2: Baseline Comparison. A learning baseline cannot judge yet;
+    // otherwise the anomaly score is the measure of deviation.
     var baseStatus = det.baseline_status || "";
     var anomScore = det.anomaly_score != null ? det.anomaly_score : 0;
     var blStatus, blDetail;
-    if (!baseStatus || baseStatus === "stable") {
-        blStatus = "pass"; blDetail = "Signal matches baseline — within normal deviation";
-    } else if (baseStatus === "learning") {
+    if (baseStatus === "learning") {
         blStatus = "warn"; blDetail = "Baseline still learning — insufficient historical data";
+    } else if (det.anomaly_score == null) {
+        blStatus = "unknown"; blDetail = "No anomaly score for this detection";
     } else if (anomScore > 0.7) {
         blStatus = "fail"; blDetail = "Significant deviation from baseline (score " + anomScore.toFixed(2) + " > 0.7)";
     } else if (anomScore > 0.4) {
@@ -2185,7 +2212,7 @@ DetectionDashboard.prototype._renderInvestigationChecklist = function(det) {
         .then(function(d) {
             var dets = (d && d.detections) ? d.detections : (Array.isArray(d) ? d : []);
             var cls = det.signal_class || "";
-            var otherNodes = {};
+            var otherNodes = Object.create(null);
             for (var i = 0; i < dets.length; i++) {
                 if (dets[i].signal_class === cls && dets[i].node_id && dets[i].node_id !== nodeId) {
                     otherNodes[dets[i].node_id] = true;
@@ -2485,7 +2512,7 @@ DetectionDashboard.prototype._fetchIQCaptures = function() {
         }
         if (empty) empty.style.display = "none";
 
-        var nodes = {}, classes = {};
+        var nodes = Object.create(null), classes = Object.create(null);
         var html = "";
         s._iqRowsById = {};
         for (var i = 0; i < rows.length; i++) {
@@ -2616,7 +2643,7 @@ function _populateSelect(id, valMap) {
     var sel = document.getElementById(id);
     if (!sel) return;
     var current = sel.value;
-    var existing = {};
+    var existing = Object.create(null);
     for (var i = 0; i < sel.options.length; i++) existing[sel.options[i].value] = true;
     var keys = Object.keys(valMap).sort();
     for (var j = 0; j < keys.length; j++) {

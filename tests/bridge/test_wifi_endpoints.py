@@ -223,6 +223,57 @@ class TestWifiIngestSummary:
 
 
 # ---------------------------------------------------------------------------
+# BSSID and client MAC validation
+# ---------------------------------------------------------------------------
+
+_BAD_MACS = ["aa:bb:cc:dd:ee:ff\nFAKE LOG LINE", "x" * 1000, "<script>x</script>",
+             "aa:bb:cc:dd:ee", "aa:bb-cc:dd:ee:ff", "aa:bb:cc:dd:ee:fg"]
+_GOOD_MACS = ["", "aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF", "aa-bb-cc-dd-ee-ff"]
+
+
+class TestWifiMacValidation:
+    @pytest.mark.parametrize("value", _BAD_MACS)
+    def test_models_refuse_a_value_that_is_no_mac(self, value):
+        from pydantic import ValidationError
+
+        from sigrift.bridge.models import WifiMetadataRecord, WifiSummaryNetwork
+
+        with pytest.raises(ValidationError):
+            WifiMetadataRecord(bssid=value)
+        with pytest.raises(ValidationError):
+            WifiMetadataRecord(bssid="aa:bb:cc:dd:ee:ff", client_mac=value)
+        with pytest.raises(ValidationError):
+            WifiSummaryNetwork(bssid=value)
+
+    @pytest.mark.parametrize("value", _GOOD_MACS)
+    def test_models_keep_a_mac_as_sent(self, value):
+        from sigrift.bridge.models import WifiMetadataRecord, WifiSummaryNetwork
+
+        assert WifiMetadataRecord(bssid=value, client_mac=value).bssid == value
+        assert WifiMetadataRecord(bssid=value, client_mac=value).client_mac == value
+        assert WifiSummaryNetwork(bssid=value).bssid == value
+
+    @pytest.mark.parametrize("field", ["bssid", "client_mac"])
+    def test_raw_upload_with_a_bad_mac_is_422_and_stores_nothing(
+        self, client: TestClient, registered_node: str, field
+    ):
+        record = {"bssid": "aa:bb:cc:11:22:33", "ssid": "Synthetic", "channel": 6}
+        record[field] = "aa:bb:cc:11:22:33\nFAKE LOG LINE"
+        resp = client.post("/api/wifi/ingest",
+                           json={"node_id": registered_node, "records": [record]})
+        assert resp.status_code == 422, resp.text
+        assert client.get("/api/wifi/networks").json()["count"] == 0
+
+    def test_summary_upload_with_a_bad_bssid_is_400_and_stores_nothing(
+        self, client: TestClient, registered_node: str
+    ):
+        resp = client.post("/api/wifi/ingest-summary", json=_summary(
+            registered_node, _network("<script>x</script>", "Synthetic AP")))
+        assert resp.status_code == 400, resp.text
+        assert client.get("/api/wifi/networks").json()["count"] == 0
+
+
+# ---------------------------------------------------------------------------
 # Deauthentication / disassociation floods (both upload modes)
 # ---------------------------------------------------------------------------
 
@@ -304,6 +355,19 @@ class TestWifiDeauthFlood:
         assert anomaly["deauth_count"] == 7
         assert anomaly["dimensions"]["deauth_indicator"] == pytest.approx(7 / 10, abs=1e-3)
         assert _flood_alerts(persistence) == []  # 7 is below the default 50
+
+    def test_summary_frame_and_client_counts_reach_the_stored_anomaly(
+        self, client: TestClient, registered_node: str, clock
+    ):
+        resp = client.put("/api/admin/detection-config",
+                          json={"wifi_anomaly_insert_threshold": 0.0})
+        assert resp.status_code == 200, resp.text
+        resp = client.post("/api/wifi/ingest-summary", json=_summary(
+            registered_node, _network(FLOODED, "Synthetic AP")))
+        assert resp.status_code == 201, resp.text
+        [anomaly] = client.get("/api/wifi/anomalies?min_score=0").json()["anomalies"]
+        assert anomaly["frame_count"] == 80
+        assert anomaly["client_count"] == 2
 
     def test_summary_flood_alerts_once_per_cooldown_to_webhooks_and_syslog(
         self, client: TestClient, registered_node: str, bridge_app, persistence, clock
