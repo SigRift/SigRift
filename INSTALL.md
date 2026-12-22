@@ -1,4 +1,4 @@
-# Install SigRift (community edition)
+# Install SigRift
 
 Start with a single-host dashboard: the Rust gateway, Python bridge,
 and node-heartbeat agent, with scanner hardware and model downloads
@@ -2096,7 +2096,7 @@ secrets from it.
 
 ## Commercial edition
 
-This repository is the community edition. The commercial SigRift
+This repository is the open-source SigRift. The commercial SigRift
 edition adds TDOA geolocation, device / PHY-layer fingerprinting,
 protocol fuzzing, OIDC / SSO, STIX / TAXII export, IQ capture,
 advanced protocol decoders, edge model deployment pipelines, and

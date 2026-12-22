@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem in SigRift (community edition).
+description: Report a reproducible problem in SigRift.
 title: "bug: "
 labels: ["bug", "triage"]
 body:
@@ -15,7 +15,7 @@ body:
     attributes:
       label: Prerequisites
       options:
-        - label: I am running the community edition (not the commercial SigRift Enterprise build).
+        - label: I am running SigRift from this repository (not the commercial SigRift Enterprise build).
           required: true
         - label: I searched existing issues and discussions for a duplicate.
           required: true

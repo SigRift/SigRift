@@ -10,7 +10,7 @@ the real pages with them:
 * ``src/gateway/crates/sigrift-gateway-core/testdata/native_get_contract.json``
   holds the answers of the GET routes the gateway serves itself (and the
   frame of its detection feed). A Rust test writes and checks it
-  (``page_contract_tests.rs``).
+  (``page_contract.rs``).
 * ``tests/bridge/fixtures/bridge_get_contract.json`` holds the answers of the
   routes the pages read that the gateway forwards to the bridge and whose
   shape the contract pins; this file writes and checks it.
@@ -57,7 +57,7 @@ TABLES = ("detections", "rf_anomalies", "tenant_settings", "wifi_anomalies")
 
 TABLES_HEADER = """\
 -- The bridge's DDL of the tables the gateway's native GET routes read, for
--- the gateway's page-contract test (src/page_contract_tests.rs).
+-- the gateway's page-contract test (src/page_contract.rs).
 -- tests/bridge/test_page_api_contract.py checks it against the bridge's
 -- schema; rewrite it with SIGRIFT_UPDATE_CONTRACT=1.
 """
@@ -114,7 +114,7 @@ def kind(value: Any) -> str:
 
 
 def shape_diff(path: str, live: Any, sample: Any) -> list[str]:
-    """The shape rule of the Rust test (see page_contract_tests.rs)."""
+    """The shape rule of the Rust test (see page_contract.rs)."""
     if live is None or sample is None:
         return []
     if isinstance(live, dict) and isinstance(sample, dict):

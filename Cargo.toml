@@ -5,7 +5,7 @@ members = [
     "src/gateway/crates/sigrift-gateway",
 ]
 
-# Gateway workspace (community edition):
+# Gateway workspace:
 #   - sigrift-gateway-core  = shared library. The commercial edition pins a
 #                             tag of this crate and layers its own resolver
 #                             and feature-routes table on top.

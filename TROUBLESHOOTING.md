@@ -1140,13 +1140,13 @@ snippet directly on the host (inside the project venv, with
 
 ## "sigrift_sentinel.storage.fuzz_sessions — licensed but sentinel not installed"
 
-Community edition doesn't ship the fuzz subsystem. Either:
+This repository doesn't ship the fuzz subsystem. Either:
 
 - You configured a licence-tier flag that grants `PROTOCOL_FUZZING`
   but didn't install the commercial package. If so, install
   `sigrift-sentinel` from the commercial distribution channel, or
   unset the flag.
-- You meant to run the community edition — ignore the log line. It's
+- You meant to run SigRift without it — ignore the log line. It's
   informational only.
 
 ---

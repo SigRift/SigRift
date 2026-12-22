@@ -258,7 +258,7 @@ A condensed runbook for spinning up a new production node:
   Active/passive with a shared persistence path + manual failover is the
   closest current option.
 - **Compliance frameworks** — no formal compliance mapping (SOC 2,
-  FedRAMP, ISO 27001, HIPAA) ships with the community edition; those
+  FedRAMP, ISO 27001, HIPAA) ships with SigRift; those
   would need additional controls and evidence collection on your side.
 - **DDoS protection at scale** — `iptables --connlimit` + a reverse proxy
   handle nuisance floods; nation-state-grade DDoS requires a CDN / WAF.

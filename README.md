@@ -1,4 +1,4 @@
-# SigRift — RF intrusion detection system (community edition)
+# SigRift — RF intrusion detection system
 
 [![CI](https://github.com/SigRift/SigRift/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SigRift/SigRift/actions/workflows/ci.yml)
 [![Build & push](https://github.com/SigRift/SigRift/actions/workflows/build-and-push.yml/badge.svg?branch=main)](https://github.com/SigRift/SigRift/actions/workflows/build-and-push.yml)
@@ -317,7 +317,7 @@ To report one, see [SECURITY.md](SECURITY.md).
 
 ## License
 
-SigRift (community edition) is licensed under the **MIT License**. See
+SigRift is licensed under the **MIT License**. See
 [LICENSE](LICENSE) for the full text. Private preview builds made before the
 switch to MIT were licensed under AGPL-3.0-only (see [NOTICE](NOTICE)).
 

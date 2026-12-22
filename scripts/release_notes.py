@@ -128,9 +128,9 @@ def select_section(text: str, version: str) -> tuple[str, str | None]:
 
 
 PREAMBLE = """\
-# SigRift (community edition) {version}
+# SigRift {version}
 
-MIT-licensed community edition. See CHANGELOG.md for the detailed
+SigRift is MIT-licensed. See CHANGELOG.md for the detailed
 change list.
 
 {summary}

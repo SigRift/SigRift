@@ -112,7 +112,7 @@ def test_declared_version_renders_from_the_real_changelog(tmp_path, notes, suffi
     summary, upgrade = notes.select_section(
         CHANGELOG.read_text(encoding="utf-8"), version
     )
-    assert body.startswith(f"# SigRift (community edition) {tag}\n")
+    assert body.startswith(f"# SigRift {tag}\n")
     assert f"\n{linked(notes, summary, tag)}\n" in body
     # Every release since v0.2.0 has Upgrade notes; a section without them
     # (or with a misspelt heading) would publish no upgrade guidance at all.
@@ -202,7 +202,7 @@ def test_selects_summary_and_upgrade_notes(notes):
 
 def test_rc_tag_takes_the_release_section_and_keeps_its_own_tag(notes):
     body = notes.render(changelog(SECTION), "v1.2.3-rc2", REPO, OWNER)
-    assert body.startswith("# SigRift (community edition) v1.2.3-rc2\n")
+    assert body.startswith("# SigRift v1.2.3-rc2\n")
     assert "This patch release fixes things." in body
     assert "sigrift-v1.2.3-rc2.tar.gz" in body and "v1.2.3.tar.gz" not in body
     assert_safe(body, "v1.2.3-rc2")
@@ -250,7 +250,7 @@ def test_stdout_is_the_default(tmp_path):
         str(tmp_path / "CHANGELOG.md"),
     )
     assert r.returncode == 0, r.stderr
-    assert r.stdout.startswith("# SigRift (community edition) v1.2.3\n")
+    assert r.stdout.startswith("# SigRift v1.2.3\n")
 
 
 # ── refusals ────────────────────────────────────────────────────────────

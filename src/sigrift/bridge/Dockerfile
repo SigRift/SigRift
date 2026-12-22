@@ -89,7 +89,7 @@ ARG SIGRIFT_RELEASE=dev
 ENV SIGRIFT_RELEASE=${SIGRIFT_RELEASE}
 LABEL org.opencontainers.image.version=${SIGRIFT_RELEASE}
 # What the image is, for `docker image inspect`.
-LABEL org.opencontainers.image.description="SigRift bridge: detection backend, alert rules and dashboard of the SigRift RF intrusion detection system (community edition)"
+LABEL org.opencontainers.image.description="SigRift bridge: detection backend, alert rules and dashboard of the SigRift RF intrusion detection system"
 
 EXPOSE 8001
 

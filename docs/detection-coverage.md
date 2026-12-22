@@ -1,6 +1,6 @@
 # What SigRift detects, and what it doesn't
 
-SigRift is an RF intrusion detection system. It listens, scores what it hears and raises alerts. It does not block or respond, and it never transmits in response to what it detects. This page lists what each sensor contributes, how alerts are raised, and the limits to know before you rely on it. It describes the community edition at v0.2.2.
+SigRift is an RF intrusion detection system. It listens, scores what it hears and raises alerts. It does not block or respond, and it never transmits in response to what it detects. This page lists what each sensor contributes, how alerts are raised, and the limits to know before you rely on it. It describes SigRift v0.2.2.
 
 A quiet dashboard does not prove that nothing is there. Use SigRift as one layer of monitoring, not as a guarantee.
 
