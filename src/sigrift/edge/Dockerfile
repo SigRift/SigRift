@@ -92,6 +92,6 @@ ENV PYTHONPATH=/app/src
 ENV PYTHONUNBUFFERED=1
 
 # What the image is, for `docker image inspect`.
-LABEL org.opencontainers.image.description="SigRift edge: heartbeat agent and RF, Wi-Fi and Bluetooth scanners of the SigRift RF intrusion detection system (community edition)"
+LABEL org.opencontainers.image.description="SigRift edge: heartbeat agent and RF, Wi-Fi and Bluetooth scanners of the SigRift RF intrusion detection system"
 
 ENTRYPOINT ["python3", "-m", "sigrift.edge.node_agent"]

@@ -566,9 +566,9 @@ jobs:
           identity="https://github.com/${REPO}/.github/workflows/release.yml@refs/tags/${VERSION}"
           base="https://github.com/${REPO}/releases/download/${VERSION}"
           cat > dist/RELEASE_NOTES.md <<EOF
-          # SigRift (community edition) ${VERSION}
+          # SigRift ${VERSION}
 
-          MIT-licensed community edition. See CHANGELOG.md for the detailed
+          SigRift is MIT-licensed. See CHANGELOG.md for the detailed
           change list.
 
           This patch release:

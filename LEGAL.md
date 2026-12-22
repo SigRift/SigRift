@@ -98,7 +98,7 @@ responsibility and in violation of this notice.
 
 ## 4. Decryption Capability Disclosure
 
-The community edition ships **decryption** for a small set of RF
+SigRift ships **decryption** for a small set of RF
 protocols. Apart from the built-in Meshtastic default-channel keys
 described below, SigRift decrypts only with keys you supply. How far
 each protocol reaches differs:

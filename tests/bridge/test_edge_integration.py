@@ -36,7 +36,7 @@ import pytest
 _edge_dir = os.path.join(os.path.dirname(__file__), "..", "..", "..", "distributed", "edge")
 if not os.path.isdir(_edge_dir):
     pytest.skip(
-        "distributed/edge not present in this checkout (community edition)",
+        "distributed/edge not present in this checkout",
         allow_module_level=True,
     )
 sys.path.insert(0, _edge_dir)

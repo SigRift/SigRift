@@ -3,7 +3,7 @@
   "generator": "cargo-about 0.9.3",
   "inputs": {
     "Cargo.lock": "261f2e1344a4167220bc5f903d5aed98d6da389112f763691d93c54d4c46ccdc",
-    "Cargo.toml": "4d34f75ef8d75e3128a378848231e143260e32a3cfba8f37214cc39bd5a815ee",
+    "Cargo.toml": "74d6d5c6b688582188c7eb7d10996214759718a952c6d77c7b523d1d1704d876",
     "LICENSE": "37f7d24c512ed525df70a3dbc9b2cb0434865cd9e58c86aa812eccb48556d3f0",
     "licenses/gateway/about.hbs": "7a16a8f6f3ad4a1f3c46f06e23221fd49752e97048fd4c3594754946287ff330",
     "licenses/gateway/about.toml": "93ad76fadc5580b82ac19668d18dfe6f2c61791602a5114e7a6bf2fadaa7df5e",

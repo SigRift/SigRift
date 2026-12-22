@@ -2,8 +2,8 @@
 
 Thanks for considering a contribution. SigRift is an MIT-licensed
 RF intrusion detection system with a commercial edition available
-separately; these guidelines apply to the open-source community
-edition in this repository.
+separately; these guidelines apply to the open-source code in this
+repository.
 
 Before you start, please read [LEGAL.md](LEGAL.md) — acceptable-use terms
 apply to contributions as well as to end use.

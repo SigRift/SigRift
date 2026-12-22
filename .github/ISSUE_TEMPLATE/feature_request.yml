@@ -1,5 +1,5 @@
 name: Feature request
-description: Suggest an enhancement to SigRift (community edition).
+description: Suggest an enhancement to SigRift.
 title: "feat: "
 labels: ["enhancement", "triage"]
 body:
@@ -18,7 +18,7 @@ body:
       options:
         - label: I searched existing issues and discussions for a duplicate or related request.
           required: true
-        - label: This request is about the community edition, not the commercial enterprise edition.
+        - label: This request is about SigRift in this repository, not the commercial enterprise edition.
           required: true
   - type: textarea
     id: problem

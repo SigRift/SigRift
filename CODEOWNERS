@@ -2,7 +2,7 @@
 #
 # GitHub requires an approving review from a listed owner before a PR that
 # touches these paths can merge. The point is NOT to slow contributors down on
-# the community edition — it is to keep the proprietary `sigrift-sentinel`
+# this repository — it is to keep the proprietary `sigrift-sentinel`
 # overlay reusable. Sentinel imports these seams in-process (see the plugin
 # points in src/sigrift/bridge and src/sigrift/providers), so changes here
 # need an owner's review to keep that reuse working.
