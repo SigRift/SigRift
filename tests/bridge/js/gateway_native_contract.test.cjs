@@ -6,7 +6,7 @@
  * passing). These checks answer each page with the recorded answers in
  *   src/gateway/crates/sigrift-gateway-core/testdata/native_get_contract.json
  *     (the GET routes the gateway serves itself, and its detection feed's
- *     frame; kept true by the gateway's page_contract_tests.rs), and
+ *     frame; kept true by the gateway's page_contract.rs), and
  *   tests/bridge/fixtures/bridge_get_contract.json
  *     (bridge routes behind the gateway; kept true by
  *     tests/bridge/test_page_api_contract.py),

@@ -1,5 +1,5 @@
 -- The bridge's DDL of the tables the gateway's native GET routes read, for
--- the gateway's page-contract test (src/page_contract_tests.rs).
+-- the gateway's page-contract test (src/page_contract.rs).
 -- tests/bridge/test_page_api_contract.py checks it against the bridge's
 -- schema; rewrite it with SIGRIFT_UPDATE_CONTRACT=1.
 

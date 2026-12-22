@@ -74,7 +74,7 @@ recorded server answers instead:
 - `src/gateway/crates/sigrift-gateway-core/testdata/native_get_contract.json`
   holds the answers of every GET route the gateway serves itself, and the
   frame of its detection feed, from a seeded database. The gateway test
-  `page_contract_tests.rs` checks that the live answers still have those
+  `page_contract.rs` checks that the live answers still have those
   shapes.
 - `tests/bridge/fixtures/bridge_get_contract.json` holds the answers of the
   bridge routes behind the gateway whose shape the contract pins (the

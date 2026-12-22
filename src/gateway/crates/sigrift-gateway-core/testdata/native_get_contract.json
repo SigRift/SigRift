@@ -1,5 +1,5 @@
 {
-  "about": "Real answers of the GET routes the gateway serves itself, for the dashboard tests. Written and checked by page_contract_tests.rs (SIGRIFT_UPDATE_CONTRACT=1 rewrites samples, seed and generated_at); query, auth and readers are kept by hand.",
+  "about": "Real answers of the GET routes the gateway serves itself, for the dashboard tests. Written and checked by page_contract.rs (SIGRIFT_UPDATE_CONTRACT=1 rewrites samples, seed and generated_at); query, auth and readers are kept by hand.",
   "frames": {
     "/api/detections/ws/feed": {
       "readers": {
