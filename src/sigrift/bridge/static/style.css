@@ -2629,7 +2629,7 @@ body {
     padding: 10px 16px;
     border-radius: 6px;
     font-size: 13px;
-    color: #fff;
+    color: var(--text-primary, #e6edf3);
     background: var(--bg-tertiary, #30363d);
     border-left: 4px solid var(--accent-blue, #58a6ff);
     box-shadow: 0 4px 12px rgba(0,0,0,0.4);
