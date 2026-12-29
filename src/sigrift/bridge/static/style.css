@@ -874,8 +874,8 @@ body {
  * canonical text label. ::before content rules were removed here to
  * avoid rendering two glyphs per badge once severity.js loads. */
 
-.severity-badge.critical { background: var(--severity-critical-bg); color: var(--severity-critical-fg); }
-.severity-badge.high     { background: var(--severity-high-bg);     color: var(--severity-high-fg); }
+.severity-badge.critical { background: var(--severity-critical-bg, rgba(248,81,73,0.15)); color: var(--severity-critical-fg, var(--accent-red)); }
+.severity-badge.high     { background: var(--severity-high-bg, rgba(248,81,73,0.15));     color: var(--severity-high-fg, var(--accent-red)); }
 
 /* Node latency coloring */
 .node-latency-med { color: var(--accent-yellow); }
@@ -2481,6 +2481,10 @@ body {
 .audit-sev-badge.warning { background: var(--accent-yellow); color: #000; }
 .audit-sev-badge.info { background: var(--bg-tertiary); color: var(--text-secondary); }
 
+/* Incident titles are free text: wrap them so the other columns stay visible. */
+#incidents-table > tbody > tr > td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; min-width: 240px; }
+#incidents-table > tbody > tr.detail-row > td { white-space: normal; overflow-wrap: anywhere; }
+
 @media (max-width: 900px) {
     .audit-filter-select,
     .audit-filter-select:first-child,
@@ -2625,7 +2629,7 @@ body {
     padding: 10px 16px;
     border-radius: 6px;
     font-size: 13px;
-    color: #fff;
+    color: var(--text-primary, #e6edf3);
     background: var(--bg-tertiary, #30363d);
     border-left: 4px solid var(--accent-blue, #58a6ff);
     box-shadow: 0 4px 12px rgba(0,0,0,0.4);

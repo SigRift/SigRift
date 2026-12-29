@@ -191,6 +191,7 @@
             btn.setAttribute("aria-pressed", _highAlert ? "true" : "false");
             btn.setAttribute("aria-label", label);
             btn.style.background = _highAlert ? "#ff6b6b" : "";
+            btn.style.color = _highAlert ? "#0d1117" : "#ff6b6b";
         }
         if (_highAlert) {
             // NOTE: Toast text intentionally avoids any "faster polling"
