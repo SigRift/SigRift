@@ -346,6 +346,16 @@ test('other-tab mute stops playback and synchronizes the visible audio toggle', 
     assert.equal(f.elements['alert-sound-toggle'].getAttribute('aria-pressed'), 'true');
 });
 
+test('the High Alert label stays readable while the mode is on', () => {
+    const f = fixture({enhancements: true}), btn = f.elements['high-alert-btn'] = element('high-alert-btn');
+    btn.classList.toggle = () => {}; f.context.document.body = element('body');
+    f.context.window._toggleHighAlert();
+    assert.match(btn.innerHTML, /HIGH ALERT ON/);
+    assert.ok(btn.style.color); assert.notEqual(btn.style.color, btn.style.background);
+    f.context.window._toggleHighAlert();
+    assert.equal(btn.style.color, '#ff6b6b'); assert.equal(btn.style.background, '');
+});
+
 test('muted critical notification remains visible but requests silent delivery', () => {
     const f = fixture().init(); f.db._initAlertSound(); f.elements['alert-sound-toggle'].click();
     f.db._browserNotify('critical', 'Synthetic critical alert');
