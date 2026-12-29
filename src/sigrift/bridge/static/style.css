@@ -2481,6 +2481,10 @@ body {
 .audit-sev-badge.warning { background: var(--accent-yellow); color: #000; }
 .audit-sev-badge.info { background: var(--bg-tertiary); color: var(--text-secondary); }
 
+/* Incident titles are free text: wrap them so the other columns stay visible. */
+#incidents-table > tbody > tr > td:nth-child(2) { white-space: normal; overflow-wrap: anywhere; min-width: 240px; }
+#incidents-table > tbody > tr.detail-row > td { white-space: normal; overflow-wrap: anywhere; }
+
 @media (max-width: 900px) {
     .audit-filter-select,
     .audit-filter-select:first-child,
